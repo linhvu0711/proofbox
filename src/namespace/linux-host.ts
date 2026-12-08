@@ -362,26 +362,18 @@ export const makeLinuxHost = (deps: {
     yield* progress.step(
       "checking the Namespace token is out of reach",
       Effect.gen(function* () {
-        const file = yield* docker.execText(container, "app", [
+        // One call: exit 4 is the token service; any other failure,
+        // exit 3 among them, counts as the token file.
+        const checked = yield* docker.execText(container, "app", [
           "sh",
           "-c",
-          "test ! -e /var/run/nsc/token.json",
+          "test ! -e /var/run/nsc/token.json || exit 3; if curl -s -m 3 -o /dev/null http://169.254.169.42/; then exit 4; fi",
         ]);
-        if (file.exitCode !== 0) {
+        if (checked.exitCode !== 0) {
           return yield* new TokenExposedError({
             id: sandboxId(ref),
-            what: "the token file",
-          });
-        }
-        const service = yield* docker.execText(container, "app", [
-          "sh",
-          "-c",
-          "! curl -s -m 3 -o /dev/null http://169.254.169.42/",
-        ]);
-        if (service.exitCode !== 0) {
-          return yield* new TokenExposedError({
-            id: sandboxId(ref),
-            what: "the token service",
+            what:
+              checked.exitCode === 4 ? "the token service" : "the token file",
           });
         }
       }),

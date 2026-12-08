@@ -242,16 +242,16 @@ const fakeDocker = (options: {
       if (line.includes("/run/proofbox/deadline")) {
         return ok("9999999999\n");
       }
+      // The token check script: exit 3 for the token file, 4 for the
+      // token service.
       if (line.includes("/var/run/nsc/token.json")) {
         return Effect.succeed({
-          exitCode: options.tokenFile ?? 0,
-          stdout: "",
-          stderr: "",
-        });
-      }
-      if (line.includes("169.254.169.42")) {
-        return Effect.succeed({
-          exitCode: options.tokenService ?? 0,
+          exitCode:
+            (options.tokenFile ?? 0) !== 0
+              ? 3
+              : (options.tokenService ?? 0) !== 0
+                ? 4
+                : 0,
           stdout: "",
           stderr: "",
         });
@@ -888,6 +888,33 @@ describe("Namespace Provider", () => {
       // Then
       expect(execs.at(-1)).toContain("pkill -x x11vnc");
     }).pipe(runtimeConfig("us:abc123def4567")),
+  );
+
+  it.effect("the Linux token check is one host call", () =>
+    Effect.gen(function* () {
+      // Given
+      const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+      const execs: Array<string> = [];
+      const provider = makeProvider(
+        calls,
+        fakeDocker({ execs }),
+        snapshotRun({}),
+      );
+      // When
+      yield* provider.create({
+        os: "linux",
+        idle: Duration.minutes(15),
+        maxLife: Duration.hours(3),
+      });
+      // Then
+      expect(
+        execs.filter(
+          (line) =>
+            line.includes("/var/run/nsc/token.json") ||
+            line.includes("169.254.169.42"),
+        ).length,
+      ).toBe(1);
+    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
   );
 
   it.effect(
