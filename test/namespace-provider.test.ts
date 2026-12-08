@@ -87,6 +87,8 @@ const fakeApi = (
     readonly createError?: (n: number) => ApiError | ApiLoginError | undefined;
     // An error `ensureImageExpiry` fails with for an image.
     readonly expiryError?: (image: string) => ApiError | undefined;
+    // What `ensureImageExpiry` waits on for an image before it is noted.
+    readonly expiryWait?: (image: string) => Effect.Effect<void>;
     // An error every `destroy` fails with, after it is recorded.
     readonly destroyError?: ApiError;
     // Whether the nth `destroy` (1-based) never ends, after it is recorded.
@@ -154,7 +156,10 @@ const fakeApi = (
       if (error !== undefined) {
         return Effect.fail(error);
       }
-      return note(`ensureImageExpiry ${image} ${hours}`);
+      return Effect.zipRight(
+        options?.expiryWait?.(image) ?? Effect.void,
+        note(`ensureImageExpiry ${image} ${hours}`),
+      );
     },
     checkToken: () => Effect.die("unused"),
     makeToken: () => Effect.die("unused"),
@@ -432,6 +437,7 @@ const makeProvider = (
     ) => ApiError | ApiLoginError | undefined;
     readonly createError?: (n: number) => ApiError | ApiLoginError | undefined;
     readonly expiryError?: (image: string) => ApiError | undefined;
+    readonly expiryWait?: (image: string) => Effect.Effect<void>;
     readonly destroyError?: ApiError;
     readonly destroyStalls?: (n: number) => boolean;
     readonly waitTakes?: Duration.DurationInput;
@@ -1290,6 +1296,92 @@ describe("Namespace Provider", () => {
   );
 
   it.effect(
+    "a Linux create from a Snapshot sets both expiries while it makes the container",
+    () =>
+      Effect.gen(function* () {
+        // Given: each expiry call waits for the container, and the
+        // container waits for both expiries to start
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const snapshotStarted = yield* Deferred.make<void>();
+        const baseStarted = yield* Deferred.make<void>();
+        const containerMade = yield* Deferred.make<void>();
+        const docker = fakeDocker({});
+        const provider = makeProvider(
+          calls,
+          {
+            ...docker,
+            run: (args) =>
+              Deferred.await(snapshotStarted).pipe(
+                Effect.zipRight(Deferred.await(baseStarted)),
+                Effect.zipRight(Deferred.succeed(containerMade, undefined)),
+                Effect.zipRight(docker.run(args)),
+              ),
+          },
+          snapshotRun({}),
+          {
+            expiryWait: (image) =>
+              Deferred.succeed(
+                image === "proofbox-snapshot-linux@sha256:ab12"
+                  ? snapshotStarted
+                  : baseStarted,
+                undefined,
+              ).pipe(Effect.zipRight(Deferred.await(containerMade))),
+          },
+        );
+        // When
+        const info = yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+        });
+        // Then
+        const expiries = (yield* Ref.get(calls)).filter((line) =>
+          line.startsWith("ensureImageExpiry"),
+        );
+        expect({ snapshot: info.snapshot, expiries: expiries.length }).toEqual({
+          snapshot: "22d0cf15eb8e",
+          expiries: 4,
+        });
+      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+  );
+
+  it.effect(
+    "a create whose Snapshot expiry fails warns and still makes the Sandbox",
+    () => {
+      const warnings: Array<string> = [];
+      return Effect.gen(function* () {
+        // Given: a token that cannot update the Snapshot image
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const provider = makeProvider(calls, fakeDocker({}), snapshotRun({}), {
+          expiryError: (image) =>
+            image === "proofbox-snapshot-linux@sha256:ab12"
+              ? new TokenPermissionError({
+                  provider: "namespace",
+                  call: "ContainerRegistryService.UpdateImageLifetime",
+                  need: "update registry images",
+                })
+              : undefined,
+        });
+        // When
+        const info = yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+        });
+        // Then
+        expect({ name: info.name, warnings }).toEqual({
+          name: "abc123def4567",
+          warnings: [
+            "could not set the Snapshot expiry (This Namespace token lacks permission for ContainerRegistryService.UpdateImageLifetime. Use a token that can update registry images.)",
+          ],
+        });
+      }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
+    },
+  );
+
+  it.effect(
     "a Linux create from a Snapshot prints a line for each prep step",
     () =>
       Effect.gen(function* () {
@@ -1309,7 +1401,7 @@ describe("Namespace Provider", () => {
         const output = yield* CapturedOutput;
         const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
         expect(err).toBe(
-          "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: setting the Snapshot expiry\nproofbox: creating docker Sandbox\nproofbox: setting the Base image expiry\nproofbox: checking the Namespace token is out of reach\n",
+          "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         );
       }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
   );
