@@ -614,6 +614,67 @@ describe("Keeper link reopen", () => {
   };
 
   it.live(
+    "a gateway link shares its SSH answer with an sshd open while it is open",
+    () => {
+      const { dir, runtime } = tempDirs();
+      const fake = fakeSshMaster(dir);
+      return inSandbox(
+        runtime,
+        Effect.gen(function* () {
+          // Given: an API that notes each SSH access it gives
+          const asked: Array<readonly [string, string]> = [];
+          const api: NamespaceApi = {
+            create: () => Effect.die("unused"),
+            wait: () => Effect.die("unused"),
+            destroy: () => Effect.die("unused"),
+            extend: () => Effect.die("unused"),
+            list: () => Effect.succeed(here),
+            checkToken: () => Effect.die("unused"),
+            ensureImageExpiry: () => Effect.die("unused"),
+            makeToken: () => Effect.die("unused"),
+            sshConfig: (region, instanceId) =>
+              Effect.sync(() => {
+                asked.push([region, instanceId]);
+                return {
+                  username: "abc123def4567",
+                  endpoint: "ssh.iad4.namespace.so",
+                  privateKey: new Uint8Array(PEM),
+                  hostKeys: [HOST_KEY],
+                };
+              }),
+          };
+          const executor = yield* CommandExecutor.CommandExecutor;
+          const paths = yield* keeperPaths({
+            provider: "ns",
+            name: "abc123def4567",
+          });
+          const openLink = makeOpenLink(api, executor, nodeFs, fake.path);
+          const ref = { name: "abc123def4567", region: "us" };
+          // When: a gateway and an sshd link in one scope, then an sshd
+          // link once that scope has closed
+          yield* Effect.scoped(
+            Effect.zipRight(
+              openLink(ref, paths, "cli", { to: "gateway" }),
+              openLink(ref, paths, "cli", { to: "sshd", user: "root" }),
+            ),
+          );
+          yield* Effect.scoped(
+            openLink(ref, paths, "cli", { to: "sshd", user: "root" }),
+          );
+          // Then
+          expect({ asked, masterStarts: fake.masterStarts() }).toEqual({
+            asked: [
+              ["us", "abc123def4567"],
+              ["us", "abc123def4567"],
+            ],
+            masterStarts: 3,
+          });
+        }),
+      );
+    },
+  );
+
+  it.live(
     "a Keeper link whose master died opens a new master on the next run",
     () => {
       const { dir, runtime } = tempDirs();

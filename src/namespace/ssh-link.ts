@@ -235,6 +235,14 @@ export const makeOpenLink = (
   // a socket path at 103.
   let cliSeq = 0;
 
+  // The SSH answers the open gateway links hold, by Sandbox: an open of the
+  // same Sandbox while one is open takes it rather than asking again. It
+  // goes when that link's scope closes, so no later open gets an old one.
+  const liveAnswers = new Map<
+    string,
+    Effect.Effect.Success<ReturnType<typeof gatewayConfig>>
+  >();
+
   const sshBase = (
     ctl: string,
     key: string,
@@ -385,7 +393,17 @@ export const makeOpenLink = (
           return linkOver(ssh, Effect.void);
         }
       }
-      const { config, gateway } = yield* gatewayConfig(api, ref);
+      const answerKey = `${ref.region ?? ""}:${ref.name}`;
+      const shared = liveAnswers.get(answerKey);
+      const { config, gateway } = shared ?? (yield* gatewayConfig(api, ref));
+      if (shared === undefined && route.to === "gateway") {
+        liveAnswers.set(answerKey, { config, gateway });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            liveAnswers.delete(answerKey);
+          }),
+        );
+      }
       const target = targetOf(gateway);
       if (owner === "cli" && (yield* checkCtl(paths.control, target))) {
         const ssh = sshFor(paths.control, keeperKey, gateway);
