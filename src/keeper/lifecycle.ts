@@ -19,6 +19,7 @@ export const removeKeeperFiles = Effect.fn("lifecycle.removeKeeperFiles")(
       [
         Effect.ignore(fs.remove(paths.socket, { force: true })),
         Effect.ignore(fs.remove(paths.pid, { force: true })),
+        Effect.ignore(fs.remove(paths.made, { force: true })),
       ],
       { concurrency: "unbounded", discard: true },
     );

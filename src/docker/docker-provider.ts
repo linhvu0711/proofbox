@@ -464,7 +464,11 @@ export const makeDockerProvider = (options: {
 
   const connect = Effect.fn("DockerProvider.connect")(function* (
     sandbox: SandboxRef,
+    ready?: Effect.Effect<void, ProviderError>,
   ) {
+    if (ready !== undefined) {
+      yield* ready;
+    }
     const info = yield* get(sandbox);
     const container = containerOf(sandbox.name);
     return {

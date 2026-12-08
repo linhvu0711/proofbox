@@ -44,7 +44,7 @@ export const makeNamespaceProvider = (deps: {
     provider: string,
     rel: string,
     args: ReadonlyArray<string>,
-  ) => Effect.Effect<void, ProviderError>;
+  ) => Effect.Effect<unknown, ProviderError>;
   readonly hosts: {
     readonly linux: LinuxHost;
     readonly macos: NamespaceHost;

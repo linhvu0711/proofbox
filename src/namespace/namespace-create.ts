@@ -88,7 +88,7 @@ export const makeNamespaceCreate = (deps: {
     provider: string,
     rel: string,
     args: ReadonlyArray<string>,
-  ) => Effect.Effect<void, ProviderError>;
+  ) => Effect.Effect<unknown, ProviderError>;
   readonly hostFor: (os: string | undefined) => NamespaceHost;
 }) => {
   const api = deps.api;

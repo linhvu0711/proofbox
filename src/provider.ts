@@ -227,6 +227,11 @@ export interface Provider {
     readonly size?: Size | undefined;
     // The Fingerprint of a Snapshot to start from, when the Provider has one.
     readonly snapshot?: string | undefined;
+    // Starts the Keeper once the Sandbox's link can open, before the
+    // Sandbox is made; `giveUpAt` is when this create gives up making it.
+    readonly startKeeper?:
+      | ((ref: SandboxRef, giveUpAt: Date) => Effect.Effect<void>)
+      | undefined;
   }) => Effect.Effect<
     SandboxInfo,
     | ProviderError
@@ -296,6 +301,9 @@ export interface Provider {
   readonly sandboxFolders: (name: string, os: Os) => SandboxFolders;
   readonly connect: (
     sandbox: SandboxRef,
+    // Waited on after any link is up and before the first read: an early
+    // Keeper's wait for create.
+    ready?: Effect.Effect<void, ProviderError>,
   ) => Effect.Effect<
     Connection,
     SandboxCallError,
