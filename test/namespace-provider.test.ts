@@ -60,7 +60,7 @@ import type {
   SshForward,
 } from "../src/namespace/ssh-link.ts";
 import { Progress } from "../src/progress.ts";
-import type { ExecEvent } from "../src/provider.ts";
+import type { ExecEvent, SandboxRef } from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
@@ -1230,6 +1230,64 @@ describe("Namespace Provider", () => {
       });
     }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
   });
+
+  it.effect(
+    "a Linux create from a Snapshot starts the Keeper before the pull",
+    () =>
+      Effect.gen(function* () {
+        // Given: a Keeper starter that notes the pulls so far
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const pulls: Array<string> = [];
+        const provider = makeProvider(
+          calls,
+          fakeDocker({ pulls }),
+          snapshotRun({}),
+        );
+        let pullsWhenKeeperStarted: number | undefined;
+        const startKeeper = () =>
+          Effect.sync(() => {
+            pullsWhenKeeperStarted = pulls.length;
+          });
+        // When
+        yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+          startKeeper,
+        });
+        // Then
+        expect({
+          pullsWhenKeeperStarted,
+          pullsAfterCreate: pulls.length,
+        }).toEqual({ pullsWhenKeeperStarted: 0, pullsAfterCreate: 1 });
+      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+  );
+
+  it.effect(
+    "create gives the early Keeper the prepare limit as its give-up time",
+    () =>
+      Effect.gen(function* () {
+        // Given: a 1 s prepare limit, the clock at 0
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const provider = makeProvider(calls, fakeDocker({}), snapshotRun({}));
+        let given: number | undefined;
+        const startKeeper = (_ref: SandboxRef, giveUpAt: Date) =>
+          Effect.sync(() => {
+            given = giveUpAt.getTime();
+          });
+        // When
+        yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+          startKeeper,
+        });
+        // Then
+        expect(given).toBe(1000);
+      }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+  );
 
   it.effect(
     "a Linux create from a Snapshot prints a line for each prep step",
@@ -2561,6 +2619,54 @@ describe("Namespace Provider through the Keeper", () => {
           "extend us abc123def4567 900",
           "extend us abc123def4567 900",
         ]);
+      }).pipe(runtimeConfig("us:abc123def4567")),
+  );
+
+  it.scoped(
+    "the Keeper's connect opens its link before it waits, and reads after",
+    () =>
+      Effect.gen(function* () {
+        // Given: a link, a wait, and a container read that each log
+        const log: Array<string> = [];
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const docker = fakeDocker({});
+        const provider = makeProvider(
+          calls,
+          {
+            ...docker,
+            inspect: () =>
+              Effect.sync(() => {
+                log.push("inspect");
+                return Option.some({
+                  labels: {
+                    "proofbox.name": "abc123",
+                    "proofbox.os": "linux",
+                    "proofbox.created-at": "1970-01-01T00:00:00Z",
+                    "proofbox.idle-seconds": "900",
+                    "proofbox.max-life-at": "2099-01-01T00:00:00Z",
+                  },
+                  running: true,
+                });
+              }),
+          },
+          tenantRun,
+          {
+            openLink: () =>
+              Effect.sync((): Link => {
+                log.push("open");
+                return { ssh: [], stream: () => Stream.empty, run: tenantRun };
+              }),
+          },
+        );
+        const ready = Effect.sync(() => {
+          log.push("ready");
+        });
+        // When
+        yield* provider
+          .connect({ name: "abc123def4567", region: "us" }, ready)
+          .pipe(Effect.provide(NodeContext.layer));
+        // Then
+        expect(log).toEqual(["open", "ready", "inspect"]);
       }).pipe(runtimeConfig("us:abc123def4567")),
   );
 

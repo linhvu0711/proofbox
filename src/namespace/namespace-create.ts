@@ -471,6 +471,10 @@ export const makeNamespaceCreate = (deps: {
               Schedule.spaced(Duration.seconds(15)),
             ),
           );
+          // An early Keeper gives up when this create does.
+          const giveUpAt = new Date(
+            (yield* Clock.currentTimeMillis) + Duration.toMillis(prepSpan),
+          );
           // The host is deleted when the limit runs out, so cleanup on it,
           // such as a `docker rm -f` on a stuck Docker, must not hold the
           // limit up: it ends in the background.
@@ -487,6 +491,9 @@ export const makeNamespaceCreate = (deps: {
                     hostPaths,
                     host.sshd,
                   );
+                  if (req.startKeeper !== undefined) {
+                    yield* req.startKeeper(ref, giveUpAt);
+                  }
                   return yield* host.prepare(sshd, {
                     req,
                     ref,

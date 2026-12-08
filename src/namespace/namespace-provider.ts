@@ -406,8 +406,12 @@ export const makeNamespaceProvider = (deps: {
 
   const connect = Effect.fn("NamespaceProvider.connect")(function* (
     ref: SandboxRef,
+    ready?: Effect.Effect<void, ProviderError>,
   ) {
     const link = yield* openLink(ref, "keeper");
+    if (ready !== undefined) {
+      yield* ready;
+    }
     const deadlineFile = (yield* refPaths(ref)).deadline;
     const scope = yield* Effect.scope;
     const lastHostPush = yield* Ref.make(
