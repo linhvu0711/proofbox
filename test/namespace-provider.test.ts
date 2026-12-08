@@ -187,6 +187,8 @@ const fakeDocker = (options: {
   readonly liveError?: SandboxGoneError | LinkDroppedError;
   // Collects the argv of every `execText`, joined by spaces.
   readonly execs?: Array<string>;
+  // Collects the container of every `inspect`.
+  readonly inspects?: Array<string>;
 }): DockerClient<SandboxGoneError> => {
   let labels: Record<string, string> = {};
   const ok = (stdout = "") =>
@@ -264,8 +266,11 @@ const fakeDocker = (options: {
         : options.liveEvents === undefined
           ? Stream.empty
           : Stream.fromIterable(options.liveEvents),
-    inspect: () =>
-      Effect.succeed(Option.some({ labels: { ...labels }, running: true })),
+    inspect: (container) =>
+      Effect.sync(() => {
+        options.inspects?.push(container);
+        return Option.some({ labels: { ...labels }, running: true });
+      }),
     listNames: Effect.succeed([]),
     remove: () => Effect.void,
   };
@@ -888,6 +893,33 @@ describe("Namespace Provider", () => {
       // Then
       expect(execs.at(-1)).toContain("pkill -x x11vnc");
     }).pipe(runtimeConfig("us:abc123def4567")),
+  );
+
+  it.effect("making the container reads it once", () =>
+    Effect.gen(function* () {
+      // Given
+      const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+      const execs: Array<string> = [];
+      const inspects: Array<string> = [];
+      const provider = makeProvider(
+        calls,
+        fakeDocker({ execs, inspects }),
+        snapshotRun({}),
+      );
+      // When
+      yield* provider.create({
+        os: "linux",
+        idle: Duration.minutes(15),
+        maxLife: Duration.hours(3),
+      });
+      // Then
+      expect({
+        inspects: inspects.length,
+        deadlineReads: execs.filter(
+          (line) => line === "cat /run/proofbox/deadline",
+        ).length,
+      }).toEqual({ inspects: 1, deadlineReads: 1 });
+    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
   );
 
   it.effect("the Linux token check is one host call", () =>
