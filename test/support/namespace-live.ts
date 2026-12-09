@@ -1,9 +1,10 @@
 // Live Namespace calls for the .namespace.test.ts suites: `liveInstances`
 // lists every host the token can see across the known regions,
-// `destroyHost` deletes one, best effort, and `snapshotExpiry` reads when
-// the Registry deletes a saved Snapshot.
+// `destroyHost` deletes one that may be gone already, and `snapshotExpiry`
+// reads when the Registry deletes a saved Snapshot.
 
 import { timestampDate } from "@bufbuild/protobuf/wkt";
+import { Code, ConnectError } from "@connectrpc/connect";
 import {
   type ComputeClient,
   createComputeClient,
@@ -79,8 +80,12 @@ export const destroyHost = async (
 ): Promise<void> => {
   try {
     await clientFor(region).compute.destroyInstance({ instanceId: id });
-  } catch {
-    // Best effort: a host already gone must not fail the cleanup.
+  } catch (error) {
+    // A host already gone must not fail the cleanup; any other failure must.
+    if (error instanceof ConnectError && error.code === Code.NotFound) {
+      return;
+    }
+    throw error;
   }
 };
 

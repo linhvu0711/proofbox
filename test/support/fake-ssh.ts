@@ -55,8 +55,16 @@ echo ok
   const lines = () => {
     try {
       return readFileSync(log, "utf8").split("\n");
-    } catch {
-      return [];
+    } catch (error) {
+      // No ssh call has run yet, so the log is not made.
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        return [];
+      }
+      throw error;
     }
   };
   return {
