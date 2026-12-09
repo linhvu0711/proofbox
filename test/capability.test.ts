@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
 
+const NO_DESKTOP =
+  "Provider fake lacks the Capability desktop; no action was taken\n";
+
 describe("Capability", () => {
   afterEach(cleanupEnvs);
 
@@ -47,52 +50,62 @@ describe("Capability", () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it("click on a Provider with no desktop is refused", async () => {
-    // Given
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, ["click", id, "10", "10"]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "Provider fake lacks the Capability desktop; no action was taken\n",
-    );
-  });
-
-  it("click --mark on a Provider with no desktop is refused", async () => {
-    // Given
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, [
-      "click",
-      id,
-      "10",
-      "10",
-      "--mark",
-      "step 1",
-    ]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "Provider fake lacks the Capability desktop; no action was taken\n",
-    );
-  });
+  for (const { name, argv, stderr } of [
+    {
+      name: "click on a Provider with no desktop is refused",
+      argv: (id: string) => ["click", id, "10", "10"],
+      stderr: NO_DESKTOP,
+    },
+    {
+      name: "click --mark on a Provider with no desktop is refused",
+      argv: (id: string) => ["click", id, "10", "10", "--mark", "step 1"],
+      stderr: NO_DESKTOP,
+    },
+    {
+      name: "drag on a Provider with no desktop is refused",
+      argv: (id: string) => ["drag", id, "10", "10", "20", "20"],
+      stderr: NO_DESKTOP,
+    },
+    {
+      name: "key on a Provider with no desktop is refused",
+      argv: (id: string) => ["key", id, "ctrl+s"],
+      stderr: NO_DESKTOP,
+    },
+    {
+      name: "scroll on a Provider with no desktop is refused",
+      argv: (id: string) => ["scroll", id, "10", "10", "down"],
+      stderr: NO_DESKTOP,
+    },
+    {
+      name: "type on a Provider with no desktop is refused",
+      argv: (id: string) => ["type", id, "hello"],
+      stderr: NO_DESKTOP,
+    },
+    {
+      name: "record start on a Provider with no desktop is refused",
+      argv: (id: string) => ["record", "start", id],
+      stderr:
+        "Provider fake lacks the Capability desktop; no Recording was started\n",
+    },
+  ]) {
+    it(name, async () => {
+      // Given
+      const env = makeEnv();
+      const created = await runCli(env, [
+        "create",
+        "--os",
+        "linux",
+        "--provider",
+        "fake",
+      ]);
+      const id = created.stdout.trim();
+      // When
+      const result = await runCli(env, argv(id));
+      // Then
+      expect(result.exitCode).toBe(125);
+      expect(result.stderr).toBe(stderr);
+    });
+  }
 
   it("with FORCE_COLOR=1 a refused click prints ✘ and no ✔", async () => {
     // Given
@@ -115,46 +128,6 @@ describe("Capability", () => {
         "✘ Provider fake lacks the Capability desktop; no action was taken\n",
       exitCode: 125,
     });
-  });
-
-  it("drag on a Provider with no desktop is refused", async () => {
-    // Given
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, ["drag", id, "10", "10", "20", "20"]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "Provider fake lacks the Capability desktop; no action was taken\n",
-    );
-  });
-
-  it("key on a Provider with no desktop is refused", async () => {
-    // Given
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, ["key", id, "ctrl+s"]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "Provider fake lacks the Capability desktop; no action was taken\n",
-    );
   });
 
   it("key refuses --glide, which it does not use", async () => {
@@ -336,66 +309,6 @@ describe("Capability", () => {
     // Then
     expect(result.exitCode).toBe(125);
     expect(result.stderr).toContain("'99999999999999999999' is not an integer");
-  });
-
-  it("scroll on a Provider with no desktop is refused", async () => {
-    // Given
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, ["scroll", id, "10", "10", "down"]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "Provider fake lacks the Capability desktop; no action was taken\n",
-    );
-  });
-
-  it("type on a Provider with no desktop is refused", async () => {
-    // Given
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, ["type", id, "hello"]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "Provider fake lacks the Capability desktop; no action was taken\n",
-    );
-  });
-
-  it("record start on a Provider with no desktop is refused", async () => {
-    // Given
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, ["record", "start", id]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "Provider fake lacks the Capability desktop; no Recording was started\n",
-    );
   });
 
   it("create with an unknown Provider names the Providers", async () => {

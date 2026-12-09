@@ -608,73 +608,45 @@ describe("create", () => {
     );
   });
 
-  it("a Secrets line with no = fails create with its line number", async () => {
-    // Given: a Secrets file whose second line is not NAME=VALUE
-    const env = makeEnv();
-    const path = secretsFile("API_TOKEN=tok-5f2a9c\nnot a line\n");
-    // When
-    const result = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-      "--secrets",
-      path,
-    ]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      `Secrets file ${path} line 2 is not NAME=VALUE; fix that line. Nothing was created.\n`,
-    );
-    expect(existsSync(env.root) ? readdirSync(env.root) : []).toEqual([]);
-  });
-
-  it("a Secrets line with a bad name fails create without its value", async () => {
-    // Given: a Secrets file whose third line has a name that is not a valid name
-    const env = makeEnv();
-    const path = secretsFile(
-      "# first\nAPI_TOKEN=tok-5f2a9c\n1BAD=tok-9d3e71\n",
-    );
-    // When
-    const result = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-      "--secrets",
-      path,
-    ]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      `Secrets file ${path} line 3 is not NAME=VALUE; fix that line. Nothing was created.\n`,
-    );
-    expect(existsSync(env.root) ? readdirSync(env.root) : []).toEqual([]);
-  });
-
-  it("a Secrets line with an unclosed quote fails create with its line number", async () => {
-    // Given: a Secrets file whose third line opens a quote it never closes
-    const env = makeEnv();
-    const path = secretsFile('# first\nAPI_TOKEN=tok-5f2a9c\nTOKEN="abc\n');
-    // When
-    const result = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-      "--secrets",
-      path,
-    ]);
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      `Secrets file ${path} line 3 is not NAME=VALUE; fix that line. Nothing was created.\n`,
-    );
-    expect(existsSync(env.root) ? readdirSync(env.root) : []).toEqual([]);
-  });
+  for (const { name, content, line } of [
+    {
+      name: "a Secrets line with no = fails create with its line number",
+      content: "API_TOKEN=tok-5f2a9c\nnot a line\n",
+      line: 2,
+    },
+    {
+      name: "a Secrets line with a bad name fails create without its value",
+      content: "# first\nAPI_TOKEN=tok-5f2a9c\n1BAD=tok-9d3e71\n",
+      line: 3,
+    },
+    {
+      name: "a Secrets line with an unclosed quote fails create with its line number",
+      content: '# first\nAPI_TOKEN=tok-5f2a9c\nTOKEN="abc\n',
+      line: 3,
+    },
+  ]) {
+    it(name, async () => {
+      // Given: a Secrets file with one line that is not NAME=VALUE
+      const env = makeEnv();
+      const path = secretsFile(content);
+      // When
+      const result = await runCli(env, [
+        "create",
+        "--os",
+        "linux",
+        "--provider",
+        "fake",
+        "--secrets",
+        path,
+      ]);
+      // Then
+      expect(result.exitCode).toBe(125);
+      expect(result.stderr).toBe(
+        `Secrets file ${path} line ${line} is not NAME=VALUE; fix that line. Nothing was created.\n`,
+      );
+      expect(existsSync(env.root) ? readdirSync(env.root) : []).toEqual([]);
+    });
+  }
 
   it("create with a missing Secrets file makes nothing", async () => {
     // Given: a Secrets file path that does not exist
