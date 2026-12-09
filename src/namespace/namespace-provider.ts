@@ -233,7 +233,10 @@ export const makeNamespaceProvider = (deps: {
       (region) => listHostsFor(region).pipe(Effect.either),
       { concurrency: 2 },
     );
-    const unreached: Array<{ where: string; reason: string }> = [];
+    const unreached: Array<{
+      readonly where: string;
+      readonly reason: string;
+    }> = [];
     const failures: Array<ListError> = [];
     const hosts = perRegion.flatMap((entry, index) => {
       if (Either.isLeft(entry)) {
@@ -257,9 +260,9 @@ export const makeNamespaceProvider = (deps: {
     const byId = new Map<
       string,
       {
-        host: NamespaceHost;
-        region: string;
-        instance: (typeof hosts)[number]["instance"];
+        readonly host: NamespaceHost;
+        readonly region: string;
+        readonly instance: (typeof hosts)[number]["instance"];
       }
     >();
     for (const host of hosts) {

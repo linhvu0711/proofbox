@@ -341,7 +341,11 @@ export const stopRecording = Effect.fn("record.stopRecording")(
     if (video.code !== 0) {
       return yield* helperFailed(video);
     }
-    const screenshots: { step: number; label?: string; path: string }[] = [];
+    const screenshots: Array<{
+      readonly step: number;
+      readonly label?: string;
+      readonly path: string;
+    }> = [];
     for (let k = 1; k <= info.steps; k++) {
       const path = `${base}-${k}.png`;
       const shot = yield* fetchHelper(

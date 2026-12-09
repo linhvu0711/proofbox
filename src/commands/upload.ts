@@ -271,9 +271,9 @@ export const sendWorkFolder = Effect.fn("upload.sendWorkFolder")(function* (
 
 export const uploadWorkFolder = Effect.fn("upload.uploadWorkFolder")(
   function* (args: {
-    id: string;
-    folder: string;
-    maxSize?: number | undefined;
+    readonly id: string;
+    readonly folder: string;
+    readonly maxSize?: number | undefined;
   }) {
     const maxSize = args.maxSize ?? MAX_SIZE_DEFAULT;
     const files = yield* readWorkFolder(args.folder, maxSize);
