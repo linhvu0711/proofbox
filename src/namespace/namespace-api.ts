@@ -52,6 +52,9 @@ export type ApiError =
   | TokenRejectedError
   | TokenPermissionError;
 
+// `list` names no instance, so no answer of it means a Sandbox is gone.
+export type ListError = Exclude<ApiError, SandboxGoneError> | ApiLoginError;
+
 // One Namespace instance as `list` reports it: its id, its labels as a
 // name → value record, and the continent it runs on — every endpoint's
 // list is global, so the continent, not the queried region, names where
@@ -123,7 +126,7 @@ export interface NamespaceApi {
   readonly list: (
     region: string,
     labels: ReadonlyArray<LabelEntry>,
-  ) => Effect.Effect<ReadonlyArray<InstanceListed>, ApiError | ApiLoginError>;
+  ) => Effect.Effect<ReadonlyArray<InstanceListed>, ListError>;
   readonly sshConfig: (
     region: string,
     instanceId: string,
@@ -149,13 +152,11 @@ export interface NamespaceApi {
 // ends at the first `)` so the size is included.
 const capacityClause = /ran out of capacity:[^)]*\)/;
 
-// What a refused Compute or registry call means: `host` is the instance a
-// `not_found` is about, `need` the right a permission error names.
+// What a refused Compute or registry call means: `need` is the right a
+// permission error names.
 const apiMeanings = (options?: {
-  readonly host?: { readonly region: string; readonly instanceId: string };
   readonly need?: string;
-}): Meanings<ApiError> => {
-  const host = options?.host;
+}): Meanings<Exclude<ApiError, SandboxGoneError>> => {
   return {
     unauthenticated: () => new TokenRejectedError({ provider: "namespace" }),
     permissionDenied: (call) =>
@@ -171,20 +172,25 @@ const apiMeanings = (options?: {
         limit: found === null ? message : found[0],
       });
     },
-    ...(host === undefined
-      ? {}
-      : {
-          notFound: () =>
-            new SandboxGoneError({
-              id: formatSandboxId({
-                provider: "ns",
-                region: host.region,
-                name: host.instanceId,
-              }),
-            }),
-        }),
   };
 };
+
+// What a refused call about one instance means: a `not_found` is that
+// instance gone.
+const hostMeanings = (host: {
+  readonly region: string;
+  readonly instanceId: string;
+}): Meanings<ApiError> => ({
+  ...apiMeanings(),
+  notFound: () =>
+    new SandboxGoneError({
+      id: formatSandboxId({
+        provider: "ns",
+        region: host.region,
+        name: host.instanceId,
+      }),
+    }),
+});
 
 // The Compute API base URL for a region; `{region}` in
 // PROOFBOX_NAMESPACE_COMPUTE_URL is replaced by the region.
@@ -404,7 +410,7 @@ export const makeNamespaceApi = (deps: {
       try: () => client.compute.waitInstanceSync({ instanceId }),
       catch: namespaceError(
         "ComputeService.WaitInstanceSync",
-        apiMeanings({ host: { region, instanceId } }),
+        hostMeanings({ region, instanceId }),
       ),
     });
   });
@@ -418,7 +424,7 @@ export const makeNamespaceApi = (deps: {
       try: () => client.compute.destroyInstance({ instanceId }),
       catch: namespaceError(
         "ComputeService.DestroyInstance",
-        apiMeanings({ host: { region, instanceId } }),
+        hostMeanings({ region, instanceId }),
       ),
     });
   });
@@ -437,7 +443,7 @@ export const makeNamespaceApi = (deps: {
         }),
       catch: namespaceError(
         "ComputeService.ExtendInstance",
-        apiMeanings({ host: { region, instanceId } }),
+        hostMeanings({ region, instanceId }),
       ),
     });
   });
@@ -462,7 +468,7 @@ export const makeNamespaceApi = (deps: {
       method: "GetSSHConfig",
       body: { instanceId },
       bearer: Redacted.value(hand.token),
-      meanings: apiMeanings({ host: { region, instanceId } }),
+      meanings: hostMeanings({ region, instanceId }),
     });
     const decoded = yield* Schema.decodeUnknown(SshConfigBody)(answer).pipe(
       Effect.option,

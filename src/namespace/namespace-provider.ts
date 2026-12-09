@@ -18,7 +18,12 @@ import type {
 import { fileStem } from "../sandbox-id.ts";
 import { pushHostLife } from "./host-life.ts";
 import type { LinuxHost } from "./linux-host.ts";
-import type { ApiError, ApiLoginError, NamespaceApi } from "./namespace-api.ts";
+import type {
+  ApiError,
+  ApiLoginError,
+  ListError,
+  NamespaceApi,
+} from "./namespace-api.ts";
 import { makeNamespaceCreate } from "./namespace-create.ts";
 import {
   fail,
@@ -28,7 +33,6 @@ import {
   sandboxId,
 } from "./namespace-host.ts";
 import { NAMESPACE_LOGIN_FILES, tenantTokenFor } from "./namespace-login.ts";
-import { unreachable } from "./namespace-request.ts";
 import { completeLogin, startLogin } from "./namespace-signin.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
 import type { Link, OpenLink, SshForward } from "./ssh-link.ts";
@@ -230,7 +234,7 @@ export const makeNamespaceProvider = (deps: {
       { concurrency: 2 },
     );
     const unreached: Array<{ where: string; reason: string }> = [];
-    const failures: Array<ApiError | ApiLoginError> = [];
+    const failures: Array<ListError> = [];
     const hosts = perRegion.flatMap((entry, index) => {
       if (Either.isLeft(entry)) {
         failures.push(entry.left);
@@ -359,7 +363,6 @@ export const makeNamespaceProvider = (deps: {
       unfinished,
     } satisfies ListResult;
   }).pipe(
-    Effect.catchTag("SandboxGoneError", () => Effect.fail(unreachable())),
     Effect.catchTag("NotLoggedInError", () =>
       Effect.succeed({
         infos: [],
@@ -372,9 +375,7 @@ export const makeNamespaceProvider = (deps: {
   const del = Effect.fn("NamespaceProvider.del")(function* (ref: SandboxRef) {
     const region = ref.region ?? "";
     const instanceId = ref.name;
-    const hosts = yield* listHostsFor(region).pipe(
-      Effect.catchTag("SandboxGoneError", () => Effect.succeed([])),
-    );
+    const hosts = yield* listHostsFor(region);
     const present = hosts.some((host) => host.instance.id === instanceId);
     if (present) {
       yield* api
