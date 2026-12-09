@@ -145,10 +145,11 @@ describe("ssh link", () => {
         // The key file holds the returned key, owner-only
         expect(readFileSync(sshKey, "utf8")).toBe(PEM.toString("utf8"));
         expect(statSync(sshKey).mode & 0o777).toBe(0o600);
-        // ... and the known_hosts file pins the returned host keys
+        // ... and the known_hosts file pins the returned host keys, owner-only
         expect(readFileSync(paths.knownHosts, "utf8")).toBe(
           `ssh.iad4.namespace.so ${HOST_KEY}\n`,
         );
+        expect(statSync(paths.knownHosts).mode & 0o777).toBe(0o600);
       }).pipe(
         Effect.scoped,
         Effect.withConfigProvider(
@@ -160,7 +161,7 @@ describe("ssh link", () => {
   );
 
   it.effect(
-    "the forward dials the GetSSHConfig endpoint with ssh -L and its key",
+    "the forward dials the GetSSHConfig endpoint with ssh -L, its key, and the keep-alive",
     () => {
       const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
       const log = join(runtime, "ssh.log");
@@ -211,6 +212,19 @@ describe("ssh link", () => {
         expect(argv).toContain("abc123def4567@ssh.iad4.namespace.so");
         expect(argv).toContain("StrictHostKeyChecking=yes");
         expect(argv).not.toContain("StrictHostKeyChecking=no");
+        expect(argv).toContain(
+          "-o ServerAliveInterval=10 -o ServerAliveCountMax=3",
+        );
+        // ... and its key and known_hosts files are owner-only
+        const paths = yield* keeperPaths({
+          provider: "ns",
+          name: "abc123def4567",
+        });
+        const key = join(paths.dir, `ns-f${process.pid}-0.sshkey`);
+        expect([
+          statSync(key).mode & 0o777,
+          statSync(`${key}.known-hosts`).mode & 0o777,
+        ]).toEqual([0o600, 0o600]);
       }).pipe(
         Effect.scoped,
         Effect.withConfigProvider(
@@ -220,162 +234,6 @@ describe("ssh link", () => {
       );
     },
   );
-
-  it.effect("the Live view forward carries the link's keep-alive", () => {
-    const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-    const log = join(runtime, "ssh.log");
-    const fake = fakeSshForward(log);
-    return Effect.gen(function* () {
-      // Given
-      const api: NamespaceApi = {
-        create: () => Effect.die("unused"),
-        wait: () => Effect.die("unused"),
-        destroy: () => Effect.die("unused"),
-        extend: () => Effect.die("unused"),
-        list: () => Effect.die("unused"),
-        checkToken: () => Effect.die("unused"),
-        ensureImageExpiry: () => Effect.die("unused"),
-        makeToken: () => Effect.die("unused"),
-        sshConfig: () =>
-          Effect.succeed({
-            username: "abc123def4567",
-            endpoint: "ssh.iad4.namespace.so",
-            privateKey: new Uint8Array(PEM),
-            hostKeys: [HOST_KEY],
-          }),
-      };
-      const executor = yield* CommandExecutor.CommandExecutor;
-      // When
-      yield* makeSshForward(
-        api,
-        executor,
-        nodeFs,
-        fake.path,
-      )({ name: "abc123def4567", region: "us" }, 5900);
-      // Then
-      expect(readFileSync(log, "utf8")).toContain(
-        "-o ServerAliveInterval=10 -o ServerAliveCountMax=3",
-      );
-    }).pipe(
-      Effect.scoped,
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-      ),
-      Effect.provide(NodeContext.layer),
-    );
-  });
-
-  it.effect("the link's known_hosts file is owner-only", () => {
-    const fake = fakeSsh();
-    const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-    return Effect.gen(function* () {
-      const asked = yield* Ref.make<ReadonlyArray<readonly [string, string]>>(
-        [],
-      );
-      const api: NamespaceApi = {
-        create: () => Effect.die("unused"),
-        wait: () => Effect.die("unused"),
-        destroy: () => Effect.die("unused"),
-        extend: () => Effect.die("unused"),
-        list: () => Effect.die("unused"),
-        checkToken: () => Effect.die("unused"),
-        ensureImageExpiry: () => Effect.die("unused"),
-        makeToken: () => Effect.die("unused"),
-        sshConfig: (region, instanceId) =>
-          Ref.update(asked, (all) => [
-            ...all,
-            [region, instanceId] as const,
-          ]).pipe(
-            Effect.as({
-              username: "abc123def4567",
-              endpoint: "ssh.iad4.namespace.so",
-              privateKey: new Uint8Array(PEM),
-              hostKeys: [HOST_KEY],
-            }),
-          ),
-      };
-      const executor = yield* CommandExecutor.CommandExecutor;
-      const paths = yield* keeperPaths({
-        provider: "ns",
-        name: "abc123def4567",
-      });
-      // The gateway key lives next to the control socket under a name
-      // with no .pub sibling — ssh would compare the ephemeral key to
-      // the create-time local public key otherwise.
-      // When
-      yield* makeOpenLink(api, executor, nodeFs, fake.path)(
-        { name: "abc123def4567", region: "us" },
-        paths,
-        "keeper",
-        { to: "gateway" },
-      );
-      // Then
-      expect(statSync(paths.knownHosts).mode & 0o777).toBe(0o600);
-    }).pipe(
-      Effect.scoped,
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-      ),
-      Effect.provide(NodeContext.layer),
-    );
-  });
-
-  it.effect("the forward's key and known_hosts files are owner-only", () => {
-    const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-    const log = join(runtime, "ssh.log");
-    const fake = fakeSshForward(log);
-    return Effect.gen(function* () {
-      const asked = yield* Ref.make<ReadonlyArray<readonly [string, string]>>(
-        [],
-      );
-      const api: NamespaceApi = {
-        create: () => Effect.die("unused"),
-        wait: () => Effect.die("unused"),
-        destroy: () => Effect.die("unused"),
-        extend: () => Effect.die("unused"),
-        list: () => Effect.die("unused"),
-        checkToken: () => Effect.die("unused"),
-        ensureImageExpiry: () => Effect.die("unused"),
-        makeToken: () => Effect.die("unused"),
-        sshConfig: (region, instanceId) =>
-          Ref.update(asked, (all) => [
-            ...all,
-            [region, instanceId] as const,
-          ]).pipe(
-            Effect.as({
-              username: "abc123def4567",
-              endpoint: "ssh.iad4.namespace.so",
-              privateKey: new Uint8Array(PEM),
-              hostKeys: [HOST_KEY],
-            }),
-          ),
-      };
-      const executor = yield* CommandExecutor.CommandExecutor;
-      // When
-      yield* makeSshForward(
-        api,
-        executor,
-        nodeFs,
-        fake.path,
-      )({ name: "abc123def4567", region: "us" }, 5900);
-      // Then
-      const paths = yield* keeperPaths({
-        provider: "ns",
-        name: "abc123def4567",
-      });
-      const key = join(paths.dir, `ns-f${process.pid}-0.sshkey`);
-      expect([
-        statSync(key).mode & 0o777,
-        statSync(`${key}.known-hosts`).mode & 0o777,
-      ]).toEqual([0o600, 0o600]);
-    }).pipe(
-      Effect.scoped,
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-      ),
-      Effect.provide(NodeContext.layer),
-    );
-  });
 
   it.live("a Live view forward to a deleted Sandbox fails gone", () => {
     const dir = mkdtempSync(join(tmpdir(), "proofbox-ssh-"));
