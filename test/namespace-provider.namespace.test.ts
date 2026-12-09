@@ -65,11 +65,12 @@ const liveIds = async (): Promise<ReadonlyArray<string>> =>
   (await liveInstances()).map((entry) => entry.id);
 
 describe("Namespace Provider", () => {
-  const hosts: Array<{ region: string; name: string }> = [];
+  const hosts: Array<{ env: CliEnv; id: string }> = [];
 
   afterEach(async () => {
-    for (const host of hosts.splice(0)) {
-      await destroyHost(host.region, host.name);
+    for (const { env, id } of hosts.splice(0)) {
+      await runCli(env, ["delete", id]);
+      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
     }
     cleanupEnvs();
   });
@@ -84,9 +85,8 @@ describe("Namespace Provider", () => {
       ...extra,
     ]);
     const id = result.stdout.trim();
-    const parts = id.split(":");
     if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      hosts.push({ region: parts[1] ?? "", name: parts[2] ?? "" });
+      hosts.push({ env, id });
     }
     return result;
   };
