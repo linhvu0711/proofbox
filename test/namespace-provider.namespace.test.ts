@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   type CliEnv,
   cleanupEnvs,
+  desktopInfo,
   makeEnv,
   makeGitFolder,
   runCli,
@@ -97,21 +98,7 @@ describe("Namespace Provider", () => {
     // When
     const created = await create(env);
     const id = created.stdout.trim();
-    const dimensions = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "sh",
-      "-c",
-      "xdpyinfo | grep dimensions",
-    ]);
-    const chromium = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "chromium",
-      "--version",
-    ]);
+    const { dimensions, chromium } = await desktopInfo(env, id);
     // Then
     expect(created.exitCode).toBe(0);
     expect(created.stdout).toMatch(/^ns:[a-z0-9]+:[a-z0-9]+\n$/);

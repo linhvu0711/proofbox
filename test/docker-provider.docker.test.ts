@@ -29,6 +29,7 @@ import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import {
   type CliEnv,
   cleanupEnvs,
+  desktopInfo,
   makeEnv,
   makeGitFolder,
   makeSandbox,
@@ -115,21 +116,7 @@ describe("Docker Provider", () => {
     if (/^docker:[a-z0-9]{6}$/.test(id)) {
       containers.push(containerOf(id));
     }
-    const dimensions = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "sh",
-      "-c",
-      "xdpyinfo | grep dimensions",
-    ]);
-    const chromium = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "chromium",
-      "--version",
-    ]);
+    const { dimensions, chromium } = await desktopInfo(env, id);
     // Then
     expect(created.exitCode).toBe(0);
     expect(created.stdout).toMatch(/^docker:[a-z0-9]{6}\n$/);

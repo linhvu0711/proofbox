@@ -266,3 +266,23 @@ export const makeSandbox = async (
   }
   return created.stdout.trim();
 };
+
+// Reads the screen size and the browser version inside the Sandbox `id`.
+export const desktopInfo = async (env: CliEnv, id: string) => {
+  const dimensions = await runCli(env, [
+    "exec",
+    id,
+    "--",
+    "sh",
+    "-c",
+    "xdpyinfo | grep dimensions",
+  ]);
+  const chromium = await runCli(env, [
+    "exec",
+    id,
+    "--",
+    "chromium",
+    "--version",
+  ]);
+  return { dimensions, chromium };
+};
