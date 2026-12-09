@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from "node:path";
+import { CommandExecutor } from "@effect/platform";
 import { Duration, Effect, Schema, Stream } from "effect";
 import { withDeadlinePush } from "../deadline.ts";
 import {
@@ -214,11 +215,17 @@ export const sendWorkFolder = Effect.fn("upload.sendWorkFolder")(function* (
             );
           }
           if (diff.send.length !== 0) {
+            const executor = yield* CommandExecutor.CommandExecutor;
             yield* runInSandbox(
               keeper,
               rawId,
               ["tar", "-x", "-f", "-"],
-              packFiles(folder, rawId, diff.send, maxSize),
+              packFiles(folder, rawId, diff.send, maxSize).pipe(
+                Stream.provideService(
+                  CommandExecutor.CommandExecutor,
+                  executor,
+                ),
+              ),
             );
           }
           if (
