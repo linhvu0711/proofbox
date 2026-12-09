@@ -9,7 +9,7 @@ import {
 import { extractClaims, fromBearerToken } from "@namespacelabs/sdk/auth";
 import { InstanceMetadata_Status } from "@namespacelabs/sdk/proto/namespace/cloud/compute/v1beta/compute_pb";
 import { LabelFilterEntry_LabelFilterOp } from "@namespacelabs/sdk/proto/namespace/stdlib/labels_pb";
-import { Config, Effect, Option, Redacted, Schema } from "effect";
+import { Config, Effect, Option, Redacted } from "effect";
 import {
   type BadLoginsFileError,
   LoginExpiredError,
@@ -33,7 +33,6 @@ import {
   limitedTransport,
   type Meanings,
   namespaceError,
-  postJson,
   unreachable,
 } from "./namespace-request.ts";
 import { DEFAULT_REGION } from "./regions.ts";
@@ -81,15 +80,6 @@ export interface SshConfig {
   readonly privateKey: Uint8Array;
   readonly hostKeys: ReadonlyArray<string>;
 }
-
-// GetSSHConfig's Connect-JSON answer: strings and a non-empty host-key
-// list (each entry base64 as it arrives).
-const SshConfigBody = Schema.Struct({
-  username: Schema.String,
-  endpoint: Schema.String,
-  sshPrivateKey: Schema.String,
-  sshHostKeys: Schema.NonEmptyArray(Schema.String),
-});
 
 // What a create asks the Compute API for; proofbox shapes it.
 export interface CreateReq {
@@ -448,45 +438,35 @@ export const makeNamespaceApi = (deps: {
     });
   });
 
-  // GetSSHConfig answers an `sshHostKeys` field the SDK's proto does not
-  // model yet, so this one call goes over Connect JSON itself: a POST to
-  // `/<service>/<method>` with a JSON body, errors in Connect's shape.
   const sshConfig = Effect.fn("NamespaceApi.sshConfig")(function* (
     region: string,
     instanceId: string,
   ) {
-    const hand = yield* deps.login;
-    const base = (yield* computeUrlTemplate.pipe(
-      Effect.mapError(
-        (error) =>
-          new ProviderError({ provider: "namespace", reason: error.message }),
+    const client = yield* loggedClient(region);
+    const answer = yield* Effect.tryPromise({
+      try: () => client.compute.getSSHConfig({ instanceId }),
+      catch: namespaceError(
+        "ComputeService.GetSSHConfig",
+        hostMeanings({ region, instanceId }),
       ),
-    )).replaceAll("{region}", region);
-    const answer = yield* postJson({
-      base,
-      service: "namespace.cloud.compute.v1beta.ComputeService",
-      method: "GetSSHConfig",
-      body: { instanceId },
-      bearer: Redacted.value(hand.token),
-      meanings: hostMeanings({ region, instanceId }),
     });
-    const decoded = yield* Schema.decodeUnknown(SshConfigBody)(answer).pipe(
-      Effect.option,
-    );
-    if (Option.isNone(decoded)) {
+    // The SDK reads a field missing from the answer as empty.
+    if (
+      answer.username === "" ||
+      answer.endpoint === "" ||
+      answer.sshPrivateKey.length === 0 ||
+      answer.sshHostKeys.length === 0
+    ) {
       return yield* new ProviderError({
         provider: "namespace",
         reason: "ComputeService.GetSSHConfig gave an incomplete answer",
       });
     }
-    const body = decoded.value;
     return {
-      username: body.username,
-      endpoint: body.endpoint,
-      privateKey: new Uint8Array(Buffer.from(body.sshPrivateKey, "base64")),
-      hostKeys: body.sshHostKeys.map((key) =>
-        Buffer.from(key, "base64").toString("utf8"),
-      ),
+      username: answer.username,
+      endpoint: answer.endpoint,
+      privateKey: answer.sshPrivateKey,
+      hostKeys: answer.sshHostKeys.map((key) => new TextDecoder().decode(key)),
     } satisfies SshConfig;
   });
 
