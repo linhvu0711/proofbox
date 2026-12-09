@@ -85,7 +85,8 @@ export const makeFakeProvider = (options: {
   // When set, create leaves a Max life file in the runtime dir, as Namespace
   // does, so auth logout finds the Sandboxes this machine started.
   readonly marksLocal?: boolean | undefined;
-  // When set, delete of the Sandbox with this name fails unreachable.
+  // When set, delete of the Sandbox with this name, or of every Sandbox
+  // when it is `*`, fails unreachable.
   readonly deleteDown?: string | undefined;
   // When set, create stops after the Sandbox exists and before its Max
   // life file, until a file at this path exists: a create still running,
@@ -424,7 +425,7 @@ export const makeFakeProvider = (options: {
 
   const del = Effect.fn("FakeProvider.del")(function* (sandbox: SandboxRef) {
     const name = sandbox.name;
-    if (name === options.deleteDown) {
+    if (name === options.deleteDown || options.deleteDown === "*") {
       return yield* new ProviderUnavailableError({
         provider: "fake",
         reason: `fake Sandbox ${name} did not answer`,
