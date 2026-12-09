@@ -234,6 +234,20 @@ const pinnedShasum = (line: string) =>
 // showed; when it shows one it moves the date to 30 days out.
 const replaydKept = { stdout: "4000-01-01T00:00:00Z\n" };
 
+// The Sandbox state a made Mac answers its labels read with.
+const madeMacState = (line: string): Answer | undefined =>
+  line.startsWith("cat /var/lib/proofbox/labels.json")
+    ? {
+        stdout: `${JSON.stringify({
+          "proofbox.name": "abc123def4567",
+          "proofbox.os": "macos",
+          "proofbox.created-at": "1970-01-01T00:00:00Z",
+          "proofbox.idle-seconds": "300",
+          "proofbox.max-life-at": "2099-01-01T00:00:00Z",
+        })}\n300\n`,
+      }
+    : undefined;
+
 const defaultAnswer = (line: string): Answer | undefined =>
   line.includes("cat /etc/ssh/ssh_host_ed25519_key.pub")
     ? {
@@ -255,6 +269,22 @@ const JETSAM_LINES = [
 ].join("\n");
 
 const runtimeDir = () => mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
+
+// The sshd host key pin create writes for a Mac.
+const SSHD_PIN =
+  "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n";
+
+// A runtime folder that knows Mac us:abc123def4567 as create left it: its OS
+// file and its sshd host key pin.
+const madeMacRuntime = () => {
+  const runtime = runtimeDir();
+  writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
+  writeFileSync(
+    join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
+    SSHD_PIN,
+  );
+  return runtime;
+};
 
 const withRuntime =
   (runtime: string) =>
@@ -398,28 +428,10 @@ describe("Namespace macOS Provider", () => {
     },
   );
   it.scoped("every call on a made Mac opens its link through sshd", () => {
-    const runtime = runtimeDir();
-    writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-    writeFileSync(
-      join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
+    const runtime = madeMacRuntime();
     return Effect.gen(function* () {
       // Given
-      const mac = yield* makeMac({
-        answer: (line) =>
-          line.startsWith("cat /var/lib/proofbox/labels.json")
-            ? {
-                stdout: `${JSON.stringify({
-                  "proofbox.name": "abc123def4567",
-                  "proofbox.os": "macos",
-                  "proofbox.created-at": "1970-01-01T00:00:00Z",
-                  "proofbox.idle-seconds": "300",
-                  "proofbox.max-life-at": "2099-01-01T00:00:00Z",
-                })}\n300\n`,
-              }
-            : undefined,
-      });
+      const mac = yield* makeMac({ answer: madeMacState });
       // When
       yield* mac.provider.get({ name: "abc123def4567", region: "us" });
       yield* mac.provider.connect({ name: "abc123def4567", region: "us" });
@@ -517,12 +529,7 @@ describe("Namespace macOS Provider", () => {
   it.effect(
     "extend on a Mac writes the Deadline file and pushes the host",
     () => {
-      const runtime = runtimeDir();
-      writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-      writeFileSync(
-        join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-        "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-      );
+      const runtime = madeMacRuntime();
       return Effect.gen(function* () {
         // Given
         const mac = yield* makeMac();
@@ -1131,12 +1138,7 @@ describe("Namespace macOS Provider", () => {
   );
 
   it.scoped("a warm exec on a Mac makes one call over the link", () => {
-    const runtime = runtimeDir();
-    writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-    writeFileSync(
-      join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
+    const runtime = madeMacRuntime();
     const text = (bytes: string): ExecEvent => ({
       _tag: "Stderr",
       bytes: new TextEncoder().encode(bytes),
@@ -1145,29 +1147,20 @@ describe("Namespace macOS Provider", () => {
       // Given
       const mac = yield* makeMac({
         answer: (line) =>
-          line.startsWith("cat /var/lib/proofbox/labels.json")
+          madeMacState(line) ??
+          (line.includes("proofbox-start")
             ? {
-                stdout: `${JSON.stringify({
-                  "proofbox.name": "abc123def4567",
-                  "proofbox.os": "macos",
-                  "proofbox.created-at": "1970-01-01T00:00:00Z",
-                  "proofbox.idle-seconds": "300",
-                  "proofbox.max-life-at": "2099-01-01T00:00:00Z",
-                })}\n300\n`,
+                events: [
+                  text(CHECKS_START),
+                  {
+                    _tag: "Stdout",
+                    bytes: new TextEncoder().encode("26.0\n"),
+                  },
+                  text(checksTrailer(1, 1)),
+                  { _tag: "Exit", code: 0 },
+                ],
               }
-            : line.includes("proofbox-start")
-              ? {
-                  events: [
-                    text(CHECKS_START),
-                    {
-                      _tag: "Stdout",
-                      bytes: new TextEncoder().encode("26.0\n"),
-                    },
-                    text(checksTrailer(1, 1)),
-                    { _tag: "Exit", code: 0 },
-                  ],
-                }
-              : undefined,
+            : undefined),
       });
       const connection = yield* mac.provider.connect({
         name: "abc123def4567",
@@ -1324,10 +1317,7 @@ describe("Namespace macOS Provider", () => {
         provider: "ns",
         name: "us:mac000000000a",
       }).pipe(Effect.provide(NodeContext.layer));
-      writeFileSync(
-        paths.sshdKnownHosts,
-        "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-      );
+      writeFileSync(paths.sshdKnownHosts, SSHD_PIN);
       const mac = yield* makeMac({
         answer: () => ({
           exitCode: 1,
