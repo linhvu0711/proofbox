@@ -18,9 +18,10 @@ const dispatch = Effect.fn("main.dispatch")(function* (
   argv: ReadonlyArray<string>,
 ) {
   if (argv[2] === "exec") {
+    const rawId = argv[3];
     const separator = argv.indexOf("--", 3);
-    if (separator > 3 && separator < argv.length - 1) {
-      return yield* execInSandbox(argv[3] as string, argv.slice(separator + 1));
+    if (rawId !== undefined && separator > 3 && separator < argv.length - 1) {
+      return yield* execInSandbox(rawId, argv.slice(separator + 1));
     }
   }
   const providers = yield* Providers;

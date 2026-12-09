@@ -51,7 +51,7 @@ export const decodeInput = Schema.decodeUnknownSync(InputFrame);
 
 const codeOf = (cause: unknown) =>
   typeof cause === "object" && cause !== null && "code" in cause
-    ? String((cause as { code: unknown }).code)
+    ? String(cause.code)
     : "";
 
 // A connection to the Keeper socket at `socket`. A failure keeps the
