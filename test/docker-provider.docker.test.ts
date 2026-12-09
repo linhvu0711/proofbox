@@ -35,6 +35,7 @@ import {
   cleanupEnvs,
   makeEnv,
   makeGitFolder,
+  makeSandbox,
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
@@ -108,27 +109,26 @@ describe("Docker Provider", () => {
   const containerOf = (id: string) => `proofbox-${id.slice("docker:".length)}`;
 
   const create = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {
-    const result = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "docker",
-      ...extra,
-    ]);
-    const id = result.stdout.trim();
-    if (/^docker:[a-z0-9]{6}$/.test(id)) {
-      containers.push(containerOf(id));
-    }
-    return result;
+    const id = await makeSandbox(env, "docker", extra);
+    containers.push(containerOf(id));
+    return id;
   };
 
   it("create prints a docker Sandbox id with the desktop up", async () => {
     // Given: the docker Provider and a live daemon
     const env = makeEnv({ docker: true });
     // When
-    const created = await create(env);
+    const created = await runCli(env, [
+      "create",
+      "--os",
+      "linux",
+      "--provider",
+      "docker",
+    ]);
     const id = created.stdout.trim();
+    if (/^docker:[a-z0-9]{6}$/.test(id)) {
+      containers.push(containerOf(id));
+    }
     const dimensions = await runCli(env, [
       "exec",
       id,
@@ -154,8 +154,7 @@ describe("Docker Provider", () => {
   it("exec runs as the app user", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     // When
     const user = await runCli(env, ["exec", id, "--", "id", "-un"]);
     const uidPwd = await runCli(env, [
@@ -174,8 +173,7 @@ describe("Docker Provider", () => {
   it("exec through the Keeper moves the Deadline file to idle from now", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env, ["--idle", "10m"]);
-    const id = created.stdout.trim();
+    const id = await create(env, ["--idle", "10m"]);
     const t0 = Math.floor(Date.now() / 1000);
     // When
     const run = await runCli(env, ["exec", id, "--", "true"]);
@@ -195,8 +193,7 @@ describe("Docker Provider", () => {
   it("a removed container is gone in the 2 s before the gone-watch sees it", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     await docker(["rm", "-f", containerOf(id)]);
     // When
     const run = await runCli(env, ["exec", id, "--", "true"]);
@@ -208,8 +205,7 @@ describe("Docker Provider", () => {
   it("a command that is not there exits 127", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     // When
     const run = await runCli(env, ["exec", id, "--", "nosuchcmd"]);
     // Then
@@ -220,8 +216,7 @@ describe("Docker Provider", () => {
   it("upload sends the Work folder into a docker Sandbox", async () => {
     // Given: a docker Sandbox and the git folder fixture
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const folder = makeGitFolder({
       committed: {
         "a.txt": "a\n",
@@ -244,8 +239,7 @@ describe("Docker Provider", () => {
   it("list shows the Base image version", async () => {
     // Given: a created docker Sandbox and its image's version label
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const tag = (
       await docker([
         "inspect",
@@ -284,8 +278,7 @@ describe("Docker Provider", () => {
   it("the Base image holds the Tool bundle ffmpeg with its fixed hash", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     // When
     const sum = await runCli(env, [
       "exec",
@@ -382,8 +375,7 @@ describe("Docker Provider", () => {
     // Given
     const env = makeEnv({ docker: true });
     // When
-    const created = await create(env, ["--size", "2x3"]);
-    const container = containerOf(created.stdout.trim());
+    const container = containerOf(await create(env, ["--size", "2x3"]));
     const inspected = await docker([
       "inspect",
       "-f",
@@ -398,8 +390,7 @@ describe("Docker Provider", () => {
     // Given
     const env = makeEnv({ docker: true });
     // When
-    const created = await create(env);
-    const container = containerOf(created.stdout.trim());
+    const container = containerOf(await create(env));
     const inspected = await docker([
       "inspect",
       "-f",
@@ -413,8 +404,7 @@ describe("Docker Provider", () => {
   it("a command killed for memory exits 122 and names the next size", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env, ["--size", "1x1"]);
-    const id = created.stdout.trim();
+    const id = await create(env, ["--size", "1x1"]);
     // When
     const result = await runCli(env, [
       "exec",
@@ -436,8 +426,7 @@ describe("Docker Provider", () => {
   it("a pipeline killed for memory before its last stage exits 122", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env, ["--size", "1x1"]);
-    const id = created.stdout.trim();
+    const id = await create(env, ["--size", "1x1"]);
     // When: the heavy stage is not the last, so the shell reports exit 0
     const result = await runCli(env, [
       "exec",
@@ -459,8 +448,7 @@ describe("Docker Provider", () => {
   it("delete removes the container", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     // When
     const deleted = await runCli(env, ["delete", id]);
     // Then
@@ -491,8 +479,7 @@ describe("Docker Provider", () => {
   it("the watchdog deletes the container at the Deadline with no Caller process alive", async () => {
     // Given: a docker Sandbox with a 5 s idle and a live Keeper
     const env = makeEnv({ docker: true });
-    const created = await create(env, ["--idle", "5s"]);
-    const id = created.stdout.trim();
+    const id = await create(env, ["--idle", "5s"]);
     const name = containerOf(id);
     const pidPath = join(
       env.runtime,
@@ -511,8 +498,7 @@ describe("Docker Provider", () => {
   it("each exec pushes the watchdog Deadline", async () => {
     // Given: a docker Sandbox with a 6 s idle
     const env = makeEnv({ docker: true });
-    const created = await create(env, ["--idle", "6s"]);
-    const id = created.stdout.trim();
+    const id = await create(env, ["--idle", "6s"]);
     const name = containerOf(id);
     // When: four execs land two seconds apart
     for (let i = 0; i < 4; i++) {
@@ -530,8 +516,7 @@ describe("Docker Provider", () => {
   it("the watchdog stops the container at the Max life", async () => {
     // Given: a docker Sandbox with an 8 s Max life and a 1 h idle
     const env = makeEnv({ docker: true });
-    const created = await create(env, ["--idle", "1h", "--max-life", "8s"]);
-    const id = created.stdout.trim();
+    const id = await create(env, ["--idle", "1h", "--max-life", "8s"]);
     // When: an exec keeps the idle Deadline out of reach
     const ran = await runCli(env, ["exec", id, "--", "true"]);
     expect(ran.exitCode).toBe(0);
@@ -554,8 +539,7 @@ describe("Docker Provider", () => {
     const path = join(dir, "app.env");
     writeFileSync(path, "API_TOKEN=tok-5f2a9c\n");
     chmodSync(path, 0o600);
-    const created = await create(env, ["--secrets", path]);
-    const id = created.stdout.trim();
+    const id = await create(env, ["--secrets", path]);
     const name = id.slice("docker:".length);
     const tag = `proofbox-test-commit:${name}`;
     try {
