@@ -12,6 +12,19 @@ export type NamespaceCall = {
   };
 }[keyof NamespaceApi];
 
+// The list a Compute API gives for instances: each one in region, or in every
+// region when it names none, with every label asked for.
+export const listInstances =
+  (instances: ReadonlyArray<InstanceListed>): NamespaceApi["list"] =>
+  (region, labels) =>
+    Effect.succeed(
+      instances.filter(
+        (instance) =>
+          (instance.region === undefined || instance.region === region) &&
+          labels.every((label) => instance.labels[label.name] === label.value),
+      ),
+    );
+
 // An in-process NamespaceApi for Effect tests. Each call goes in `calls`
 // first. A method in `answers` answers for itself; with none, `list` gives
 // the `instances` in its region with every label asked for, and any other
@@ -52,16 +65,7 @@ export const fakeNamespaceApi = Effect.fn("namespaceApi.fakeNamespaceApi")(
         note({ method: "list", args: [region, labels] }).pipe(
           Effect.zipRight(
             answers.list?.(region, labels) ??
-              Effect.succeed(
-                instances.filter(
-                  (instance) =>
-                    (instance.region === undefined ||
-                      instance.region === region) &&
-                    labels.every(
-                      (label) => instance.labels[label.name] === label.value,
-                    ),
-                ),
-              ),
+              listInstances(instances)(region, labels),
           ),
         ),
       sshConfig: (region, instanceId) =>
