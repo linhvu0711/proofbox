@@ -58,7 +58,7 @@ import type {
   SshForward,
 } from "../src/namespace/ssh-link.ts";
 import { Progress } from "../src/progress.ts";
-import type { ExecEvent, Os, SandboxRef } from "../src/provider.ts";
+import type { ExecEvent, Os, Provider, SandboxRef } from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
@@ -412,6 +412,17 @@ const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
     },
   });
   return { provider, calls };
+});
+
+// The create options most tests use: a Linux Sandbox, idle 15 minutes, Max
+// life 3 hours; extra changes any of them.
+const createOptions = (
+  extra: Partial<Parameters<Provider["create"]>[0]> = {},
+) => ({
+  os: "linux" as const,
+  idle: Duration.minutes(15),
+  maxLife: Duration.hours(3),
+  ...extra,
 });
 
 // A fresh runtime folder, with the prep limit set when one is given.
@@ -818,11 +829,7 @@ describe("Namespace Provider", () => {
         run: snapshotRun({}),
       });
       // When
-      yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-      });
+      yield* provider.create(createOptions());
       // Then
       expect({
         inspects: inspects.length,
@@ -842,11 +849,7 @@ describe("Namespace Provider", () => {
         run: snapshotRun({}),
       });
       // When
-      yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-      });
+      yield* provider.create(createOptions());
       // Then
       expect(
         execs.filter(
@@ -877,13 +880,7 @@ describe("Namespace Provider", () => {
           docker: fakeDocker(docker),
         });
         // When
-        const error = yield* Effect.flip(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          }),
-        );
+        const error = yield* Effect.flip(provider.create(createOptions()));
         // Then
         expect(error.message).toBe(
           `Sandbox ns:us:abc123def4567 can reach the Namespace workload token (${check}); deleted the host and refused the Sandbox`,
@@ -905,12 +902,9 @@ describe("Namespace Provider", () => {
           run: snapshotRun({}),
         });
         // When
-        const info = yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-        });
+        const info = yield* provider.create(
+          createOptions({ snapshot: "22d0cf15eb8e" }),
+        );
         // Then
         expect({
           image: images[0],
@@ -942,12 +936,9 @@ describe("Namespace Provider", () => {
         run: snapshotRun({}),
       });
       // When
-      const info = yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-        snapshot: "22d0cf15eb8e",
-      });
+      const info = yield* provider.create(
+        createOptions({ snapshot: "22d0cf15eb8e" }),
+      );
       // Then
       expect({
         baseImage: BASE_IMAGE.test(images[0] ?? ""),
@@ -975,11 +966,7 @@ describe("Namespace Provider", () => {
         }),
       });
       // When
-      yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-      });
+      yield* provider.create(createOptions());
       // Then
       expect({
         pushed: pushed.map((tag) => BASE_IMAGE.test(tag)),
@@ -997,11 +984,7 @@ describe("Namespace Provider", () => {
         docker: fakeDocker({ exists: false, pulls, pushed }),
       });
       // When
-      yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-      });
+      yield* provider.create(createOptions());
       // Then
       expect({
         pulled: pulls.map((tag) => BASE_IMAGE.test(tag)),
@@ -1022,12 +1005,7 @@ describe("Namespace Provider", () => {
           run: snapshotRun({}),
         });
         // When
-        yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-        });
+        yield* provider.create(createOptions({ snapshot: "22d0cf15eb8e" }));
         // Then
         expect({
           expiry: yield* expiries(calls),
@@ -1060,11 +1038,7 @@ describe("Namespace Provider", () => {
           },
         });
         // When
-        const info = yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        });
+        const info = yield* provider.create(createOptions());
         // Then
         expect({ name: info.name, warnings }).toEqual({
           name: "abc123def4567",
@@ -1097,11 +1071,7 @@ describe("Namespace Provider", () => {
           },
         });
         // When
-        yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        });
+        yield* provider.create(createOptions());
         // Then
         expect({
           expiry: yield* expiries(calls),
@@ -1135,12 +1105,7 @@ describe("Namespace Provider", () => {
         run: snapshotRun({}),
       });
       // When
-      yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-        snapshot: "22d0cf15eb8e",
-      });
+      yield* provider.create(createOptions({ snapshot: "22d0cf15eb8e" }));
       // Then
       expect({
         warnings,
@@ -1170,13 +1135,9 @@ describe("Namespace Provider", () => {
             pullsWhenKeeperStarted = pulls.length;
           });
         // When
-        yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-          startKeeper,
-        });
+        yield* provider.create(
+          createOptions({ snapshot: "22d0cf15eb8e", startKeeper }),
+        );
         // Then
         expect({
           pullsWhenKeeperStarted,
@@ -1200,13 +1161,9 @@ describe("Namespace Provider", () => {
             given = giveUpAt.getTime();
           });
         // When
-        yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-          startKeeper,
-        });
+        yield* provider.create(
+          createOptions({ snapshot: "22d0cf15eb8e", startKeeper }),
+        );
         // Then
         expect(given).toBe(1000);
       }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
@@ -1244,12 +1201,9 @@ describe("Namespace Provider", () => {
           },
         });
         // When
-        const info = yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-        });
+        const info = yield* provider.create(
+          createOptions({ snapshot: "22d0cf15eb8e" }),
+        );
         // Then
         expect({
           snapshot: info.snapshot,
@@ -1284,12 +1238,9 @@ describe("Namespace Provider", () => {
           },
         });
         // When
-        const info = yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-        });
+        const info = yield* provider.create(
+          createOptions({ snapshot: "22d0cf15eb8e" }),
+        );
         // Then
         expect({ name: info.name, warnings }).toEqual({
           name: "abc123def4567",
@@ -1312,12 +1263,7 @@ describe("Namespace Provider", () => {
         });
         // When
         yield* provider
-          .create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-            snapshot: "22d0cf15eb8e",
-          })
+          .create(createOptions({ snapshot: "22d0cf15eb8e" }))
           .pipe(Effect.provide(Progress.Default));
         // Then
         const output = yield* CapturedOutput;
@@ -1339,11 +1285,12 @@ describe("Namespace Provider", () => {
         });
         // When
         const fiber = yield* Effect.fork(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(10),
-            maxLife: Duration.seconds(30),
-          }),
+          provider.create(
+            createOptions({
+              idle: Duration.minutes(10),
+              maxLife: Duration.seconds(30),
+            }),
+          ),
         );
         const exit = yield* driveClock(fiber, "10 seconds", 10);
         // Then
@@ -1369,11 +1316,7 @@ describe("Namespace Provider", () => {
         });
         // When
         const fiber = yield* Effect.fork(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(10),
-            maxLife: Duration.hours(3),
-          }),
+          provider.create(createOptions({ idle: Duration.minutes(10) })),
         );
         const exit = yield* driveClock(fiber, "10 seconds", 12);
         // Then
@@ -1395,12 +1338,7 @@ describe("Namespace Provider", () => {
         });
         // When
         const fiber = yield* Effect.fork(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-            snapshot: "22d0cf15eb8e",
-          }),
+          provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
         );
         // The clock moves only once the pull is stuck: the steps before it
         // read real files and hash the Base image, which can outlast a 1 s
@@ -1446,11 +1384,9 @@ describe("Namespace Provider", () => {
         });
         // When
         const fiber = yield* Effect.fork(
-          provider.create({
-            os: "macos",
-            idle: Duration.minutes(10),
-            maxLife: Duration.hours(3),
-          }),
+          provider.create(
+            createOptions({ os: "macos", idle: Duration.minutes(10) }),
+          ),
         );
         // The clock moves only once prepare is stuck: the sshd step before
         // it reads and writes real files, which can outlast a 1 s step.
@@ -1498,11 +1434,9 @@ describe("Namespace Provider", () => {
         });
         // When
         const fiber = yield* Effect.fork(
-          provider.create({
-            os: "macos",
-            idle: Duration.minutes(10),
-            maxLife: Duration.hours(3),
-          }),
+          provider.create(
+            createOptions({ os: "macos", idle: Duration.minutes(10) }),
+          ),
         );
         // The clock moves only once prepare is stuck: the sshd step before
         // it reads and writes real files, which can outlast a 1 s step.
@@ -1537,12 +1471,7 @@ describe("Namespace Provider", () => {
           },
         });
         const fiber = yield* Effect.fork(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-            snapshot: "22d0cf15eb8e",
-          }),
+          provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
         );
         for (let round = 0; round < 40; round++) {
           yield* realPause;
@@ -1569,12 +1498,7 @@ describe("Namespace Provider", () => {
         run: snapshotRun({}),
       });
       const fiber = yield* Effect.fork(
-        provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-        }),
+        provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
       );
       const exit = yield* driveClock(fiber, "1 second", 40);
       const atEnd = extendCalls(yield* callLines(calls));
@@ -1598,12 +1522,7 @@ describe("Namespace Provider", () => {
       });
       // When
       const fiber = yield* Effect.fork(
-        provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-          snapshot: "22d0cf15eb8e",
-        }),
+        provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
       );
       const at14 = yield* driveClock(fiber, "15 seconds", 56);
       const at15 = yield* driveClock(fiber, "15 seconds", 5);
@@ -1641,12 +1560,7 @@ describe("Namespace Provider", () => {
         });
         // When
         const fiber = yield* Effect.fork(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-            snapshot: "22d0cf15eb8e",
-          }),
+          provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
         );
         // The clock moves only once the pull is stuck: the steps before it
         // read real files and hash the Base image, which can outlast a 1 s
@@ -1820,11 +1734,7 @@ describe("Namespace Provider", () => {
         docker: fakeDocker({}),
       });
       // When
-      const info = yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-      });
+      const info = yield* provider.create(createOptions());
       // Then
       expect({ name: info.name, region: info.region }).toEqual({
         name: "abc123def4567",
@@ -1849,11 +1759,7 @@ describe("Namespace Provider", () => {
         },
       });
       // When
-      yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-      });
+      yield* provider.create(createOptions());
       // Then: the last command on the host is the mark
       expect(ran.at(-1)).toBe('touch "$HOME/.proofbox-made"');
     }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
@@ -1871,11 +1777,7 @@ describe("Namespace Provider", () => {
           openLink: route.openLink,
         });
         // When
-        yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        });
+        yield* provider.create(createOptions());
         // Then
         const pub = readFileSync(
           join(runtime, "ns-us:abc123def4567.key.pub"),
@@ -1948,13 +1850,7 @@ describe("Namespace Provider", () => {
             openLink: route.openLink,
           });
           // When
-          const error = yield* Effect.flip(
-            provider.create({
-              os: "linux",
-              idle: Duration.minutes(15),
-              maxLife: Duration.hours(3),
-            }),
-          );
+          const error = yield* Effect.flip(provider.create(createOptions()));
           // Then
           expect({
             message: error.message,
@@ -2007,11 +1903,7 @@ describe("Namespace Provider", () => {
         region: "eu",
       });
       // When
-      const info = yield* provider.create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: Duration.hours(3),
-      });
+      const info = yield* provider.create(createOptions());
       // Then
       expect({ name: info.name, region: info.region }).toEqual({
         name: "abc123def4567",
@@ -2100,13 +1992,7 @@ describe("Namespace Provider", () => {
           openLink: route.openLink,
         });
         // When
-        yield* Effect.flip(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          }),
-        );
+        yield* Effect.flip(provider.create(createOptions()));
         // Then
         expect(
           readdirSync(runtime).filter((name) => name.startsWith("ns-")),
@@ -2143,11 +2029,7 @@ describe("Namespace Provider", () => {
           },
         });
         // When
-        const info = yield* provider.create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        });
+        const info = yield* provider.create(createOptions());
         // Then
         expect({ name: info.name, region: info.region }).toEqual({
           name: "abc123def4567",
