@@ -363,7 +363,9 @@ export const makeFakeProvider = (options: {
     );
   });
 
-  const get = (sandbox: SandboxRef) => readFileInfo(sandbox.name);
+  const get = Effect.fn("FakeProvider.get")((sandbox: SandboxRef) =>
+    readFileInfo(sandbox.name),
+  );
 
   const list = Effect.gen(function* () {
     if (options.listDown !== undefined) {

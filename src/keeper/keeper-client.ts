@@ -600,13 +600,16 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
       const providers = yield* Providers;
       return new KeeperClient({
         startEarly: () => Effect.void,
-        start: () => Effect.void,
-        warnNotStarted: () => Effect.void,
-        stop: () => Effect.void,
-        info: (rawId: string) =>
+        start: Effect.fn("KeeperClient.Direct.start")(() => Effect.void),
+        warnNotStarted: Effect.fn("KeeperClient.Direct.warnNotStarted")(
+          () => Effect.void,
+        ),
+        stop: Effect.fn("KeeperClient.Direct.stop")(() => Effect.void),
+        info: Effect.fn("KeeperClient.Direct.info")((rawId: string) =>
           Effect.flatMap(resolveSandboxId(rawId, providers), (id) =>
             id.provider.get(id),
           ),
+        ),
         exec: Effect.fn("KeeperClient.Direct.exec")(function* (
           rawId: string,
           argv: ReadonlyArray<string>,
