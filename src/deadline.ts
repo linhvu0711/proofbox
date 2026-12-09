@@ -1,17 +1,12 @@
 import { Clock, Duration, Effect, Option, Schedule, Schema } from "effect";
-import {
-  type BadLoginsFileError,
-  BadSpanError,
-  type LoginExpiredError,
-  type NotLoggedInError,
-  type ProviderError,
-  type ProviderLimitError,
-  type ProviderUnavailableError,
-  type SandboxGoneError,
-  type TokenPermissionError,
-  type TokenRejectedError,
-} from "./errors.ts";
-import type { Os, Provider, SandboxInfo, SandboxRef } from "./provider.ts";
+import { BadSpanError } from "./errors.ts";
+import type {
+  Os,
+  Provider,
+  SandboxCallError,
+  SandboxInfo,
+  SandboxRef,
+} from "./provider.ts";
 
 export const idleDefault = (os: Os): Duration.Duration =>
   os === "macos" ? Duration.minutes(5) : Duration.minutes(15);
@@ -166,54 +161,32 @@ export const deadlinePush = Effect.fn("deadline.deadlinePush")(
     provider: Provider,
     sandbox: SandboxRef,
     info: SandboxInfo,
-  ): Effect.Effect<
-    void,
-    | BadLoginsFileError
-    | LoginExpiredError
-    | NotLoggedInError
-    | SandboxGoneError
-    | ProviderError
-    | ProviderLimitError
-    | ProviderUnavailableError
-    | TokenRejectedError
-    | TokenPermissionError
-  > =>
+  ): Effect.Effect<void, SandboxCallError> =>
     Effect.flatMap(pushedDeadline(info), (deadline) =>
       provider.extend(sandbox, deadline),
     ),
 );
 
-export const withDeadlinePush =
-  (provider: Provider, sandbox: SandboxRef, info: SandboxInfo) =>
-  <A, E, R>(
+export const withDeadlinePush = (
+  provider: Provider,
+  sandbox: SandboxRef,
+  info: SandboxInfo,
+) =>
+  Effect.fn("deadline.withDeadlinePush")(function* <A, E, R>(
     effect: Effect.Effect<A, E, R>,
-  ): Effect.Effect<
-    A,
-    | BadLoginsFileError
-    | E
-    | LoginExpiredError
-    | NotLoggedInError
-    | ProviderError
-    | ProviderLimitError
-    | ProviderUnavailableError
-    | SandboxGoneError
-    | TokenPermissionError
-    | TokenRejectedError,
-    R
-  > =>
-    Effect.gen(function* () {
-      const idle = Duration.seconds(info.idleSeconds);
-      const push = deadlinePush(provider, sandbox, info);
-      yield* push;
-      // The repeated push never ends (Effect.never after it), so the race
-      // gives the raced effect's value.
-      const result = yield* effect.pipe(
-        Effect.raceFirst(
-          Effect.repeat(push, Schedule.spaced(pushInterval(idle))).pipe(
-            Effect.zipRight(Effect.never),
-          ),
+  ) {
+    const idle = Duration.seconds(info.idleSeconds);
+    const push = deadlinePush(provider, sandbox, info);
+    yield* push;
+    // The repeated push never ends (Effect.never after it), so the race
+    // gives the raced effect's value.
+    const result = yield* effect.pipe(
+      Effect.raceFirst(
+        Effect.repeat(push, Schedule.spaced(pushInterval(idle))).pipe(
+          Effect.zipRight(Effect.never),
         ),
-      );
-      yield* push;
-      return result;
-    });
+      ),
+    );
+    yield* push;
+    return result;
+  });
