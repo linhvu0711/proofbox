@@ -65,11 +65,12 @@ const liveIds = async (): Promise<ReadonlyArray<string>> =>
   (await liveInstances()).map((entry) => entry.id);
 
 describe("Namespace Provider", () => {
-  const hosts: Array<{ region: string; name: string }> = [];
+  const hosts: Array<{ env: CliEnv; id: string }> = [];
 
   afterEach(async () => {
-    for (const host of hosts.splice(0)) {
-      await destroyHost(host.region, host.name);
+    for (const { env, id } of hosts.splice(0)) {
+      await runCli(env, ["delete", id]);
+      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
     }
     cleanupEnvs();
   });
@@ -84,9 +85,8 @@ describe("Namespace Provider", () => {
       ...extra,
     ]);
     const id = result.stdout.trim();
-    const parts = id.split(":");
     if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      hosts.push({ region: parts[1] ?? "", name: parts[2] ?? "" });
+      hosts.push({ env, id });
     }
     return result;
   };
@@ -344,13 +344,15 @@ describe("Namespace Provider", () => {
 
   it("execs push the host Deadline but never past the Max life", async () => {
     // Given: a created ns: Sandbox with 1 m idle and a 3 m max life
-    // (the host starts with idle + 60 s = 120 s to live)
+    // (the host starts with idle + 60 s = 120 s to live); Max life counts
+    // from the create call, so the marks do too
     const env = makeEnv({ docker: true, namespace: true });
+    const start = Date.now();
     const created = await create(env, ["--idle", "1m", "--max-life", "3m"]);
     const id = created.stdout.trim();
     const host = id.split(":").at(-1) ?? "";
-    const start = Date.now();
-    // When: an exec every 30 s until 150 s — past the first 120 s duration
+    // When: an exec at each 30 s mark from the create call until 150 s, past
+    // the first 120 s; a mark the create already passed runs at once
     let at150 = { exitCode: -1, stderr: "" };
     for (const mark of [30_000, 60_000, 90_000, 120_000, 150_000]) {
       await sleepUntil(start, mark);
@@ -358,8 +360,10 @@ describe("Namespace Provider", () => {
       expect(result.exitCode).toBe(0);
       at150 = result;
     }
-    // Then: an exec after the max life names the Sandbox gone
-    await sleepUntil(start, 185_000);
+    // Then: an exec after the max life names the Sandbox gone; exec says
+    // gone only once Namespace answers NotFound, so the host gets 60 s to
+    // be removed, as at its Deadline above
+    await sleepUntil(start, 240_000);
     const late = await runCli(env, ["exec", id, "--", "true"]);
     expect(late.exitCode).toBe(125);
     expect(late.stderr).toBe(`Sandbox ${id} is gone\n`);

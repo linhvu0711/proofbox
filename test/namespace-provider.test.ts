@@ -503,7 +503,15 @@ const prepConfig = (prepTimeout?: string, createTimeout?: string) => {
 };
 
 // A Docker client whose pull never ends, as a stalled registry pull would.
-const stalledPull = () => fakeDocker({ pull: () => Effect.never });
+// It fires `stuck`, when given, once the pull starts.
+const stalledPull = (stuck?: Deferred.Deferred<void>) =>
+  fakeDocker({
+    pull: () =>
+      (stuck === undefined
+        ? Effect.void
+        : Deferred.succeed(stuck, undefined)
+      ).pipe(Effect.zipRight(Effect.never)),
+  });
 
 // A short real pause, so the create's file and ssh-keygen work can finish
 // between two TestClock moves.
@@ -1526,7 +1534,12 @@ describe("Namespace Provider", () => {
       Effect.gen(function* () {
         // Given: a Docker pull that never ends; the prep limit is 1s
         const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-        const provider = makeProvider(calls, stalledPull(), snapshotRun({}));
+        const stuck = yield* Deferred.make<void>();
+        const provider = makeProvider(
+          calls,
+          stalledPull(stuck),
+          snapshotRun({}),
+        );
         // When
         const fiber = yield* Effect.fork(
           provider.create({
@@ -1536,6 +1549,10 @@ describe("Namespace Provider", () => {
             snapshot: "22d0cf15eb8e",
           }),
         );
+        // The clock moves only once the pull is stuck: the steps before it
+        // read real files and hash the Base image, which can outlast a 1 s
+        // step.
+        yield* Deferred.await(stuck);
         const exit = yield* driveClock(fiber, "1 second", 40);
         // Then
         expect({
@@ -1744,13 +1761,19 @@ describe("Namespace Provider", () => {
       return Effect.gen(function* () {
         // Given: a stalled `docker pull`, and every delete fails as unreachable
         const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-        const provider = makeProvider(calls, stalledPull(), snapshotRun({}), {
-          destroyError: new ProviderUnavailableError({
-            provider: "namespace",
-            reason:
-              "Could not reach Namespace. Check your network and try again.",
-          }),
-        });
+        const stuck = yield* Deferred.make<void>();
+        const provider = makeProvider(
+          calls,
+          stalledPull(stuck),
+          snapshotRun({}),
+          {
+            destroyError: new ProviderUnavailableError({
+              provider: "namespace",
+              reason:
+                "Could not reach Namespace. Check your network and try again.",
+            }),
+          },
+        );
         // When
         const fiber = yield* Effect.fork(
           provider.create({
@@ -1760,6 +1783,10 @@ describe("Namespace Provider", () => {
             snapshot: "22d0cf15eb8e",
           }),
         );
+        // The clock moves only once the pull is stuck: the steps before it
+        // read real files and hash the Base image, which can outlast a 1 s
+        // step.
+        yield* Deferred.await(stuck);
         const exit = yield* driveClock(fiber, "1 second", 40);
         // Then
         expect({
