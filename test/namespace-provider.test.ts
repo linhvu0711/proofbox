@@ -534,6 +534,27 @@ const stuckMacHost = (
     ),
 });
 
+// Saves Sandbox us:abc123def4567 as Snapshot 22d0cf15eb8e.
+const saveSnapshot = Effect.fn("namespaceProviderTest.saveSnapshot")(
+  (provider: Provider) =>
+    Effect.fromNullable(provider.snapshots).pipe(
+      Effect.orDie,
+      Effect.flatMap((snapshots) =>
+        snapshots.save({ name: "abc123def4567", region: "us" }, "22d0cf15eb8e"),
+      ),
+    ),
+);
+
+// Lists Sandboxes on a Provider made from options; gives the list and the API
+// calls, as lines.
+const listOn = Effect.fn("namespaceProviderTest.listOn")(function* (
+  options: ProviderOptions,
+) {
+  const { provider, calls } = yield* makeProvider(options);
+  const listed = yield* provider.list;
+  return { listed, calls: yield* callLines(calls) };
+});
+
 // The message of the error a fiber failed with, if it failed.
 const failureMessage = <A, E extends { readonly message: string }>(
   exit: Option.Option<Exit.Exit<A, E>>,
@@ -1580,14 +1601,8 @@ describe("Namespace Provider", () => {
         const { provider, calls } = yield* makeProvider({
           run: snapshotRun({}, ran),
         });
-        const snapshots = yield* Effect.fromNullable(provider.snapshots).pipe(
-          Effect.orDie,
-        );
         // When
-        yield* snapshots.save(
-          { name: "abc123def4567", region: "us" },
-          "22d0cf15eb8e",
-        );
+        yield* saveSnapshot(provider);
         // Then
         expect({
           pushed: ran.filter(
@@ -1626,14 +1641,8 @@ describe("Namespace Provider", () => {
                 : Effect.void,
           },
         });
-        const snapshots = yield* Effect.fromNullable(provider.snapshots).pipe(
-          Effect.orDie,
-        );
         // When
-        yield* snapshots.save(
-          { name: "abc123def4567", region: "us" },
-          "22d0cf15eb8e",
-        );
+        yield* saveSnapshot(provider);
         // Then
         expect(warnings).toEqual([
           "could not set the Snapshot expiry (the Registry did not answer)",
@@ -1657,13 +1666,8 @@ describe("Namespace Provider", () => {
           },
         }),
       });
-      const snapshots = yield* Effect.fromNullable(provider.snapshots).pipe(
-        Effect.orDie,
-      );
       // When
-      const error = yield* Effect.flip(
-        snapshots.save({ name: "abc123def4567", region: "us" }, "22d0cf15eb8e"),
-      );
+      const error = yield* Effect.flip(saveSnapshot(provider));
       // Then
       expect({
         message: error.message,
@@ -1693,13 +1697,8 @@ describe("Namespace Provider", () => {
           ran,
         ),
       });
-      const snapshots = yield* Effect.fromNullable(provider.snapshots).pipe(
-        Effect.orDie,
-      );
       // When
-      const error = yield* Effect.flip(
-        snapshots.save({ name: "abc123def4567", region: "us" }, "22d0cf15eb8e"),
-      );
+      const error = yield* Effect.flip(saveSnapshot(provider));
       // Then
       expect({
         message: error.message,
@@ -2030,8 +2029,8 @@ describe("Namespace Provider", () => {
     "list asks every known region and names each Sandbox with its region",
     () =>
       Effect.gen(function* () {
-        // Given: one Linux Sandbox in us and one in eu
-        const { provider, calls } = yield* makeProvider({
+        // When: one Linux Sandbox in us and one in eu
+        const { listed, calls } = yield* listOn({
           run: listRun,
           instances: [
             {
@@ -2046,8 +2045,6 @@ describe("Namespace Provider", () => {
             },
           ],
         });
-        // When
-        const listed = yield* provider.list;
         // Then: each Sandbox's name and region
         expect(
           listed.infos.map((info) => ({
@@ -2059,7 +2056,7 @@ describe("Namespace Provider", () => {
           { name: "eu0000000000a", region: "eu" },
         ]);
         expect(listed.unreached).toEqual([]);
-        expect([...(yield* callLines(calls))].sort()).toEqual([
+        expect([...calls].sort()).toEqual([
           "list eu",
           "list eu",
           "list us",
@@ -2075,8 +2072,8 @@ describe("Namespace Provider", () => {
     "list keeps the regions that answer and names the one that did not",
     () =>
       Effect.gen(function* () {
-        // Given: eu cannot be reached
-        const { provider } = yield* makeProvider({
+        // When: eu cannot be reached
+        const { listed } = yield* listOn({
           run: listRun,
           answers: {
             list: (region, labels) =>
@@ -2097,8 +2094,6 @@ describe("Namespace Provider", () => {
                   ])(region, labels),
           },
         });
-        // When
-        const listed = yield* provider.list;
         // Then
         expect(
           listed.infos.map((info) => ({
@@ -2118,23 +2113,23 @@ describe("Namespace Provider", () => {
 
   it.effect("list with every region down fails with the Namespace error", () =>
     Effect.gen(function* () {
-      // Given: neither region answers
-      const { provider } = yield* makeProvider({
-        docker: fakeDocker({}),
-        run: listRun,
-        answers: {
-          list: () =>
-            Effect.fail(
-              new ProviderUnavailableError({
-                provider: "namespace",
-                reason:
-                  "Could not reach Namespace. Check your network and try again.",
-              }),
-            ),
-        },
-      });
-      // When
-      const error = yield* Effect.flip(provider.list);
+      // When: neither region answers
+      const error = yield* Effect.flip(
+        listOn({
+          docker: fakeDocker({}),
+          run: listRun,
+          answers: {
+            list: () =>
+              Effect.fail(
+                new ProviderUnavailableError({
+                  provider: "namespace",
+                  reason:
+                    "Could not reach Namespace. Check your network and try again.",
+                }),
+              ),
+          },
+        }),
+      );
       // Then
       expect({
         tag: error._tag,
@@ -2148,8 +2143,8 @@ describe("Namespace Provider", () => {
 
   it.effect("list with no Namespace login lists nothing", () =>
     Effect.gen(function* () {
-      // Given: the login itself is missing
-      const { provider, calls } = yield* makeProvider({
+      // When: the login itself is missing
+      const { listed, calls } = yield* listOn({
         docker: fakeDocker({}),
         run: listRun,
         answers: {
@@ -2157,20 +2152,16 @@ describe("Namespace Provider", () => {
             Effect.fail(new NotLoggedInError({ provider: "namespace" })),
         },
       });
-      // When
-      const listed = yield* provider.list;
       // Then: no call but the list itself, which the login refused
       expect(listed).toEqual({ infos: [], unreached: [], unfinished: [] });
-      expect(
-        (yield* callLines(calls)).every((line) => line.startsWith("list ")),
-      ).toBe(true);
+      expect(calls.every((line) => line.startsWith("list "))).toBe(true);
     }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
   );
 
   it.effect("list names a Linux host with no container as unfinished", () =>
     Effect.gen(function* () {
-      // Given: a Linux host whose Sandbox container was never made
-      const { provider } = yield* makeProvider({
+      // When: a Linux host whose Sandbox container was never made
+      const { listed } = yield* listOn({
         run: () =>
           Effect.succeed({
             exitCode: 1,
@@ -2179,8 +2170,6 @@ describe("Namespace Provider", () => {
           }),
         instances: [UNFINISHED_LINUX],
       });
-      // When
-      const listed = yield* provider.list;
       // Then
       expect({ infos: listed.infos, unfinished: listed.unfinished }).toEqual({
         infos: [],
@@ -2198,16 +2187,14 @@ describe("Namespace Provider", () => {
 
   it.effect("list drops a Linux host whose container stopped", () =>
     Effect.gen(function* () {
-      // Given: the container stopped itself at its Deadline
-      const { provider } = yield* makeProvider({
+      // When: the container stopped itself at its Deadline
+      const { listed } = yield* listOn({
         run: () =>
           Effect.succeed(
             done(`${JSON.stringify({ "proofbox.name": "lin000" })}|false\n0\n`),
           ),
         instances: [UNFINISHED_LINUX],
       });
-      // When
-      const listed = yield* provider.list;
       // Then
       expect({ infos: listed.infos, unfinished: listed.unfinished }).toEqual({
         infos: [],
@@ -2255,9 +2242,9 @@ describe("Namespace Provider", () => {
 
   it.effect("list drops a Linux host whose Sandbox expired", () =>
     Effect.gen(function* () {
-      // Given: Docker removed the container at its Deadline; the host
+      // When: Docker removed the container at its Deadline; the host
       // still has the mark create left
-      const { provider } = yield* makeProvider({
+      const { listed } = yield* listOn({
         run: (commandLine) =>
           Effect.succeed(
             commandLine.includes(".proofbox-made")
@@ -2270,8 +2257,6 @@ describe("Namespace Provider", () => {
           ),
         instances: [UNFINISHED_LINUX],
       });
-      // When
-      const listed = yield* provider.list;
       // Then
       expect({ infos: listed.infos, unfinished: listed.unfinished }).toEqual({
         infos: [],
