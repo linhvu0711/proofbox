@@ -8,10 +8,12 @@ export const spawnDetached = Effect.fn("spawnDetached.spawnDetached")(
   (provider: string, rel: string, args: ReadonlyArray<string>) =>
     Effect.try({
       try: () => {
-        spawn(process.execPath, [entryPath(rel), ...args], {
+        const child = spawn(process.execPath, [entryPath(rel), ...args], {
           detached: true,
           stdio: "ignore",
-        }).unref();
+        });
+        child.unref();
+        return child.pid;
       },
       catch: (cause) =>
         new ProviderError({

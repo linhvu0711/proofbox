@@ -621,7 +621,7 @@ describe("Namespace macOS Provider", () => {
         // Given
         const mac = yield* makeMac((line) =>
           line.includes("test ! -e /var/run/nsc/token.json")
-            ? { exitCode: 1 }
+            ? { exitCode: 3 }
             : undefined,
         );
         // When
@@ -641,7 +641,7 @@ describe("Namespace macOS Provider", () => {
         // Given
         const mac = yield* makeMac((line) =>
           line.includes("test ! -e /Users/runner/.docker/config.json")
-            ? { exitCode: 1 }
+            ? { exitCode: 5 }
             : undefined,
         );
         // When
@@ -652,6 +652,38 @@ describe("Namespace macOS Provider", () => {
         );
         expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
+  );
+
+  it.effect("refuses and deletes the host when the token service answers", () =>
+    Effect.gen(function* () {
+      // Given
+      const mac = yield* makeMac((line) =>
+        line.includes("169.254.169.42") ? { exitCode: 4 } : undefined,
+      );
+      // When
+      const error = yield* Effect.flip(mac.provider.create(createMac()));
+      // Then
+      expect(error.message).toBe(
+        "Sandbox ns:us:abc123def4567 can reach the Namespace workload token (the token service); deleted the host and refused the Sandbox",
+      );
+    }).pipe(withRuntime(runtimeDir())),
+  );
+
+  it.effect("the macOS token check is one host call", () =>
+    Effect.gen(function* () {
+      // Given
+      const mac = yield* makeMac();
+      // When
+      yield* mac.provider.create(createMac());
+      // Then
+      const lines = yield* Ref.get(mac.commands);
+      expect(
+        lines.filter(
+          (line) =>
+            line.includes("test ! -e") || line.includes("169.254.169.42"),
+        ).length,
+      ).toBe(1);
+    }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect("macOS create prints checking the login password", () =>

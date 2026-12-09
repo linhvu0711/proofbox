@@ -309,6 +309,85 @@ describe("Keeper", () => {
     expect(alive(keeperPid(env, name))).toBe(true);
   });
 
+  it.live(
+    "Ctrl-C on a create whose Keeper already started leaves no Keeper running",
+    () =>
+      Effect.gen(function* () {
+        // Given: a create held after its early Keeper started
+        const env = makeEnv();
+        const hold = join(env.root, "release-create");
+        let interrupt = () => {};
+        const creating = runCli(
+          env,
+          ["create", "--os", "linux", "--provider", "fake"],
+          {
+            set: { PROOFBOX_FAKE_CREATE_HOLD: hold },
+            onSpawn: (send) => {
+              interrupt = send;
+            },
+          },
+        );
+        const sandboxes = () =>
+          existsSync(env.root)
+            ? readdirSync(env.root).filter((f) => f !== "release-create")
+            : [];
+        yield* eventually(Effect.sync(() => sandboxes().length > 0));
+        const [name = ""] = sandboxes();
+        yield* eventually(running(`keeper-main.ts fake:${name}`));
+        // When
+        interrupt();
+        yield* Effect.promise(() => creating);
+        yield* eventually(
+          Effect.map(running(`keeper-main.ts fake:${name}`), (on) => !on),
+        );
+        // Then
+        expect(yield* running(`keeper-main.ts fake:${name}`)).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "a Keeper started before its Sandbox is made gives up at its limit",
+    () =>
+      Effect.gen(function* () {
+        // Given: a Sandbox with no made mark, the clock at 0
+        const env = makeEnv();
+        const fake = makeFakeProvider({
+          fs: nodeFs,
+          root: env.root,
+          watch: "none",
+        });
+        const info = yield* fake
+          .create({
+            os: "linux",
+            idle: Duration.minutes(5),
+            maxLife: Duration.hours(1),
+          })
+          .pipe(Effect.provideService(Progress, noProgress));
+        // When
+        const keeper = yield* Effect.fork(
+          runKeeper(`fake:${info.name}`, new Date(1000)).pipe(
+            Effect.provideService(
+              Providers,
+              new Map([["fake", providerEntry(fake)]]),
+            ),
+            Effect.provide(NodeContext.layer),
+            Effect.withConfigProvider(
+              ConfigProvider.fromMap(
+                new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]]),
+              ),
+            ),
+          ),
+        );
+        yield* TestClock.adjust("1 second");
+        const error = yield* Fiber.join(keeper).pipe(Effect.flip);
+        // Then
+        expect(error).toMatchObject({
+          _tag: "ProviderError",
+          reason: "the Sandbox was not made in time; the Keeper gave up",
+        });
+      }),
+  );
+
   it("exec starts a new Keeper after the old one is killed", async () => {
     // Given
     const env = makeEnv();

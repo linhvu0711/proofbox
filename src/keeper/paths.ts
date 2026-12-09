@@ -25,6 +25,9 @@ export interface KeeperPaths {
   readonly deadline: string;
   // The OS of a host made by a Provider with more than one OS.
   readonly os: string;
+  // Written by `create` once the Sandbox is made; an early Keeper waits
+  // for it.
+  readonly made: string;
 }
 
 // The folder that holds every Keeper's files on this machine.
@@ -76,6 +79,7 @@ export const keeperPaths = Effect.fn("paths.keeperPaths")(function* (id: {
     maxLife: join(dir, `${stem}.max-life`),
     deadline: join(dir, `${stem}.deadline`),
     os: join(dir, `${stem}.os`),
+    made: join(dir, `${stem}.made`),
   };
 });
 

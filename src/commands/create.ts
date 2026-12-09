@@ -1,5 +1,5 @@
 import { FileSystem } from "@effect/platform";
-import { Clock, Effect, Option } from "effect";
+import { Clock, Effect, Option, Ref } from "effect";
 import { CliOutput } from "../cli-output.ts";
 import {
   idleDefault,
@@ -26,6 +26,7 @@ import {
   liveViewOn,
   loadProvider,
   type Os,
+  type SandboxRef,
 } from "../provider.ts";
 import { providerForOs } from "../provider-config.ts";
 import { sandboxFiles } from "../sandbox-file.ts";
@@ -129,6 +130,22 @@ export const createSandbox = Effect.fn("create.createSandbox")(
             script,
             files,
           });
+    const keeper = yield* KeeperClient;
+    const earlyKeeper = yield* Ref.make(Option.none<string>());
+    // A failed early start leaves the Keeper to start after the create.
+    const startKeeper = (ref: SandboxRef, giveUpAt: Date) => {
+      const early = formatSandboxId({
+        provider: provider.idPrefix,
+        region: ref.region,
+        name: ref.name,
+      });
+      return keeper
+        .startEarly(early, giveUpAt)
+        .pipe(
+          Effect.zipRight(Ref.set(earlyKeeper, Option.some(early))),
+          Effect.ignore,
+        );
+    };
     // The mark goes once the Max life file is there for logout to find.
     const info = yield* withCreateMark(
       provider,
@@ -138,7 +155,19 @@ export const createSandbox = Effect.fn("create.createSandbox")(
         maxLife,
         size,
         snapshot: fp,
+        startKeeper,
       }),
+    ).pipe(
+      Effect.onError(() =>
+        Ref.get(earlyKeeper).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (early) => Effect.ignore(keeper.stop(early)),
+            }),
+          ),
+        ),
+      ),
     );
     const sandbox = { name: info.name, region: info.region };
     // A Sandbox that started from the Snapshot already has the Setup
@@ -150,7 +179,6 @@ export const createSandbox = Effect.fn("create.createSandbox")(
       region: info.region,
       name: info.name,
     });
-    const keeper = yield* KeeperClient;
     const progress = yield* Progress;
     yield* progress
       .step("starting Keeper", keeper.start(id))

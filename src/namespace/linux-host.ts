@@ -1,5 +1,13 @@
 import { FileSystem } from "@effect/platform";
-import { Chunk, Duration, Effect, Option, Schedule, Stream } from "effect";
+import {
+  Chunk,
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  Schedule,
+  Stream,
+} from "effect";
 import {
   BASE_IMAGE_DIR,
   baseImageTag,
@@ -278,15 +286,13 @@ export const makeLinuxHost = (deps: {
     if (pulled !== "pulled") {
       return undefined;
     }
-    yield* progress.step(
-      "setting the Snapshot expiry",
-      keepSnapshot(link, tag, progress),
-    );
     return tag;
   });
 
   // Makes the Sandbox's container over sshd (ADR 0024), from a Snapshot
-  // when one is asked for and found, else from the Base image.
+  // when one is asked for and found, else from the Base image. The image
+  // expiries run beside the container steps, with no step line of their
+  // own: Progress shows one running step.
   const prepare = Effect.fn("linuxHost.prepare")(function* (
     link: Link,
     made: MakeRequest,
@@ -306,6 +312,17 @@ export const makeLinuxHost = (deps: {
       req.snapshot === undefined
         ? undefined
         : yield* pullStart(link, registry, req.snapshot, progress);
+    const keepingSnapshot =
+      snapshotImage === undefined
+        ? undefined
+        : yield* Effect.forkScoped(keepSnapshot(link, snapshotImage, progress));
+    // A Snapshot's Fingerprint holds the Base version, so this is its
+    // Base too, already in the registry. A Sandbox from the Base image may
+    // push that Base only while it is made.
+    const keepingBaseEarly =
+      snapshotImage === undefined
+        ? undefined
+        : yield* Effect.forkScoped(keepBase(link, baseTag, progress));
     const info = yield* createDockerSandbox(
       {
         client: deps.dockerFor(link),
@@ -335,12 +352,9 @@ export const makeLinuxHost = (deps: {
         maxLifeAt: made.maxLifeAt,
       },
     );
-    // A Snapshot's Fingerprint holds the Base version, so this is its
-    // Base too.
-    yield* progress.step(
-      "setting the Base image expiry",
-      keepBase(link, baseTag, progress),
-    );
+    const keepingBase =
+      keepingBaseEarly ??
+      (yield* Effect.forkScoped(keepBase(link, baseTag, progress)));
     // The Base image must hide the host's workload token from user code:
     // neither the token file nor the link-local token service may answer.
     const docker = deps.dockerFor(link);
@@ -348,30 +362,26 @@ export const makeLinuxHost = (deps: {
     yield* progress.step(
       "checking the Namespace token is out of reach",
       Effect.gen(function* () {
-        const file = yield* docker.execText(container, "app", [
+        // One call: exit 4 is the token service; any other failure,
+        // exit 3 among them, counts as the token file.
+        const checked = yield* docker.execText(container, "app", [
           "sh",
           "-c",
-          "test ! -e /var/run/nsc/token.json",
+          "test ! -e /var/run/nsc/token.json || exit 3; if curl -s -m 3 -o /dev/null http://169.254.169.42/; then exit 4; fi",
         ]);
-        if (file.exitCode !== 0) {
+        if (checked.exitCode !== 0) {
           return yield* new TokenExposedError({
             id: sandboxId(ref),
-            what: "the token file",
-          });
-        }
-        const service = yield* docker.execText(container, "app", [
-          "sh",
-          "-c",
-          "! curl -s -m 3 -o /dev/null http://169.254.169.42/",
-        ]);
-        if (service.exitCode !== 0) {
-          return yield* new TokenExposedError({
-            id: sandboxId(ref),
-            what: "the token service",
+            what:
+              checked.exitCode === 4 ? "the token service" : "the token file",
           });
         }
       }),
     );
+    if (keepingSnapshot !== undefined) {
+      yield* Fiber.join(keepingSnapshot);
+    }
+    yield* Fiber.join(keepingBase);
     const marked = yield* link.run(`touch ${MADE_MARK}`);
     if (marked.exitCode !== 0) {
       return yield* fail(
@@ -390,7 +400,7 @@ export const makeLinuxHost = (deps: {
       snapshot: info.snapshot,
       size: info.size,
     });
-  });
+  }, Effect.scoped);
 
   // The Snapshot holds the container's disk; the Secrets live in a tmpfs,
   // which docker commit leaves out.

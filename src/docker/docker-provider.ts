@@ -194,6 +194,14 @@ const writeDeadline = Effect.fn("dockerProvider.writeDeadline")(function* <E>(
     String(Math.floor(deadline.getTime() / 1000)),
   ]);
   if (written.exitCode !== 0) {
+    // A container that went is gone, as a read of it says.
+    const stderr = written.stderr.toLowerCase();
+    if (
+      stderr.includes("no such container") ||
+      stderr.includes("is not running")
+    ) {
+      return yield* new SandboxGoneError({ id: brand.id(name) });
+    }
     return yield* failFor(brand)(
       `could not write the Deadline: ${written.stderr.trim()}`,
     );
@@ -348,7 +356,6 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       }
     }
     const finished = yield* now;
-    yield* readOrGone(client, brand, name);
     yield* writeDeadline(
       client,
       brand,
@@ -464,7 +471,11 @@ export const makeDockerProvider = (options: {
 
   const connect = Effect.fn("DockerProvider.connect")(function* (
     sandbox: SandboxRef,
+    ready?: Effect.Effect<void, ProviderError>,
   ) {
+    if (ready !== undefined) {
+      yield* ready;
+    }
     const info = yield* get(sandbox);
     const container = containerOf(sandbox.name);
     return {

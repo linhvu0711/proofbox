@@ -60,7 +60,7 @@ import type {
   SshForward,
 } from "../src/namespace/ssh-link.ts";
 import { Progress } from "../src/progress.ts";
-import type { ExecEvent } from "../src/provider.ts";
+import type { ExecEvent, SandboxRef } from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
@@ -87,6 +87,8 @@ const fakeApi = (
     readonly createError?: (n: number) => ApiError | ApiLoginError | undefined;
     // An error `ensureImageExpiry` fails with for an image.
     readonly expiryError?: (image: string) => ApiError | undefined;
+    // What `ensureImageExpiry` waits on for an image before it is noted.
+    readonly expiryWait?: (image: string) => Effect.Effect<void>;
     // An error every `destroy` fails with, after it is recorded.
     readonly destroyError?: ApiError;
     // Whether the nth `destroy` (1-based) never ends, after it is recorded.
@@ -154,7 +156,10 @@ const fakeApi = (
       if (error !== undefined) {
         return Effect.fail(error);
       }
-      return note(`ensureImageExpiry ${image} ${hours}`);
+      return Effect.zipRight(
+        options?.expiryWait?.(image) ?? Effect.void,
+        note(`ensureImageExpiry ${image} ${hours}`),
+      );
     },
     checkToken: () => Effect.die("unused"),
     makeToken: () => Effect.die("unused"),
@@ -182,6 +187,8 @@ const fakeDocker = (options: {
   readonly liveError?: SandboxGoneError | LinkDroppedError;
   // Collects the argv of every `execText`, joined by spaces.
   readonly execs?: Array<string>;
+  // Collects the container of every `inspect`.
+  readonly inspects?: Array<string>;
 }): DockerClient<SandboxGoneError> => {
   let labels: Record<string, string> = {};
   const ok = (stdout = "") =>
@@ -237,16 +244,16 @@ const fakeDocker = (options: {
       if (line.includes("/run/proofbox/deadline")) {
         return ok("9999999999\n");
       }
+      // The token check script: exit 3 for the token file, 4 for the
+      // token service.
       if (line.includes("/var/run/nsc/token.json")) {
         return Effect.succeed({
-          exitCode: options.tokenFile ?? 0,
-          stdout: "",
-          stderr: "",
-        });
-      }
-      if (line.includes("169.254.169.42")) {
-        return Effect.succeed({
-          exitCode: options.tokenService ?? 0,
+          exitCode:
+            (options.tokenFile ?? 0) !== 0
+              ? 3
+              : (options.tokenService ?? 0) !== 0
+                ? 4
+                : 0,
           stdout: "",
           stderr: "",
         });
@@ -259,8 +266,11 @@ const fakeDocker = (options: {
         : options.liveEvents === undefined
           ? Stream.empty
           : Stream.fromIterable(options.liveEvents),
-    inspect: () =>
-      Effect.succeed(Option.some({ labels: { ...labels }, running: true })),
+    inspect: (container) =>
+      Effect.sync(() => {
+        options.inspects?.push(container);
+        return Option.some({ labels: { ...labels }, running: true });
+      }),
     listNames: Effect.succeed([]),
     remove: () => Effect.void,
   };
@@ -432,6 +442,7 @@ const makeProvider = (
     ) => ApiError | ApiLoginError | undefined;
     readonly createError?: (n: number) => ApiError | ApiLoginError | undefined;
     readonly expiryError?: (image: string) => ApiError | undefined;
+    readonly expiryWait?: (image: string) => Effect.Effect<void>;
     readonly destroyError?: ApiError;
     readonly destroyStalls?: (n: number) => boolean;
     readonly waitTakes?: Duration.DurationInput;
@@ -884,6 +895,60 @@ describe("Namespace Provider", () => {
     }).pipe(runtimeConfig("us:abc123def4567")),
   );
 
+  it.effect("making the container reads it once", () =>
+    Effect.gen(function* () {
+      // Given
+      const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+      const execs: Array<string> = [];
+      const inspects: Array<string> = [];
+      const provider = makeProvider(
+        calls,
+        fakeDocker({ execs, inspects }),
+        snapshotRun({}),
+      );
+      // When
+      yield* provider.create({
+        os: "linux",
+        idle: Duration.minutes(15),
+        maxLife: Duration.hours(3),
+      });
+      // Then
+      expect({
+        inspects: inspects.length,
+        deadlineReads: execs.filter(
+          (line) => line === "cat /run/proofbox/deadline",
+        ).length,
+      }).toEqual({ inspects: 1, deadlineReads: 1 });
+    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+  );
+
+  it.effect("the Linux token check is one host call", () =>
+    Effect.gen(function* () {
+      // Given
+      const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+      const execs: Array<string> = [];
+      const provider = makeProvider(
+        calls,
+        fakeDocker({ execs }),
+        snapshotRun({}),
+      );
+      // When
+      yield* provider.create({
+        os: "linux",
+        idle: Duration.minutes(15),
+        maxLife: Duration.hours(3),
+      });
+      // Then
+      expect(
+        execs.filter(
+          (line) =>
+            line.includes("/var/run/nsc/token.json") ||
+            line.includes("169.254.169.42"),
+        ).length,
+      ).toBe(1);
+    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+  );
+
   it.effect(
     "create refuses and deletes the host when the token file is visible",
     () =>
@@ -1232,6 +1297,150 @@ describe("Namespace Provider", () => {
   });
 
   it.effect(
+    "a Linux create from a Snapshot starts the Keeper before the pull",
+    () =>
+      Effect.gen(function* () {
+        // Given: a Keeper starter that notes the pulls so far
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const pulls: Array<string> = [];
+        const provider = makeProvider(
+          calls,
+          fakeDocker({ pulls }),
+          snapshotRun({}),
+        );
+        let pullsWhenKeeperStarted: number | undefined;
+        const startKeeper = () =>
+          Effect.sync(() => {
+            pullsWhenKeeperStarted = pulls.length;
+          });
+        // When
+        yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+          startKeeper,
+        });
+        // Then
+        expect({
+          pullsWhenKeeperStarted,
+          pullsAfterCreate: pulls.length,
+        }).toEqual({ pullsWhenKeeperStarted: 0, pullsAfterCreate: 1 });
+      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+  );
+
+  it.effect(
+    "create gives the early Keeper the prepare limit as its give-up time",
+    () =>
+      Effect.gen(function* () {
+        // Given: a 1 s prepare limit, the clock at 0
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const provider = makeProvider(calls, fakeDocker({}), snapshotRun({}));
+        let given: number | undefined;
+        const startKeeper = (_ref: SandboxRef, giveUpAt: Date) =>
+          Effect.sync(() => {
+            given = giveUpAt.getTime();
+          });
+        // When
+        yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+          startKeeper,
+        });
+        // Then
+        expect(given).toBe(1000);
+      }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+  );
+
+  it.effect(
+    "a Linux create from a Snapshot sets both expiries while it makes the container",
+    () =>
+      Effect.gen(function* () {
+        // Given: each expiry call waits for the container, and the
+        // container waits for both expiries to start
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const snapshotStarted = yield* Deferred.make<void>();
+        const baseStarted = yield* Deferred.make<void>();
+        const containerMade = yield* Deferred.make<void>();
+        const docker = fakeDocker({});
+        const provider = makeProvider(
+          calls,
+          {
+            ...docker,
+            run: (args) =>
+              Deferred.await(snapshotStarted).pipe(
+                Effect.zipRight(Deferred.await(baseStarted)),
+                Effect.zipRight(Deferred.succeed(containerMade, undefined)),
+                Effect.zipRight(docker.run(args)),
+              ),
+          },
+          snapshotRun({}),
+          {
+            expiryWait: (image) =>
+              Deferred.succeed(
+                image === "proofbox-snapshot-linux@sha256:ab12"
+                  ? snapshotStarted
+                  : baseStarted,
+                undefined,
+              ).pipe(Effect.zipRight(Deferred.await(containerMade))),
+          },
+        );
+        // When
+        const info = yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+        });
+        // Then
+        const expiries = (yield* Ref.get(calls)).filter((line) =>
+          line.startsWith("ensureImageExpiry"),
+        );
+        expect({ snapshot: info.snapshot, expiries: expiries.length }).toEqual({
+          snapshot: "22d0cf15eb8e",
+          expiries: 4,
+        });
+      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+  );
+
+  it.effect(
+    "a create whose Snapshot expiry fails warns and still makes the Sandbox",
+    () => {
+      const warnings: Array<string> = [];
+      return Effect.gen(function* () {
+        // Given: a token that cannot update the Snapshot image
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const provider = makeProvider(calls, fakeDocker({}), snapshotRun({}), {
+          expiryError: (image) =>
+            image === "proofbox-snapshot-linux@sha256:ab12"
+              ? new TokenPermissionError({
+                  provider: "namespace",
+                  call: "ContainerRegistryService.UpdateImageLifetime",
+                  need: "update registry images",
+                })
+              : undefined,
+        });
+        // When
+        const info = yield* provider.create({
+          os: "linux",
+          idle: Duration.minutes(15),
+          maxLife: Duration.hours(3),
+          snapshot: "22d0cf15eb8e",
+        });
+        // Then
+        expect({ name: info.name, warnings }).toEqual({
+          name: "abc123def4567",
+          warnings: [
+            "could not set the Snapshot expiry (This Namespace token lacks permission for ContainerRegistryService.UpdateImageLifetime. Use a token that can update registry images.)",
+          ],
+        });
+      }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
+    },
+  );
+
+  it.effect(
     "a Linux create from a Snapshot prints a line for each prep step",
     () =>
       Effect.gen(function* () {
@@ -1251,7 +1460,7 @@ describe("Namespace Provider", () => {
         const output = yield* CapturedOutput;
         const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
         expect(err).toBe(
-          "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: setting the Snapshot expiry\nproofbox: creating docker Sandbox\nproofbox: setting the Base image expiry\nproofbox: checking the Namespace token is out of reach\n",
+          "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         );
       }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
   );
@@ -2561,6 +2770,54 @@ describe("Namespace Provider through the Keeper", () => {
           "extend us abc123def4567 900",
           "extend us abc123def4567 900",
         ]);
+      }).pipe(runtimeConfig("us:abc123def4567")),
+  );
+
+  it.scoped(
+    "the Keeper's connect opens its link before it waits, and reads after",
+    () =>
+      Effect.gen(function* () {
+        // Given: a link, a wait, and a container read that each log
+        const log: Array<string> = [];
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const docker = fakeDocker({});
+        const provider = makeProvider(
+          calls,
+          {
+            ...docker,
+            inspect: () =>
+              Effect.sync(() => {
+                log.push("inspect");
+                return Option.some({
+                  labels: {
+                    "proofbox.name": "abc123",
+                    "proofbox.os": "linux",
+                    "proofbox.created-at": "1970-01-01T00:00:00Z",
+                    "proofbox.idle-seconds": "900",
+                    "proofbox.max-life-at": "2099-01-01T00:00:00Z",
+                  },
+                  running: true,
+                });
+              }),
+          },
+          tenantRun,
+          {
+            openLink: () =>
+              Effect.sync((): Link => {
+                log.push("open");
+                return { ssh: [], stream: () => Stream.empty, run: tenantRun };
+              }),
+          },
+        );
+        const ready = Effect.sync(() => {
+          log.push("ready");
+        });
+        // When
+        yield* provider
+          .connect({ name: "abc123def4567", region: "us" }, ready)
+          .pipe(Effect.provide(NodeContext.layer));
+        // Then
+        expect(log).toEqual(["open", "ready", "inspect"]);
       }).pipe(runtimeConfig("us:abc123def4567")),
   );
 

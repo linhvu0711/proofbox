@@ -224,6 +224,9 @@ export const makeFakeProvider = (options: {
     readonly maxLife: Duration.Duration;
     readonly size?: Size | undefined;
     readonly snapshot?: string | undefined;
+    readonly startKeeper?:
+      | ((ref: SandboxRef, giveUpAt: Date) => Effect.Effect<void>)
+      | undefined;
   }) {
     const idleSeconds = yield* Schema.decodeUnknown(IdleSeconds)(
       Duration.toSeconds(req.idle),
@@ -258,6 +261,9 @@ export const makeFakeProvider = (options: {
     const maxLifeAt = new Date(
       createdAt.getTime() + Duration.toMillis(req.maxLife),
     );
+    if (req.startKeeper !== undefined) {
+      yield* req.startKeeper({ name, region: undefined }, maxLifeAt);
+    }
     // A missing Snapshot is not an error: the Sandbox starts empty and
     // the Setup script runs.
     const pullFails =
@@ -341,6 +347,9 @@ export const makeFakeProvider = (options: {
     readonly maxLife: Duration.Duration;
     readonly size?: Size | undefined;
     readonly snapshot?: string | undefined;
+    readonly startKeeper?:
+      | ((ref: SandboxRef, giveUpAt: Date) => Effect.Effect<void>)
+      | undefined;
   }) {
     const login = yield* options.login ?? Effect.void;
     // The fake stands in for a real Provider, which rejects a bad
@@ -494,7 +503,11 @@ export const makeFakeProvider = (options: {
 
   const connect = Effect.fn("FakeProvider.connect")(function* (
     sandbox: SandboxRef,
+    ready?: Effect.Effect<void, ProviderError>,
   ) {
+    if (ready !== undefined) {
+      yield* ready;
+    }
     const executor = yield* CommandExecutor.CommandExecutor;
     const dir = join(root, sandbox.name);
     const info = yield* get(sandbox);

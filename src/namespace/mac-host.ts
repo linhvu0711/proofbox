@@ -206,16 +206,21 @@ const dropToken = Effect.fn("macHost.dropToken")(function* (
     "deleting the workload token",
     "sudo -n rm -f /var/run/nsc/token.json /Users/runner/.docker/config.json",
   );
-  const checks = [
-    ["test ! -e /var/run/nsc/token.json", "the token file"],
-    ["test ! -e /Users/runner/.docker/config.json", "the Docker config token"],
-    ["! curl -s -m 3 -o /dev/null http://169.254.169.42/", "the token service"],
-  ] as const;
-  for (const [commandLine, what] of checks) {
-    const result = yield* link.run(commandLine);
-    if (result.exitCode !== 0) {
-      return yield* new TokenExposedError({ id: sandboxId(ref), what });
-    }
+  // One call: exit 5 is the Docker config, 4 the token service; any other
+  // failure, exit 3 among them, counts as the token file.
+  const result = yield* link.run(
+    "test ! -e /var/run/nsc/token.json || exit 3; test ! -e /Users/runner/.docker/config.json || exit 5; if curl -s -m 3 -o /dev/null http://169.254.169.42/; then exit 4; fi",
+  );
+  if (result.exitCode !== 0) {
+    return yield* new TokenExposedError({
+      id: sandboxId(ref),
+      what:
+        result.exitCode === 5
+          ? "the Docker config token"
+          : result.exitCode === 4
+            ? "the token service"
+            : "the token file",
+    });
   }
 });
 

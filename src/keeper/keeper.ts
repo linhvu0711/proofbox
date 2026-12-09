@@ -1,5 +1,5 @@
 import type { Socket } from "node:net";
-import type { CommandExecutor, FileSystem } from "@effect/platform";
+import { type CommandExecutor, FileSystem } from "@effect/platform";
 import {
   Clock,
   Data,
@@ -80,6 +80,8 @@ const errorKind = (error: unknown) =>
 
 export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
   rawId: string,
+  // Set for an early Keeper: it waits for the made mark until then.
+  giveUpAt?: Date,
 ) {
   const providers = yield* Providers;
   const id = yield* resolveSandboxId(rawId, providers);
@@ -88,10 +90,36 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
   if (yield* keeperAnswers(paths.socket)) {
     return;
   }
+  const fs = yield* FileSystem.FileSystem;
+  const madeOrLate = (limit: Date) =>
+    Effect.gen(function* () {
+      if (
+        yield* fs.exists(paths.made).pipe(Effect.orElseSucceed(() => false))
+      ) {
+        return true;
+      }
+      if ((yield* Clock.currentTimeMillis) >= limit.getTime()) {
+        return yield* new ProviderError({
+          provider: provider.name,
+          reason: "the Sandbox was not made in time; the Keeper gave up",
+        });
+      }
+      return false;
+    });
+  const ready =
+    giveUpAt === undefined
+      ? undefined
+      : madeOrLate(giveUpAt).pipe(
+          Effect.repeat({
+            schedule: Schedule.spaced("100 millis"),
+            until: (made) => made,
+          }),
+          Effect.asVoid,
+        );
 
   const serve = Effect.scoped(
     Effect.gen(function* () {
-      const connection = yield* provider.connect(id);
+      const connection = yield* provider.connect(id, ready);
       const runtime = yield* Effect.runtime<
         CommandExecutor.CommandExecutor | FileSystem.FileSystem
       >();
