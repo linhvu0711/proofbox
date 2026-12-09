@@ -284,6 +284,21 @@ const nap = `61.${process.pid}`;
 describe("Keeper", () => {
   afterEach(cleanupEnvs);
 
+  it("keeper-main with no id exits 1 and says it needs one", () => {
+    // Given: none
+    // When
+    const run = spawnSync(process.execPath, ["src/keeper/keeper-main.ts"], {
+      encoding: "utf8",
+    });
+    // Then
+    expect({
+      status: run.status,
+      named: run.stderr.includes(
+        "KeeperIdMissingError: keeper-main needs a Sandbox id: keeper-main <id> [<give-up epoch ms>]",
+      ),
+    }).toEqual({ status: 1, named: true });
+  });
+
   it("create starts a Keeper", async () => {
     // Given
     const env = makeEnv();
