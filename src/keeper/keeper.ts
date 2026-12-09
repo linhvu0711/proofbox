@@ -13,6 +13,7 @@ import {
 } from "effect";
 import { runCommand } from "../command-checks.ts";
 import {
+  BadRequestError,
   causeText,
   LinkDroppedError,
   ProviderError,
@@ -50,13 +51,6 @@ type KeeperInput =
       readonly _tag: "Stdin";
       readonly mailbox: Mailbox.Mailbox<Uint8Array, ProviderError>;
     };
-
-// The first line from a Caller is not a request the Keeper knows.
-class BadRequestError extends Data.TaggedError("BadRequestError") {
-  get message() {
-    return "bad request";
-  }
-}
 
 const frameOf = (event: ExecEvent) => {
   switch (event._tag) {
