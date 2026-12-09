@@ -360,8 +360,10 @@ describe("Namespace Provider", () => {
       expect(result.exitCode).toBe(0);
       at150 = result;
     }
-    // Then: an exec after the max life names the Sandbox gone
-    await sleepUntil(start, 185_000);
+    // Then: an exec after the max life names the Sandbox gone; exec says
+    // gone only once Namespace answers NotFound, so the host gets 60 s to
+    // be removed, as at its Deadline above
+    await sleepUntil(start, 240_000);
     const late = await runCli(env, ["exec", id, "--", "true"]);
     expect(late.exitCode).toBe(125);
     expect(late.stderr).toBe(`Sandbox ${id} is gone\n`);
