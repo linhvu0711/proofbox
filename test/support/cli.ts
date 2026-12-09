@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from "node:child_process";
+import { type ChildProcess, execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -172,61 +172,81 @@ export interface RunCliOptions {
   readonly onSpawn?: (interrupt: () => void) => void;
 }
 
+// Runs a Node entry file from the repo root and gives its child, for a
+// caller that writes to it or signals it, and its result. A signal or the
+// timeout that ends it gives exit code 1.
+export const runNodeEntry = (
+  entry: string,
+  args: ReadonlyArray<string>,
+  options: {
+    readonly env: Record<string, string | undefined>;
+    readonly timeout: number;
+    readonly maxBuffer?: number;
+  },
+): { readonly child: ChildProcess; readonly result: Promise<CliResult> } => {
+  let resolve!: (result: CliResult) => void;
+  const result = new Promise<CliResult>((done) => {
+    resolve = done;
+  });
+  const child = execFile(
+    process.execPath,
+    // `--` ends Node's own flag scan; without it Node treats a
+    // `--env-file` meant for the CLI as its own (nodejs/node#54232).
+    ["--", entry, ...args],
+    {
+      cwd: repoRoot,
+      env: options.env,
+      timeout: options.timeout,
+      maxBuffer: options.maxBuffer ?? 1024 * 1024,
+    },
+    (error, stdout, stderr) => {
+      resolve({
+        stdout,
+        stderr,
+        exitCode:
+          error === null ? 0 : typeof error.code === "number" ? error.code : 1,
+      });
+    },
+  );
+  return { child, result };
+};
+
 export const runCli = (
   env: CliEnv,
   args: ReadonlyArray<string>,
   options: RunCliOptions = {},
-): Promise<CliResult> =>
-  new Promise((resolve) => {
-    const childEnv: Record<string, string | undefined> = {
-      ...process.env,
-      ...env.env,
-      ...options.set,
-    };
-    for (const key of ["FORCE_COLOR", "NO_COLOR"]) {
-      if (options.set?.[key] === undefined) delete childEnv[key];
-    }
-    for (const key of options.unset ?? []) {
-      delete childEnv[key];
-    }
-    const child = execFile(
-      process.execPath,
-      // `--` ends Node's own flag scan; without it Node treats a
-      // `--env-file` meant for the CLI as its own (nodejs/node#54232).
-      ["--", "src/main.ts", ...args],
-      // The Namespace Provider's create builds the Base image on a fresh
-      // host, which can run for minutes, and on failure may still need a
-      // few seconds to delete the host before the process exits.
-      {
-        cwd: repoRoot,
-        env: childEnv,
-        timeout: options.timeout ?? 480_000,
-        maxBuffer: options.maxBuffer ?? 1024 * 1024,
-      },
-      (error, stdout, stderr) => {
-        resolve({
-          stdout,
-          stderr,
-          exitCode:
-            error === null
-              ? 0
-              : typeof error.code === "number"
-                ? error.code
-                : 1,
-        });
-      },
-    );
-    if (options.input !== undefined) {
-      child.stdin?.end(options.input);
-    }
-    options.onSpawn?.(() => child.kill("SIGINT"));
-    const onStderr = options.onStderr;
-    if (onStderr !== undefined) {
-      child.stderr?.on("data", (chunk: Buffer | string) =>
-        onStderr(String(chunk), () => child.kill("SIGINT")),
-      );
-    }
+): Promise<CliResult> => {
+  const childEnv: Record<string, string | undefined> = {
+    ...process.env,
+    ...env.env,
+    ...options.set,
+  };
+  for (const key of ["FORCE_COLOR", "NO_COLOR"]) {
+    if (options.set?.[key] === undefined) delete childEnv[key];
+  }
+  for (const key of options.unset ?? []) {
+    delete childEnv[key];
+  }
+  const { child, result } = runNodeEntry("src/main.ts", args, {
+    env: childEnv,
+    // The Namespace Provider's create builds the Base image on a fresh
+    // host, which can run for minutes, and on failure may still need a
+    // few seconds to delete the host before the process exits.
+    timeout: options.timeout ?? 480_000,
+    maxBuffer: options.maxBuffer ?? 1024 * 1024,
   });
+  if (options.input !== undefined) {
+    child.stdin?.end(options.input);
+  }
+  options.onSpawn?.(() => child.kill("SIGINT"));
+  const onStderr = options.onStderr;
+  if (onStderr !== undefined) {
+    child.stderr?.on("data", (chunk: Buffer | string) =>
+      onStderr(String(chunk), () => child.kill("SIGINT")),
+    );
+  }
+  return result;
+};
 
 // Makes a Sandbox as a test's setup and returns its id. A test of create
 // itself calls runCli and reads the whole result.
