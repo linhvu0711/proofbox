@@ -7,6 +7,7 @@ import {
   platformReason,
 } from "../errors.ts";
 import { type KeeperPaths, keeperPaths, runtimeDir } from "../keeper/paths.ts";
+import { readOptionalFile } from "../optional-file.ts";
 import type {
   ListResult,
   Provider,
@@ -66,19 +67,12 @@ export const makeNamespaceProvider = (deps: {
     ref: SandboxRef,
   ) {
     const file = (yield* refPaths(ref)).os;
-    const text = yield* deps.fs
-      .readFileString(file)
-      .pipe(
-        Effect.catchAll((error) =>
-          error._tag === "SystemError" && error.reason === "NotFound"
-            ? Effect.succeed(undefined)
-            : Effect.fail(
-                fail(
-                  `could not read the OS file ${file}: ${platformReason(error)}`,
-                ),
-              ),
-        ),
-      );
+    const text = yield* readOptionalFile(file).pipe(
+      Effect.provideService(FileSystem.FileSystem, deps.fs),
+      Effect.mapError((error) =>
+        fail(`could not read the OS file ${file}: ${platformReason(error)}`),
+      ),
+    );
     if (text !== undefined) {
       return hostFor(text.trim());
     }
