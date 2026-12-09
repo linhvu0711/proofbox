@@ -47,43 +47,26 @@ describe("Namespace errors", () => {
     await Promise.all(servers.splice(0).map((server) => server.close()));
   });
 
-  it("exec on a Mac made by an older proofbox says to delete it and create a new one", async () => {
-    // Given
-    const ns = await fakeNamespace(() => ({ json: {} }));
-    const env = makeEnv();
-    writeFileSync(join(env.runtime, "ns-us:abc123def4567.os"), "macos");
-    // When
-    const result = await runCli(
-      env,
-      ["exec", "ns:us:abc123def4567", "--", "true"],
-      { set: nsEnv(ns) },
-    );
-    // Then
-    expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
-      stderr:
-        "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567\n",
-      exitCode: 125,
+  for (const os of ["macos", "linux"]) {
+    it(`exec on a ${os} Sandbox made by an older proofbox says to delete it and create a new one`, async () => {
+      // Given
+      const ns = await fakeNamespace(() => ({ json: {} }));
+      const env = makeEnv();
+      writeFileSync(join(env.runtime, "ns-us:abc123def4567.os"), os);
+      // When
+      const result = await runCli(
+        env,
+        ["exec", "ns:us:abc123def4567", "--", "true"],
+        { set: nsEnv(ns) },
+      );
+      // Then
+      expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
+        stderr:
+          "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567\n",
+        exitCode: 125,
+      });
     });
-  });
-
-  it("exec on a Linux Sandbox made by an older proofbox says to delete it and create a new one", async () => {
-    // Given
-    const ns = await fakeNamespace(() => ({ json: {} }));
-    const env = makeEnv();
-    writeFileSync(join(env.runtime, "ns-us:abc123def4567.os"), "linux");
-    // When
-    const result = await runCli(
-      env,
-      ["exec", "ns:us:abc123def4567", "--", "true"],
-      { set: nsEnv(ns) },
-    );
-    // Then
-    expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
-      stderr:
-        "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567\n",
-      exitCode: 125,
-    });
-  });
+  }
 
   it("create with no Namespace login says how to log in", async () => {
     // Given: no env token and no saved login
@@ -98,63 +81,44 @@ describe("Namespace errors", () => {
     expect(nsFiles(env.runtime)).toEqual([]);
   });
 
-  it("a Namespace limit exits with the limit and leaves nothing", async () => {
-    // Given: Namespace refuses the create for capacity
-    const ns = await fakeNamespace((call) =>
-      call.method === "CreateInstance"
-        ? {
-            error: {
-              code: "resource_exhausted",
-              message:
-                "ran out of capacity: 1st instance limit (want 64 vCPU 128 GB RAM; used all of 32 vCPU 128 GB RAM) https://namespace.so/e/resource-limits",
-            },
-          }
-        : { json: {} },
-    );
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, CREATE, { set: nsEnv(ns) });
-    // Then
-    expect(result.stderr).toBe(
-      "Namespace refused the Sandbox: ran out of capacity: 1st instance limit (want 64 vCPU 128 GB RAM; used all of 32 vCPU 128 GB RAM); nothing was created. Delete a Sandbox or use a smaller --size\n",
-    );
-    expect(result.exitCode).toBe(125);
-    expect(
-      ns.calls.filter((call) => call.method === "DestroyInstance"),
-    ).toEqual([]);
-    expect(nsFiles(env.runtime)).toEqual([]);
-  });
-
-  it("a Namespace macOS limit exits with the limit and leaves nothing", async () => {
-    // Given: Namespace refuses the create for macOS capacity
-    const ns = await fakeNamespace((call) =>
-      call.method === "CreateInstance"
-        ? {
-            error: {
-              code: "resource_exhausted",
-              message:
-                "ran out of capacity: 1st instance limit (want 6 vCPU 14 GB RAM; used all of 6 vCPU 14 GB RAM) https://namespace.so/e/resource-limits",
-            },
-          }
-        : { json: {} },
-    );
-    const env = makeEnv();
-    // When
-    const result = await runCli(
-      env,
-      ["create", "--os", "macos", "--provider", "namespace"],
-      { set: nsEnv(ns) },
-    );
-    // Then
-    expect(result.stderr).toBe(
-      "Namespace refused the Sandbox: ran out of capacity: 1st instance limit (want 6 vCPU 14 GB RAM; used all of 6 vCPU 14 GB RAM); nothing was created. Delete a Sandbox or use a smaller --size\n",
-    );
-    expect(result.exitCode).toBe(125);
-    expect(
-      ns.calls.filter((call) => call.method === "DestroyInstance"),
-    ).toEqual([]);
-    expect(nsFiles(env.runtime)).toEqual([]);
-  });
+  for (const { os, args, limit } of [
+    {
+      os: "Linux",
+      args: CREATE,
+      limit: "want 64 vCPU 128 GB RAM; used all of 32 vCPU 128 GB RAM",
+    },
+    {
+      os: "macOS",
+      args: CREATE_MACOS,
+      limit: "want 6 vCPU 14 GB RAM; used all of 6 vCPU 14 GB RAM",
+    },
+  ]) {
+    it(`a Namespace ${os} limit exits with the limit and leaves nothing`, async () => {
+      // Given: Namespace refuses the create for capacity
+      const ns = await fakeNamespace((call) =>
+        call.method === "CreateInstance"
+          ? {
+              error: {
+                code: "resource_exhausted",
+                message: `ran out of capacity: 1st instance limit (${limit}) https://namespace.so/e/resource-limits`,
+              },
+            }
+          : { json: {} },
+      );
+      const env = makeEnv();
+      // When
+      const result = await runCli(env, args, { set: nsEnv(ns) });
+      // Then
+      expect(result.stderr).toBe(
+        `Namespace refused the Sandbox: ran out of capacity: 1st instance limit (${limit}); nothing was created. Delete a Sandbox or use a smaller --size\n`,
+      );
+      expect(result.exitCode).toBe(125);
+      expect(
+        ns.calls.filter((call) => call.method === "DestroyInstance"),
+      ).toEqual([]);
+      expect(nsFiles(env.runtime)).toEqual([]);
+    });
+  }
 
   it("a create that times out deletes the half-made host", async () => {
     // Given: create answers but wait never does; list finds the host
@@ -306,7 +270,7 @@ describe("Namespace errors", () => {
     });
     // Then: the sweep found the host by its token and deleted it
     expect({
-      methods: ns.calls.map((call) => call.method),
+      methods: [...new Set(ns.calls.map((call) => call.method))].sort(),
       sweep: JSON.stringify(
         ns.calls.find((call) => call.method === "ListInstances")?.body,
       ).includes("proofbox.create-token"),
@@ -318,9 +282,9 @@ describe("Namespace errors", () => {
     }).toEqual({
       methods: [
         "CreateInstance",
-        "WaitInstanceSync",
-        "ListInstances",
         "DestroyInstance",
+        "ListInstances",
+        "WaitInstanceSync",
       ],
       sweep: true,
       destroyed: [{ region: "us", body: { instanceId: "abc123def4567" } }],

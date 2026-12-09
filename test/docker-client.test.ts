@@ -302,41 +302,34 @@ describe("Docker client pull", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.live("a pull of a tag the registry lacks answers missing", () =>
-    Effect.gen(function* () {
-      // Given: the registry has no manifest for the tag
-      const docker = makeDockerClient(
-        yield* CommandExecutor.CommandExecutor,
-        answeringHost({
-          exitCode: 1,
-          stdout: "",
-          stderr: "Error response from daemon: manifest unknown\n",
-        }),
-      );
-      // When
-      const answer = yield* docker.pull(Tag);
-      // Then
-      expect(answer).toBe("missing");
-    }).pipe(Effect.provide(NodeContext.layer)),
-  );
-
-  it.live("a pull of a tag that is not found answers missing", () =>
-    Effect.gen(function* () {
-      // Given: the registry says the tag is not found
-      const docker = makeDockerClient(
-        yield* CommandExecutor.CommandExecutor,
-        answeringHost({
-          exitCode: 1,
-          stdout: "",
-          stderr: `Error response from daemon: ${Tag}: not found\n`,
-        }),
-      );
-      // When
-      const answer = yield* docker.pull(Tag);
-      // Then
-      expect(answer).toBe("missing");
-    }).pipe(Effect.provide(NodeContext.layer)),
-  );
+  for (const { name, stderr } of [
+    {
+      name: "a pull of a tag the registry lacks answers missing",
+      stderr: "Error response from daemon: manifest unknown\n",
+    },
+    {
+      name: "a pull of a tag that is not found answers missing",
+      stderr: `Error response from daemon: ${Tag}: not found\n`,
+    },
+  ]) {
+    it.live(name, () =>
+      Effect.gen(function* () {
+        // Given: the registry has no such tag
+        const docker = makeDockerClient(
+          yield* CommandExecutor.CommandExecutor,
+          answeringHost({
+            exitCode: 1,
+            stdout: "",
+            stderr,
+          }),
+        );
+        // When
+        const answer = yield* docker.pull(Tag);
+        // Then
+        expect(answer).toBe("missing");
+      }).pipe(Effect.provide(NodeContext.layer)),
+    );
+  }
 
   it.live(
     "a pull that fails for another reason fails with the docker error",

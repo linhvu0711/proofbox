@@ -142,53 +142,32 @@ describe("--size", () => {
     expect(file.size).toEqual({ cpu: 8, ramGb: 16 });
   });
 
-  it("outOfMemoryMessage names the next size", () => {
-    // Given
-    const offered = [
+  it("outOfMemoryMessage names the next size, or says it is the largest", () => {
+    // Given: the Namespace Linux and macOS sizes
+    const linux = [
       { cpu: 4, ramGb: 8 },
       { cpu: 8, ramGb: 16 },
       { cpu: 16, ramGb: 32 },
     ];
-    // Then
-    expect(outOfMemoryMessage({ cpu: 4, ramGb: 8 }, offered)).toBe(
-      "Sandbox ran out of memory (4x8). Try --size 8x16.",
-    );
-    expect(outOfMemoryMessage({ cpu: 16, ramGb: 32 }, offered)).toBe(
-      "Sandbox ran out of memory (16x32). 16x32 is the largest size.",
-    );
-    expect(outOfMemoryMessage({ cpu: 1, ramGb: 1 }, "any")).toBe(
-      "Sandbox ran out of memory (1x1). Try --size 2x2.",
-    );
-    expect(outOfMemoryMessage(undefined, "any")).toBe(
-      "Sandbox ran out of memory (no size limit). The host has no free memory left.",
-    );
-  });
-
-  it("outOfMemoryMessage at 16x32 says it is the largest size", () => {
-    // Given: the Namespace sizes
-    const offered = [
-      { cpu: 4, ramGb: 8 },
-      { cpu: 8, ramGb: 16 },
-      { cpu: 16, ramGb: 32 },
-    ];
-    // Then
-    expect(outOfMemoryMessage({ cpu: 16, ramGb: 32 }, offered)).toBe(
-      "Sandbox ran out of memory (16x32). 16x32 is the largest size.",
-    );
-  });
-
-  it("outOfMemoryMessage names 6x14 after 4x7 and calls 6x14 the largest", () => {
-    // Given: the Namespace macOS sizes
-    const offered = [
+    const macos = [
       { cpu: 4, ramGb: 7 },
       { cpu: 6, ramGb: 14 },
     ];
     // Then
-    expect(outOfMemoryMessage({ cpu: 4, ramGb: 7 }, offered)).toBe(
+    expect([
+      outOfMemoryMessage({ cpu: 4, ramGb: 8 }, linux),
+      outOfMemoryMessage({ cpu: 16, ramGb: 32 }, linux),
+      outOfMemoryMessage({ cpu: 1, ramGb: 1 }, "any"),
+      outOfMemoryMessage(undefined, "any"),
+      outOfMemoryMessage({ cpu: 4, ramGb: 7 }, macos),
+      outOfMemoryMessage({ cpu: 6, ramGb: 14 }, macos),
+    ]).toEqual([
+      "Sandbox ran out of memory (4x8). Try --size 8x16.",
+      "Sandbox ran out of memory (16x32). 16x32 is the largest size.",
+      "Sandbox ran out of memory (1x1). Try --size 2x2.",
+      "Sandbox ran out of memory (no size limit). The host has no free memory left.",
       "Sandbox ran out of memory (4x7). Try --size 6x14.",
-    );
-    expect(outOfMemoryMessage({ cpu: 6, ramGb: 14 }, offered)).toBe(
       "Sandbox ran out of memory (6x14). 6x14 is the largest size.",
-    );
+    ]);
   });
 });

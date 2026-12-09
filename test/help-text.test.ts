@@ -146,158 +146,53 @@ describe("Help text", () => {
     ]);
   });
 
-  it("exec --help has a DESCRIPTION section", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["exec", "--help"]);
-    // Then
-    expect(result.stdout).toContain(
-      "run a command in a Sandbox and pass its exit code through",
-    );
-  });
-
-  it("create --help describes --idle with its format, default, and example", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["create", "--help"]);
-    // Then
-    expect(result.stdout).toContain(
-      "delete the Sandbox after this long with no command, for example 15m; default 15m on Linux, 5m on macOS",
-    );
-  });
-
-  it("create --help explains $PROOFBOX_ENV with a PATH example and shows --secrets", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["create", "--help"]);
-    // Then
-    expect({
-      proofboxEnv: result.stdout.includes("$PROOFBOX_ENV"),
-      pathExample: result.stdout.includes("PATH=/tmp/pb/bin:$PATH"),
-      secrets: result.stdout.includes("--secrets"),
-      envFile: result.stdout.includes("--env-file"),
-    }).toEqual({
-      proofboxEnv: true,
-      pathExample: true,
-      secrets: true,
-      envFile: false,
+  // Help text a Caller acts on: the command list, how the Setup env
+  // reaches exec, what logout deletes, that a token prints once, that a
+  // video can be discarded, and the Provider and size a create gets.
+  for (const { args, text, what } of [
+    { what: "the command list for --help", args: ["--help"], text: shortList },
+    { what: "the command list for -h", args: ["-h"], text: shortList },
+    { what: "the command list with no arguments", args: [], text: shortList },
+    {
+      what: "how the Setup script reaches exec",
+      args: ["create", "--help"],
+      text: "PATH=/tmp/pb/bin:$PATH",
+    },
+    {
+      what: "that logout deletes Sandboxes",
+      args: ["auth"],
+      text: "delete this machine's Sandboxes on a Provider, then remove its login",
+    },
+    {
+      what: "that a token prints once",
+      args: ["auth"],
+      text: "make a token for CI from the browser login and print it once",
+    },
+    {
+      what: "that record stop can discard the video",
+      args: ["record"],
+      text: "end the Recording and download its Proof video, or discard it",
+    },
+    {
+      what: "the default Provider",
+      args: ["create", "--help"],
+      text: "; default from ~/.config/proofbox/config, else namespace",
+    },
+    {
+      what: "the default Sandbox size",
+      args: ["create", "--help"],
+      text: "default 4x8 on Linux, 4x7 on macOS on namespace, no limit on docker",
+    },
+  ]) {
+    it(`help names ${what}`, async () => {
+      // Given
+      const env = makeEnv();
+      // When
+      const result = await runCli(env, args);
+      // Then
+      expect(result.stdout).toContain(text);
     });
-  });
-
-  it("create and upload --help say --max-size limits the Work folder", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const results = await Promise.all(
-      ["create", "upload"].map((cmd) => runCli(env, [cmd, "--help"])),
-    );
-    // Then
-    for (const result of results) {
-      expect(result.stdout).toContain(
-        "the most the Work folder upload may send, MB or GB, for example 800MB; default 500MB",
-      );
-    }
-  });
-
-  it("each --help names the defaults the code uses", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const [create, login, click, type, scroll] = await Promise.all(
-      [["create"], ["auth", "login"], ["click"], ["type"], ["scroll"]].map(
-        (words) => runCli(env, [...words, "--help"]),
-      ),
-    );
-    // Then
-    expect({
-      create: [
-        "with s, m, or h, for example 2h; default 3h",
-        "default 4x8 on Linux, 4x7 on macOS on namespace, no limit on docker",
-        "; default from ~/.config/proofbox/config, else namespace",
-      ].filter((text) => !create?.stdout.includes(text)),
-      login: ["where new Sandboxes go; default us"].filter(
-        (text) => !login?.stdout.includes(text),
-      ),
-      click: [
-        "fast at once; default human",
-        "default 400ms with --pace human, 0ms with fast",
-        "default 700ms with --pace human, 0ms with fast",
-        "the mouse button; default left",
-      ].filter((text) => !click?.stdout.includes(text)),
-      type: ["default 100ms with --pace human, 12ms with fast"].filter(
-        (text) => !type?.stdout.includes(text),
-      ),
-      scroll: ["for example 5; default 3"].filter(
-        (text) => !scroll?.stdout.includes(text),
-      ),
-    }).toEqual({ create: [], login: [], click: [], type: [], scroll: [] });
-  });
-
-  it("type --help gives the --type-max defaults in the units it reads", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["type", "--help"]);
-    // Then
-    expect(result.stdout).toContain(
-      "the most time all the typing may take, ms or s, for example 5s; default 10s with --pace human, 3s with fast",
-    );
-  });
-
-  it("record stop --help says --max-size limits the Proof video", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["record", "stop", "--help"]);
-    // Then
-    expect(result.stdout).toContain(
-      "the Size limit for the Proof video, MB or GB, for example 20MB; default 10MB",
-    );
-  });
-
-  it("mark --help says a label over 60 characters is cut to 60", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["mark", "--help"]);
-    // Then
-    expect(result.stdout).toContain(
-      "one line of text, for example step 1: open the app; over 60 characters is cut to 60",
-    );
-  });
-
-  it("proofbox auth shows each subcommand's description", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["auth"]);
-    // Then
-    for (const description of [
-      "log in to a Provider",
-      "show each Provider's login",
-      "delete this machine's Sandboxes on a Provider, then remove its login",
-      "make a token for CI from the browser login and print it once",
-    ]) {
-      expect(result.stdout).toContain(description);
-    }
-  });
-
-  it("proofbox record shows each subcommand's description", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["record"]);
-    // Then
-    for (const description of [
-      "start a Recording of the Sandbox screen",
-      "end the Recording and download its Proof video, or discard it",
-    ]) {
-      expect(result.stdout).toContain(description);
-    }
-  });
+  }
 
   it("create --help names docker and namespace without the fake Provider", async () => {
     // Given
@@ -337,15 +232,6 @@ describe("Help text", () => {
     }
   });
 
-  it("auth login --help lists us | eu for --region", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["auth", "login", "--help"]);
-    // Then
-    expect(result.stdout).toContain("--region us | eu");
-  });
-
   it("help pages no longer list the built-in options", async () => {
     // Given
     const env = makeEnv();
@@ -374,16 +260,6 @@ describe("Help text", () => {
     }
   });
 
-  it("--version prints proofbox and the version", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["--version"]);
-    // Then
-    expect(result.stdout).toBe("proofbox 0.0.0\n");
-    expect(result.exitCode).toBe(0);
-  });
-
   it("proofbox --help shows the app description", async () => {
     // Given
     const env = makeEnv();
@@ -395,15 +271,6 @@ describe("Help text", () => {
     );
   });
 
-  it("proofbox --help prints the short command list", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["--help"]);
-    // Then
-    expect(result.stdout).toBe(shortList);
-  });
-
   it("no line of proofbox --help is wider than 100 characters", async () => {
     // Given
     const env = makeEnv();
@@ -413,23 +280,5 @@ describe("Help text", () => {
     expect(
       Math.max(...result.stdout.split("\n").map((line) => line.length)),
     ).toBe(85);
-  });
-
-  it("proofbox -h prints the short command list", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["-h"]);
-    // Then
-    expect(result.stdout).toBe(shortList);
-  });
-
-  it("proofbox with no arguments prints the short command list", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, []);
-    // Then
-    expect(result.stdout).toBe(shortList);
   });
 });

@@ -72,6 +72,14 @@
           }
         }
       }
+    },
+    {
+      "includes": ["src/**", "!src/namespace/namespace-signin.ts"],
+      "plugins": ["lint/namespace-signin-strings.grit"]
+    },
+    {
+      "includes": ["src/namespace/namespace-signin.ts"],
+      "plugins": ["lint/namespace-signin-exports.grit"]
     }
   ],
   "files": {

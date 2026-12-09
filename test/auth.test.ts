@@ -2462,119 +2462,75 @@ describe("auth", () => {
     });
   });
 
-  effectIt.effect("auth token sets the expiry --expires after now", () =>
-    Effect.gen(function* () {
-      // Given
-      const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-      trackTempDir(root);
-      const home = makeHome(
-        '{"robot":{"way":"browser","session":"s1","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}',
-      );
-      const requests = yield* Ref.make<ReadonlyArray<TokenRequest>>([]);
-      const providers = Layer.succeed(
-        Providers,
-        new Map<string, ProviderEntry>([
-          [
-            "robot",
-            providerEntry({
-              ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
-              name: "robot",
-              login: {
-                _tag: "Ways",
-                checkToken: () => Effect.die("unused"),
-                browser: {
-                  start: Effect.succeed({
-                    loginId: "L1",
-                    url: "http://127.0.0.1:9/login/L1",
-                  }),
-                  complete: () => Effect.never,
-                  makeToken: (_session, request) =>
-                    Ref.update(requests, (list) => [...list, request]).pipe(
-                      Effect.as(Redacted.make("nsrt_robot_1")),
-                    ),
+  for (const { name, expires, expiresAt } of [
+    {
+      name: "auth token sets the expiry --expires after now",
+      expires: "30d",
+      expiresAt: "1970-01-31T00:00:00.000Z",
+    },
+    {
+      name: "auth token reads 1y as 365 days",
+      expires: "1y",
+      expiresAt: "1971-01-01T00:00:00.000Z",
+    },
+  ]) {
+    effectIt.effect(name, () =>
+      Effect.gen(function* () {
+        // Given
+        const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
+        trackTempDir(root);
+        const home = makeHome(
+          '{"robot":{"way":"browser","session":"s1","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}',
+        );
+        const requests = yield* Ref.make<ReadonlyArray<TokenRequest>>([]);
+        const providers = Layer.succeed(
+          Providers,
+          new Map<string, ProviderEntry>([
+            [
+              "robot",
+              providerEntry({
+                ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
+                name: "robot",
+                login: {
+                  _tag: "Ways",
+                  checkToken: () => Effect.die("unused"),
+                  browser: {
+                    start: Effect.succeed({
+                      loginId: "L1",
+                      url: "http://127.0.0.1:9/login/L1",
+                    }),
+                    complete: () => Effect.never,
+                    makeToken: (_session, request) =>
+                      Ref.update(requests, (list) => [...list, request]).pipe(
+                        Effect.as(Redacted.make("nsrt_robot_1")),
+                      ),
+                  },
                 },
-              },
-            }),
-          ],
-        ]),
-      );
-      yield* Effect.gen(function* () {
-        // When
-        yield* makeRobotToken({
-          provider: "robot",
-          name: Option.some("ci"),
-          expires: Option.some("30d"),
-        });
-        // Then
-        expect(yield* Ref.get(requests)).toEqual([
-          { name: "ci", expiresAt: new Date("1970-01-31T00:00:00.000Z") },
-        ]);
-      }).pipe(
-        Effect.provide(Layer.mergeAll(testOutput, providers)),
-        Effect.withConfigProvider(
-          ConfigProvider.fromMap(new Map([["HOME", home]])),
-        ),
-        Effect.provide(NodeContext.layer),
-      );
-    }),
-  );
-
-  effectIt.effect("auth token reads 1y as 365 days", () =>
-    Effect.gen(function* () {
-      // Given
-      const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-      trackTempDir(root);
-      const home = makeHome(
-        '{"robot":{"way":"browser","session":"s1","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}',
-      );
-      const requests = yield* Ref.make<ReadonlyArray<TokenRequest>>([]);
-      const providers = Layer.succeed(
-        Providers,
-        new Map<string, ProviderEntry>([
-          [
-            "robot",
-            providerEntry({
-              ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
-              name: "robot",
-              login: {
-                _tag: "Ways",
-                checkToken: () => Effect.die("unused"),
-                browser: {
-                  start: Effect.succeed({
-                    loginId: "L1",
-                    url: "http://127.0.0.1:9/login/L1",
-                  }),
-                  complete: () => Effect.never,
-                  makeToken: (_session, request) =>
-                    Ref.update(requests, (list) => [...list, request]).pipe(
-                      Effect.as(Redacted.make("nsrt_robot_1")),
-                    ),
-                },
-              },
-            }),
-          ],
-        ]),
-      );
-      yield* Effect.gen(function* () {
-        // When
-        yield* makeRobotToken({
-          provider: "robot",
-          name: Option.some("ci"),
-          expires: Option.some("1y"),
-        });
-        // Then
-        expect(yield* Ref.get(requests)).toEqual([
-          { name: "ci", expiresAt: new Date("1971-01-01T00:00:00.000Z") },
-        ]);
-      }).pipe(
-        Effect.provide(Layer.mergeAll(testOutput, providers)),
-        Effect.withConfigProvider(
-          ConfigProvider.fromMap(new Map([["HOME", home]])),
-        ),
-        Effect.provide(NodeContext.layer),
-      );
-    }),
-  );
+              }),
+            ],
+          ]),
+        );
+        yield* Effect.gen(function* () {
+          // When
+          yield* makeRobotToken({
+            provider: "robot",
+            name: Option.some("ci"),
+            expires: Option.some(expires),
+          });
+          // Then
+          expect(yield* Ref.get(requests)).toEqual([
+            { name: "ci", expiresAt: new Date(expiresAt) },
+          ]);
+        }).pipe(
+          Effect.provide(Layer.mergeAll(testOutput, providers)),
+          Effect.withConfigProvider(
+            ConfigProvider.fromMap(new Map([["HOME", home]])),
+          ),
+          Effect.provide(NodeContext.layer),
+        );
+      }),
+    );
+  }
 
   it("auth token namespace with only the env token says to log in", async () => {
     // Given
@@ -2677,39 +2633,33 @@ describe("auth", () => {
     expect(result.exitCode).toBe(125);
   });
 
-  it("auth token namespace --expires over one year gives the limit", async () => {
-    // Given
-    const env = makeEnv();
-    const home = makeHome(NS_BROWSER);
-    // When
-    const result = await runCli(
-      env,
-      ["auth", "token", "namespace", "--name", "ci", "--expires", "366d"],
-      { set: { HOME: home } },
-    );
-    // Then
-    expect(result.stderr).toBe(
-      "--expires is required (for example 30d, at most 1y).\n",
-    );
-    expect(result.exitCode).toBe(125);
-  });
-
-  it("auth token namespace with an --expires it cannot read gives the limit", async () => {
-    // Given
-    const env = makeEnv();
-    const home = makeHome(NS_BROWSER);
-    // When
-    const result = await runCli(
-      env,
-      ["auth", "token", "namespace", "--name", "ci", "--expires", "30x"],
-      { set: { HOME: home } },
-    );
-    // Then
-    expect(result.stderr).toBe(
-      "--expires is required (for example 30d, at most 1y).\n",
-    );
-    expect(result.exitCode).toBe(125);
-  });
+  for (const { name, expires } of [
+    {
+      name: "auth token namespace --expires over one year gives the limit",
+      expires: "366d",
+    },
+    {
+      name: "auth token namespace with an --expires it cannot read gives the limit",
+      expires: "30x",
+    },
+  ]) {
+    it(name, async () => {
+      // Given
+      const env = makeEnv();
+      const home = makeHome(NS_BROWSER);
+      // When
+      const result = await runCli(
+        env,
+        ["auth", "token", "namespace", "--name", "ci", "--expires", expires],
+        { set: { HOME: home } },
+      );
+      // Then
+      expect(result.stderr).toBe(
+        "--expires is required (for example 30d, at most 1y).\n",
+      );
+      expect(result.exitCode).toBe(125);
+    });
+  }
 
   it("auth token namespace without --name says it is required", async () => {
     // Given

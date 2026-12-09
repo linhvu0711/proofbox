@@ -1,0 +1,10 @@
+language js
+
+$s where {
+  $s <: or {
+    JsStringLiteralExpression(),
+    JsTemplateChunkElement()
+  },
+  $s <: r"(?s).*nsl\.signin\..*",
+  register_diagnostic(span=$s, message="Only src/namespace/namespace-signin.ts names the private nsl.signin API, so a change on Namespace's side is a one-file fix.")
+}

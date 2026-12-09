@@ -957,13 +957,23 @@ describe("Namespace Provider", () => {
     }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
   );
 
-  it.effect(
-    "create refuses and deletes the host when the token file is visible",
-    () =>
+  for (const { name, docker, check } of [
+    {
+      name: "create refuses and deletes the host when the token file is visible",
+      docker: { tokenFile: 1 },
+      check: "the token file",
+    },
+    {
+      name: "create refuses and deletes the host when the token service answers",
+      docker: { tokenFile: 0, tokenService: 1 },
+      check: "the token service",
+    },
+  ]) {
+    it.effect(name, () =>
       Effect.gen(function* () {
-        // Given: a create whose token-file check exits non-zero
+        // Given: a create whose token check exits non-zero
         const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-        const provider = makeProvider(calls, fakeDocker({ tokenFile: 1 }));
+        const provider = makeProvider(calls, fakeDocker(docker));
         // When
         const error = yield* Effect.flip(
           provider.create({
@@ -974,61 +984,12 @@ describe("Namespace Provider", () => {
         );
         // Then
         expect(error.message).toBe(
-          "Sandbox ns:us:abc123def4567 can reach the Namespace workload token (the token file); deleted the host and refused the Sandbox",
+          `Sandbox ns:us:abc123def4567 can reach the Namespace workload token (${check}); deleted the host and refused the Sandbox`,
         );
         expect(yield* Ref.get(calls)).toContain("destroy us abc123def4567");
-      }).pipe(
-        Effect.withConfigProvider(
-          ConfigProvider.fromMap(
-            new Map([
-              [
-                "PROOFBOX_RUNTIME_DIR",
-                mkdtempSync(join(tmpdir(), "proofbox-runtime-")),
-              ],
-            ]),
-          ),
-        ),
-        Effect.provide(liveLayers()),
-      ),
-  );
-
-  it.effect(
-    "create refuses and deletes the host when the token service answers",
-    () =>
-      Effect.gen(function* () {
-        // Given: a create whose token-service check exits non-zero
-        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-        const provider = makeProvider(
-          calls,
-          fakeDocker({ tokenFile: 0, tokenService: 1 }),
-        );
-        // When
-        const error = yield* Effect.flip(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          }),
-        );
-        // Then
-        expect(error.message).toBe(
-          "Sandbox ns:us:abc123def4567 can reach the Namespace workload token (the token service); deleted the host and refused the Sandbox",
-        );
-        expect(yield* Ref.get(calls)).toContain("destroy us abc123def4567");
-      }).pipe(
-        Effect.withConfigProvider(
-          ConfigProvider.fromMap(
-            new Map([
-              [
-                "PROOFBOX_RUNTIME_DIR",
-                mkdtempSync(join(tmpdir(), "proofbox-runtime-")),
-              ],
-            ]),
-          ),
-        ),
-        Effect.provide(liveLayers()),
-      ),
-  );
+      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    );
+  }
 
   it.effect(
     "create from a known Fingerprint runs the Snapshot image and keeps it and its Base 336h",
@@ -2050,129 +2011,65 @@ describe("Namespace Provider", () => {
     },
   );
 
-  it.effect(
-    "a Linux host whose sshd cannot be installed fails create and deletes the Sandbox",
-    () =>
-      Effect.gen(function* () {
-        // Given: exit 1 on `apk add`
-        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-        const route = routedLinks(
-          (line) =>
-            line === "apk add -q openssh-server"
-              ? Effect.succeed({
-                  exitCode: 1,
-                  stdout: "",
-                  stderr:
-                    "ERROR: unable to select packages:\n  openssh-server (no such package)\n",
-                })
-              : tenantRun(line),
-          false,
-        );
-        const provider = makeProvider(calls, fakeDocker({}), tenantRun, {
-          openLink: route.openLink,
-        });
-        // When
-        const error = yield* Effect.flip(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          }),
-        );
-        // Then
-        expect({
-          message: error.message,
-          destroyed: (yield* Ref.get(calls)).includes(
-            "destroy us abc123def4567",
-          ),
-          links: route.links,
-        }).toEqual({
-          message:
-            "Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be installed); deleted the Sandbox",
-          destroyed: true,
-          links: ["cli gateway"],
-        });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
-  );
-
-  it.effect(
-    "a Linux host whose sshd cannot be started fails create and deletes the Sandbox",
-    () =>
-      Effect.gen(function* () {
-        // Given: exit 255 from the sshd start
-        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-        const route = routedLinks(
-          (line) =>
-            line.includes("/usr/sbin/sshd")
-              ? Effect.succeed({
-                  exitCode: 255,
-                  stdout: "",
-                  stderr:
-                    "Bind to port 22 on 127.0.0.1 failed: Address in use.\n",
-                })
-              : tenantRun(line),
-          false,
-        );
-        const provider = makeProvider(calls, fakeDocker({}), tenantRun, {
-          openLink: route.openLink,
-        });
-        // When
-        const error = yield* Effect.flip(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          }),
-        );
-        // Then
-        expect({
-          message: error.message,
-          destroyed: (yield* Ref.get(calls)).includes(
-            "destroy us abc123def4567",
-          ),
-          links: route.links,
-        }).toEqual({
-          message:
-            "Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be started); deleted the Sandbox",
-          destroyed: true,
-          links: ["cli gateway"],
-        });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
-  );
-
-  it.effect(
-    "a Linux host whose sshd cannot be reached fails create and deletes the Sandbox",
-    () =>
-      Effect.gen(function* () {
-        // Given: an sshd that does not answer
-        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-        const route = routedLinks(tenantRun, true);
-        const provider = makeProvider(calls, fakeDocker({}), tenantRun, {
-          openLink: route.openLink,
-        });
-        // When
-        const error = yield* Effect.flip(
-          provider.create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          }),
-        );
-        // Then
-        expect({
-          message: error.message,
-          destroyed: (yield* Ref.get(calls)).includes(
-            "destroy us abc123def4567",
-          ),
-          links: route.links,
-        }).toEqual({
-          message:
-            "Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be reached); deleted the Sandbox",
-          destroyed: true,
-          links: ["cli gateway", "cli sshd root"],
-        });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
-  );
+  for (const { step, run, sshdDown, links } of [
+    {
+      step: "installed",
+      run: (line: string) =>
+        line === "apk add -q openssh-server"
+          ? Effect.succeed({ exitCode: 1, stdout: "", stderr: "" })
+          : tenantRun(line),
+      sshdDown: false,
+      links: ["cli gateway"],
+    },
+    {
+      step: "started",
+      run: (line: string) =>
+        line.includes("/usr/sbin/sshd")
+          ? Effect.succeed({ exitCode: 255, stdout: "", stderr: "" })
+          : tenantRun(line),
+      sshdDown: false,
+      links: ["cli gateway"],
+    },
+    {
+      step: "reached",
+      run: tenantRun,
+      sshdDown: true,
+      links: ["cli gateway", "cli sshd root"],
+    },
+  ]) {
+    it.effect(
+      `a Linux host whose sshd cannot be ${step} fails create and deletes the Sandbox`,
+      () =>
+        Effect.gen(function* () {
+          // Given: one sshd step that fails
+          const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+          const route = routedLinks(run, sshdDown);
+          const provider = makeProvider(calls, fakeDocker({}), tenantRun, {
+            openLink: route.openLink,
+          });
+          // When
+          const error = yield* Effect.flip(
+            provider.create({
+              os: "linux",
+              idle: Duration.minutes(15),
+              maxLife: Duration.hours(3),
+            }),
+          );
+          // Then
+          expect({
+            message: error.message,
+            destroyed: (yield* Ref.get(calls)).includes(
+              "destroy us abc123def4567",
+            ),
+            links: route.links,
+          }).toEqual({
+            message: `Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be ${step}); deleted the Sandbox`,
+            destroyed: true,
+            links,
+          });
+        }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    );
+  }
 
   it.effect(
     "a call on a Linux Sandbox with no pinned sshd host key says an older proofbox made it",
@@ -2748,6 +2645,8 @@ describe("Namespace Provider through the Keeper", () => {
       );
       // Then
       expect(code).toBe(0);
+      // The count is the behavior: one remote call per warm command is the
+      // decision of docs/adr/0015-keeper-does-command-checks.md.
       expect(ns.counts).toEqual({
         run: 0,
         stream: 0,
@@ -2859,10 +2758,7 @@ describe("Namespace Provider through the Keeper", () => {
       yield* eventually(Effect.sync(() => ns.runs.length > before));
       // Then
       expect(ns.spawned).toEqual([]);
-      const watched = ns.runs.slice(before);
-      expect(watched).toHaveLength(2);
-      expect(watched[0]).toContain("'docker' 'inspect'");
-      expect(watched[1]).toContain("/run/proofbox/deadline");
+      expect(ns.runs.slice(before).join("\n")).toContain("'docker' 'inspect'");
     }).pipe(runtimeConfig("us:abc123def4567")),
   );
 

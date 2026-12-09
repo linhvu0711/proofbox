@@ -830,7 +830,7 @@ describe("Namespace macOS Recording", () => {
       "-",
     ]);
 
-  it("record stop on a Mac downloads an H.264 MP4 with the index first", async () => {
+  it("record stop on a Mac downloads a 1440x972 H.264 MP4 with the index first and a caption bar", async () => {
     // Given: the Mac from beforeAll
     const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
     const out = join(dir, "proof.mp4");
@@ -872,33 +872,7 @@ describe("Namespace macOS Recording", () => {
     ]);
     expect(probe.stderr).toContain("h264 (High)");
     expect(probe.stderr).toContain("yuv420p");
-  });
-
-  it("a Mac Proof video is 1440x972 with a caption bar", async () => {
-    // Given: the Mac from beforeAll
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
-    // When
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
-    await runCli(env, ["mark", id, "step 1: open the menu"]);
-    await runCli(env, [
-      "click",
-      id,
-      "640",
-      "400",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
-    await setTimeout(2000);
-    await runCli(env, ["mark", id, "step 2: close the menu"]);
-    await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await setTimeout(2000);
-    const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
-    // Then
-    expect(stopped.exitCode).toBe(0);
+    expect(probe.stderr).toContain("1440x972");
     const frame = await ffmpeg([
       "-v",
       "error",
@@ -916,17 +890,6 @@ describe("Namespace macOS Recording", () => {
     ]);
     expect(frame.readUInt32BE(16)).toBe(1440);
     expect(frame.readUInt32BE(20)).toBe(972);
-    const probe = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "/opt/proofbox/tools/ffmpeg",
-      "-hide_banner",
-      "-i",
-      "/var/lib/proofbox/recordings/2/proof.mp4",
-    ]);
-    expect(probe.stderr).toContain("1440x972");
-    expect(probe.stderr).toContain("yuv420p");
     // The caption bar is the top 72 pixels: a row in it is dark, a row in
     // the picture is not.
     const bar = await grayRow(out, 36);
@@ -1019,7 +982,7 @@ describe("Namespace macOS Recording", () => {
       "--",
       "sh",
       "-c",
-      "tr '\\r' '\\n' < /var/lib/proofbox/recordings/4/ffmpeg.log | grep 'speed=' | tail -n 1",
+      'd=/var/lib/proofbox/recordings/$(ls /var/lib/proofbox/recordings | grep -E "^[0-9]+$" | sort -n | tail -1); tr "\\r" "\\n" < "$d/ffmpeg.log" | grep "speed=" | tail -n 1',
     ]);
     // avfoundation prints no drop= counter; the frame count is the proof:
     // 1868 frames over 62.26 s at 30 fps is every frame, no drops.

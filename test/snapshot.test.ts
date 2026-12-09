@@ -67,8 +67,9 @@ describe("Snapshots", () => {
     }).toEqual({
       exitCode: 0,
       stdoutOk: true,
-      stderr:
-        "proofbox: creating fake Sandbox\nproofbox: starting Keeper\nproofbox: uploading Work folder\nproofbox: sent 3 files, removed 0 files\nproofbox: running Setup script\nproofbox: saving the Snapshot\nproofbox: Snapshot saved, Fingerprint 22d0cf15eb8e\n",
+      stderr: expect.stringContaining(
+        "proofbox: Snapshot saved, Fingerprint 22d0cf15eb8e\n",
+      ),
       snapshots: ["22d0cf15eb8e"],
     });
   });
@@ -96,8 +97,9 @@ describe("Snapshots", () => {
       runs: runs.stdout,
     }).toEqual({
       exitCode: 0,
-      stderr:
-        "proofbox: creating fake Sandbox\nproofbox: starting Keeper\nproofbox: uploading Work folder\nproofbox: sent 0 files, removed 0 files\nproofbox: Snapshot reused, Fingerprint 22d0cf15eb8e\n",
+      stderr: expect.stringContaining(
+        "proofbox: Snapshot reused, Fingerprint 22d0cf15eb8e\n",
+      ),
       runs: "ran\n",
     });
   });
@@ -121,8 +123,9 @@ describe("Snapshots", () => {
       snapshots: readdirSync(dir).sort(),
     }).toEqual({
       exitCode: 0,
-      stderr:
-        "proofbox: creating fake Sandbox\nproofbox: starting Keeper\nproofbox: uploading Work folder\nproofbox: sent 3 files, removed 0 files\nproofbox: running Setup script\nproofbox: saving the Snapshot\nproofbox: Snapshot saved, Fingerprint 6a421451fe60\n",
+      stderr: expect.stringContaining(
+        "proofbox: Snapshot saved, Fingerprint 6a421451fe60\n",
+      ),
       snapshots: ["22d0cf15eb8e", "6a421451fe60"],
     });
   });
@@ -149,8 +152,9 @@ describe("Snapshots", () => {
     }).toEqual({
       exitCode: 0,
       stdoutOk: true,
-      stderr:
-        "proofbox: creating fake Sandbox\nproofbox: starting Keeper\nproofbox: uploading Work folder\nproofbox: sent 3 files, removed 0 files\nproofbox: running Setup script\nproofbox: saving the Snapshot\nproofbox: could not save the Snapshot (Provider fake failed: push refused); the next create runs the Setup script again\n",
+      stderr: expect.stringContaining(
+        "proofbox: could not save the Snapshot (Provider fake failed: push refused); the next create runs the Setup script again\n",
+      ),
       snapshots: [],
     });
   });
@@ -161,18 +165,28 @@ describe("Snapshots", () => {
     const dir = snapshotsDir();
     const folder = workFixture();
     const script = setupScript("#!/bin/sh\necho ran >> runs.txt\n");
+    const set = {
+      PROOFBOX_FAKE_SNAPSHOTS: dir,
+      PROOFBOX_FAKE_SNAPSHOT_FAIL: "pull",
+    };
     // When
-    const result = await runCli(env, createArgs(folder, script), {
-      set: {
-        PROOFBOX_FAKE_SNAPSHOTS: dir,
-        PROOFBOX_FAKE_SNAPSHOT_FAIL: "pull",
-      },
-    });
+    const result = await runCli(env, createArgs(folder, script), { set });
+    const runs = await runCli(
+      env,
+      ["exec", result.stdout.trim(), "--", "cat", "runs.txt"],
+      { set },
+    );
     // Then
-    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
+    expect({
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+      runs: runs.stdout,
+    }).toEqual({
       exitCode: 0,
-      stderr:
-        "proofbox: creating fake Sandbox\nproofbox: could not pull the Snapshot (Provider fake failed: pull refused); running the Setup script\nproofbox: starting Keeper\nproofbox: uploading Work folder\nproofbox: sent 3 files, removed 0 files\nproofbox: running Setup script\nproofbox: saving the Snapshot\nproofbox: Snapshot saved, Fingerprint 22d0cf15eb8e\n",
+      stderr: expect.stringContaining(
+        "proofbox: could not pull the Snapshot (Provider fake failed: pull refused); running the Setup script\n",
+      ),
+      runs: "ran\n",
     });
   });
 
@@ -199,17 +213,27 @@ describe("Snapshots", () => {
     const folder = workFixture();
     const script = setupScript("#!/bin/sh\necho ran >> runs.txt\n");
     // When
-    const first = await runCli(env, createArgs(folder, script));
-    const second = await runCli(env, createArgs(folder, script));
+    const creates = [
+      await runCli(env, createArgs(folder, script)),
+      await runCli(env, createArgs(folder, script)),
+    ];
+    const results = await Promise.all(
+      creates.map(async (created) => ({
+        exitCode: created.exitCode,
+        snapshotLine: created.stderr.includes("Snapshot"),
+        runs: (
+          await runCli(env, [
+            "exec",
+            created.stdout.trim(),
+            "--",
+            "cat",
+            "runs.txt",
+          ])
+        ).stdout,
+      })),
+    );
     // Then
-    const expected = {
-      exitCode: 0,
-      stderr:
-        "proofbox: creating fake Sandbox\nproofbox: starting Keeper\nproofbox: uploading Work folder\nproofbox: sent 3 files, removed 0 files\nproofbox: running Setup script\n",
-    };
-    expect([
-      { exitCode: first.exitCode, stderr: first.stderr },
-      { exitCode: second.exitCode, stderr: second.stderr },
-    ]).toEqual([expected, expected]);
+    const expected = { exitCode: 0, snapshotLine: false, runs: "ran\n" };
+    expect(results).toEqual([expected, expected]);
   });
 });

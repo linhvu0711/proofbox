@@ -335,7 +335,7 @@ describe("edit-plan", () => {
     });
   });
 
-  it("two Wait marks on one Still part show the first reason", () => {
+  it("two Wait marks on one Still part show the first reason and leave the second unused", () => {
     // Given
     const input = {
       duration: 40,
@@ -359,25 +359,6 @@ describe("edit-plan", () => {
       label: "» 25 s later · first reason",
       step: 1,
     });
-  });
-
-  it("the second Wait mark on one Still part is not used", () => {
-    // Given: the same input as the case above
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
-      waits: [
-        { t: 6, reason: "first reason" },
-        { t: 8, reason: "second reason" },
-      ],
-    };
-    // When
-    const plan = planEdit(input);
-    // Then
     expect(plan.unusedWaits).toEqual([{ reason: "second reason", step: 1 }]);
   });
 
@@ -845,7 +826,7 @@ describe("edit-plan", () => {
   ];
   const round2 = (n: number) => Math.round(n * 100) / 100;
 
-  it("a click that changes only a small icon plays at real speed", () => {
+  it("a click that changes only a small icon plays at real speed and rings for 0.8 s", () => {
     // Given: a click at 10 s
     // When
     const plan = planEdit({
@@ -865,19 +846,6 @@ describe("edit-plan", () => {
       { kind: "cut", from: 24, to: 27, step: 1 },
       { kind: "still", at: 27, seconds: 3, step: 1 },
     ]);
-  });
-
-  it("a click that changes only a small icon rings for 0.8 s", () => {
-    // Given: a click at 10 s
-    // When
-    const plan = planEdit({
-      duration: 40,
-      freezes: withoutSpans(iconFreezes, [[10, 10]]),
-      marks: [1],
-      clicks: [{ t: 10, x: 1214, y: 24, step: 1 }],
-      actions: [{ t: 10, step: 1 }],
-    });
-    // Then
     expect(
       plan.rings.map((r) => ({ ...r, from: round2(r.from), to: round2(r.to) })),
     ).toEqual([{ x: 1214, y: 24, from: 6, to: 6.8 }]);
