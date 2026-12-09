@@ -480,6 +480,60 @@ const driveClock = <A, E>(
     return yield* Fiber.poll(fiber);
   });
 
+// Runs one create on a Provider made from options; gives the message it
+// failed with and the API calls, as lines.
+const refusedCreate = Effect.fn("namespaceProviderTest.refusedCreate")(
+  function* (options: ProviderOptions) {
+    const { provider, calls } = yield* makeProvider(options);
+    const error = yield* Effect.flip(provider.create(createOptions()));
+    return { message: error.message, calls: yield* callLines(calls) };
+  },
+);
+
+// Forks a create on a Provider made from options and moves the clock step at
+// a time until it ends or rounds moves are made; gives how it ended, its
+// fiber, and the API calls. With stuck, the clock moves only once stuck
+// fires: the steps before it read real files, which can outlast a 1 s step.
+const timedCreate = Effect.fn("namespaceProviderTest.timedCreate")(function* (
+  options: ProviderOptions,
+  create: Parameters<Provider["create"]>[0],
+  clock: {
+    readonly step: Duration.Duration;
+    readonly rounds: number;
+    readonly stuck?: Deferred.Deferred<void>;
+  },
+) {
+  const { provider, calls } = yield* makeProvider(options);
+  const fiber = yield* Effect.fork(provider.create(create));
+  if (clock.stuck !== undefined) {
+    yield* Deferred.await(clock.stuck);
+  }
+  const exit = yield* driveClock(fiber, clock.step, clock.rounds);
+  return { exit, fiber, calls };
+});
+
+// A Mac host whose prepare fires stuck at step, then never ends; with
+// cleanupHangs its cleanup on an interrupt never ends either, as a docker rm
+// -f on a stuck Docker would.
+const stuckMacHost = (
+  stuck: Deferred.Deferred<void>,
+  step: string,
+  cleanupHangs = false,
+): LinuxHost => ({
+  ...unusedHost("macos"),
+  sshd: { start: "cat /etc/ssh/ssh_host_ed25519_key.pub", user: "runner" },
+  prepare: () =>
+    Effect.flatMap(Progress, (progress) =>
+      progress.step(
+        step,
+        Deferred.succeed(stuck, undefined).pipe(
+          Effect.zipRight(Effect.never),
+          Effect.onInterrupt(() => (cleanupHangs ? Effect.never : Effect.void)),
+        ),
+      ),
+    ),
+});
+
 // The message of the error a fiber failed with, if it failed.
 const failureMessage = <A, E extends { readonly message: string }>(
   exit: Option.Option<Exit.Exit<A, E>>,
@@ -875,17 +929,13 @@ describe("Namespace Provider", () => {
   ]) {
     it.effect(name, () =>
       Effect.gen(function* () {
-        // Given: a create whose token check exits non-zero
-        const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker(docker),
-        });
-        // When
-        const error = yield* Effect.flip(provider.create(createOptions()));
+        // When: a create whose token check exits non-zero
+        const refused = yield* refusedCreate({ docker: fakeDocker(docker) });
         // Then
-        expect(error.message).toBe(
+        expect(refused.message).toBe(
           `Sandbox ns:us:abc123def4567 can reach the Namespace workload token (${check}); deleted the host and refused the Sandbox`,
         );
-        expect(yield* callLines(calls)).toContain("destroy us abc123def4567");
+        expect(refused.calls).toContain("destroy us abc123def4567");
       }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
     );
   }
@@ -1278,25 +1328,22 @@ describe("Namespace Provider", () => {
     "a create whose host takes longer than the Max life fails and deletes the host",
     () =>
       Effect.gen(function* () {
-        // Given: Namespace takes 40 s to make the host; the Max life is 30 s
-        const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({}),
-          answers: { wait: () => Effect.sleep(Duration.seconds(40)) },
-        });
-        // When
-        const fiber = yield* Effect.fork(
-          provider.create(
-            createOptions({
-              idle: Duration.minutes(10),
-              maxLife: Duration.seconds(30),
-            }),
-          ),
+        // When: Namespace takes 40 s to make the host; the Max life is 30 s
+        const timed = yield* timedCreate(
+          {
+            docker: fakeDocker({}),
+            answers: { wait: () => Effect.sleep(Duration.seconds(40)) },
+          },
+          createOptions({
+            idle: Duration.minutes(10),
+            maxLife: Duration.seconds(30),
+          }),
+          { step: Duration.seconds(10), rounds: 10 },
         );
-        const exit = yield* driveClock(fiber, "10 seconds", 10);
         // Then
         expect({
-          message: failureMessage(exit),
-          destroys: destroys(yield* callLines(calls)),
+          message: failureMessage(timed.exit),
+          destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Provider namespace failed: making the host took the whole Max life; try a larger --max-life",
@@ -1309,18 +1356,17 @@ describe("Namespace Provider", () => {
     "a create whose host is not made in time names the wait in minutes and seconds",
     () =>
       Effect.gen(function* () {
-        // Given: Namespace takes 5 min to make the host; the create limit is 90s
-        const { provider } = yield* makeProvider({
-          docker: fakeDocker({}),
-          answers: { wait: () => Effect.sleep(Duration.minutes(5)) },
-        });
-        // When
-        const fiber = yield* Effect.fork(
-          provider.create(createOptions({ idle: Duration.minutes(10) })),
+        // When: Namespace takes 5 min to make the host; the create limit is 90s
+        const timed = yield* timedCreate(
+          {
+            docker: fakeDocker({}),
+            answers: { wait: () => Effect.sleep(Duration.minutes(5)) },
+          },
+          createOptions({ idle: Duration.minutes(10) }),
+          { step: Duration.seconds(10), rounds: 12 },
         );
-        const exit = yield* driveClock(fiber, "10 seconds", 12);
         // Then
-        expect(failureMessage(exit)).toBe(
+        expect(failureMessage(timed.exit)).toBe(
           "Namespace did not make the host in 1 min 30 s; deleted any half-made host. Try again",
         );
       }).pipe(prepConfig(undefined, "90s"), Effect.provide(liveLayers())),
@@ -1332,23 +1378,16 @@ describe("Namespace Provider", () => {
       Effect.gen(function* () {
         // Given: a Docker pull that never ends; the prep limit is 1s
         const stuck = yield* Deferred.make<void>();
-        const { provider, calls } = yield* makeProvider({
-          docker: stalledPull(stuck),
-          run: snapshotRun({}),
-        });
         // When
-        const fiber = yield* Effect.fork(
-          provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
+        const timed = yield* timedCreate(
+          { docker: stalledPull(stuck), run: snapshotRun({}) },
+          createOptions({ snapshot: "22d0cf15eb8e" }),
+          { step: Duration.seconds(1), rounds: 40, stuck },
         );
-        // The clock moves only once the pull is stuck: the steps before it
-        // read real files and hash the Base image, which can outlast a 1 s
-        // step.
-        yield* Deferred.await(stuck);
-        const exit = yield* driveClock(fiber, "1 second", 40);
         // Then
         expect({
-          message: failureMessage(exit),
-          destroys: destroys(yield* callLines(calls)),
+          message: failureMessage(timed.exit),
+          destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Namespace did not prepare the host in 1 s (stuck at: pulling the Snapshot); deleted the host. Try again",
@@ -1363,39 +1402,19 @@ describe("Namespace Provider", () => {
       Effect.gen(function* () {
         // Given: a Mac host whose prepare never ends; the prep limit is 1s
         const stuck = yield* Deferred.make<void>();
-        const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({}),
-          macos: {
-            ...unusedHost("macos"),
-            sshd: {
-              start: "cat /etc/ssh/ssh_host_ed25519_key.pub",
-              user: "runner",
-            },
-            prepare: () =>
-              Effect.flatMap(Progress, (progress) =>
-                progress.step(
-                  "installing the Tool bundle",
-                  Deferred.succeed(stuck, undefined).pipe(
-                    Effect.zipRight(Effect.never),
-                  ),
-                ),
-              ),
-          },
-        });
         // When
-        const fiber = yield* Effect.fork(
-          provider.create(
-            createOptions({ os: "macos", idle: Duration.minutes(10) }),
-          ),
+        const timed = yield* timedCreate(
+          {
+            docker: fakeDocker({}),
+            macos: stuckMacHost(stuck, "installing the Tool bundle"),
+          },
+          createOptions({ os: "macos", idle: Duration.minutes(10) }),
+          { step: Duration.seconds(1), rounds: 40, stuck },
         );
-        // The clock moves only once prepare is stuck: the sshd step before
-        // it reads and writes real files, which can outlast a 1 s step.
-        yield* Deferred.await(stuck);
-        const exit = yield* driveClock(fiber, "1 second", 40);
         // Then
         expect({
-          message: failureMessage(exit),
-          destroys: destroys(yield* callLines(calls)),
+          message: failureMessage(timed.exit),
+          destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Namespace did not prepare the host in 1 s (stuck at: installing the Tool bundle); deleted the host. Try again",
@@ -1412,40 +1431,19 @@ describe("Namespace Provider", () => {
         // interrupt never ends either, as a `docker rm -f` on a stuck
         // Docker would; the prep limit is 1s
         const stuck = yield* Deferred.make<void>();
-        const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({}),
-          macos: {
-            ...unusedHost("macos"),
-            sshd: {
-              start: "cat /etc/ssh/ssh_host_ed25519_key.pub",
-              user: "runner",
-            },
-            prepare: () =>
-              Effect.flatMap(Progress, (progress) =>
-                progress.step(
-                  "creating docker Sandbox",
-                  Deferred.succeed(stuck, undefined).pipe(
-                    Effect.zipRight(Effect.never),
-                    Effect.onInterrupt(() => Effect.never),
-                  ),
-                ),
-              ),
-          },
-        });
         // When
-        const fiber = yield* Effect.fork(
-          provider.create(
-            createOptions({ os: "macos", idle: Duration.minutes(10) }),
-          ),
+        const timed = yield* timedCreate(
+          {
+            docker: fakeDocker({}),
+            macos: stuckMacHost(stuck, "creating docker Sandbox", true),
+          },
+          createOptions({ os: "macos", idle: Duration.minutes(10) }),
+          { step: Duration.seconds(1), rounds: 40, stuck },
         );
-        // The clock moves only once prepare is stuck: the sshd step before
-        // it reads and writes real files, which can outlast a 1 s step.
-        yield* Deferred.await(stuck);
-        const exit = yield* driveClock(fiber, "1 second", 40);
         // Then
         expect({
-          message: failureMessage(exit),
-          destroys: destroys(yield* callLines(calls)),
+          message: failureMessage(timed.exit),
+          destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Namespace did not prepare the host in 1 s (stuck at: creating docker Sandbox); deleted the host. Try again",
@@ -1493,42 +1491,35 @@ describe("Namespace Provider", () => {
   it.effect("a create stopped by the prep limit extends the host no more", () =>
     Effect.gen(function* () {
       // Given: a Docker pull that never ends; the prep limit is 1s
-      const { provider, calls } = yield* makeProvider({
-        docker: stalledPull(),
-        run: snapshotRun({}),
-      });
-      const fiber = yield* Effect.fork(
-        provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
+      const timed = yield* timedCreate(
+        { docker: stalledPull(), run: snapshotRun({}) },
+        createOptions({ snapshot: "22d0cf15eb8e" }),
+        { step: Duration.seconds(1), rounds: 40 },
       );
-      const exit = yield* driveClock(fiber, "1 second", 40);
-      const atEnd = extendCalls(yield* callLines(calls));
+      const atEnd = extendCalls(yield* callLines(timed.calls));
       // When
       yield* TestClock.adjust("2 minutes");
       yield* realPause;
       // Then
       expect({
-        ended: Option.isSome(exit),
-        extends: extendCalls(yield* callLines(calls)),
+        ended: Option.isSome(timed.exit),
+        extends: extendCalls(yield* callLines(timed.calls)),
       }).toEqual({ ended: true, extends: atEnd });
     }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
   );
 
   it.effect("with no prep setting a stalled create stops at 15 minutes", () =>
     Effect.gen(function* () {
-      // Given: a Docker pull that never ends; no prep setting
-      const { provider } = yield* makeProvider({
-        docker: stalledPull(),
-        run: snapshotRun({}),
-      });
-      // When
-      const fiber = yield* Effect.fork(
-        provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
+      // When: a Docker pull that never ends; no prep setting
+      const at14 = yield* timedCreate(
+        { docker: stalledPull(), run: snapshotRun({}) },
+        createOptions({ snapshot: "22d0cf15eb8e" }),
+        { step: Duration.seconds(15), rounds: 56 },
       );
-      const at14 = yield* driveClock(fiber, "15 seconds", 56);
-      const at15 = yield* driveClock(fiber, "15 seconds", 5);
+      const at15 = yield* driveClock(at14.fiber, "15 seconds", 5);
       // Then
       expect({
-        at14: Option.isSome(at14),
+        at14: Option.isSome(at14.exit),
         at15: failureMessage(at15),
       }).toEqual({
         at14: false,
@@ -1544,34 +1535,30 @@ describe("Namespace Provider", () => {
       return Effect.gen(function* () {
         // Given: a stalled `docker pull`, and every delete fails as unreachable
         const stuck = yield* Deferred.make<void>();
-        const { provider, calls } = yield* makeProvider({
-          docker: stalledPull(stuck),
-          run: snapshotRun({}),
-          answers: {
-            destroy: () =>
-              Effect.fail(
-                new ProviderUnavailableError({
-                  provider: "namespace",
-                  reason:
-                    "Could not reach Namespace. Check your network and try again.",
-                }),
-              ),
-          },
-        });
         // When
-        const fiber = yield* Effect.fork(
-          provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
+        const timed = yield* timedCreate(
+          {
+            docker: stalledPull(stuck),
+            run: snapshotRun({}),
+            answers: {
+              destroy: () =>
+                Effect.fail(
+                  new ProviderUnavailableError({
+                    provider: "namespace",
+                    reason:
+                      "Could not reach Namespace. Check your network and try again.",
+                  }),
+                ),
+            },
+          },
+          createOptions({ snapshot: "22d0cf15eb8e" }),
+          { step: Duration.seconds(1), rounds: 40, stuck },
         );
-        // The clock moves only once the pull is stuck: the steps before it
-        // read real files and hash the Base image, which can outlast a 1 s
-        // step.
-        yield* Deferred.await(stuck);
-        const exit = yield* driveClock(fiber, "1 second", 40);
         // Then
         expect({
           warnings,
-          message: failureMessage(exit),
-          destroys: destroys(yield* callLines(calls)),
+          message: failureMessage(timed.exit),
+          destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           warnings: [
             "could not delete the host this create started; it may be left. Run: proofbox list",
@@ -1845,18 +1832,15 @@ describe("Namespace Provider", () => {
         Effect.gen(function* () {
           // Given: one sshd step that fails
           const route = routedLinks(run, sshdDown);
-          const { provider, calls } = yield* makeProvider({
+          // When
+          const refused = yield* refusedCreate({
             docker: fakeDocker({}),
             openLink: route.openLink,
           });
-          // When
-          const error = yield* Effect.flip(provider.create(createOptions()));
           // Then
           expect({
-            message: error.message,
-            destroyed: (yield* callLines(calls)).includes(
-              "destroy us abc123def4567",
-            ),
+            message: refused.message,
+            destroyed: refused.calls.includes("destroy us abc123def4567"),
             links: route.links,
           }).toEqual({
             message: `Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be ${step}); deleted the Sandbox`,
@@ -1987,12 +1971,11 @@ describe("Namespace Provider", () => {
       return Effect.gen(function* () {
         // Given: an sshd that does not answer, after the host files are written
         const route = routedLinks(tenantRun, true);
-        const { provider } = yield* makeProvider({
+        // When
+        yield* refusedCreate({
           docker: fakeDocker({}),
           openLink: route.openLink,
         });
-        // When
-        yield* Effect.flip(provider.create(createOptions()));
         // Then
         expect(
           readdirSync(runtime).filter((name) => name.startsWith("ns-")),
