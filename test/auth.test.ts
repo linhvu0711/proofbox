@@ -330,7 +330,9 @@ describe("auth", () => {
       set: { HOME: home },
     });
     // Then
-    expect(result.stderr).toBe("docker needs no login.\n");
+    expect(result.stderr).toBe(
+      "docker needs no login. Run: proofbox create --provider docker\n",
+    );
     expect(result.exitCode).toBe(125);
   });
 
@@ -2622,7 +2624,9 @@ describe("auth", () => {
       { set: { HOME: home } },
     );
     // Then
-    expect(result.stderr).toBe("fake cannot make tokens.\n");
+    expect(result.stderr).toBe(
+      "fake cannot make tokens. See: proofbox auth token --help\n",
+    );
     expect(result.exitCode).toBe(125);
   });
 
@@ -2695,7 +2699,9 @@ describe("auth", () => {
       set: { HOME: home },
     });
     // Then
-    expect(result.stderr).toBe("docker needs no login.\n");
+    expect(result.stderr).toBe(
+      "docker needs no login. Run: proofbox create --provider docker\n",
+    );
     expect(result.exitCode).toBe(125);
   });
 

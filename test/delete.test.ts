@@ -71,7 +71,9 @@ describe("delete", () => {
     // When
     const result = await runCli(env, ["exec", id, "--", "true"]);
     // Then
-    expect(result.stderr).toBe(`Sandbox ${id} is gone\n`);
+    expect(result.stderr).toBe(
+      `Sandbox ${id} is gone. Make a new one: proofbox create\n`,
+    );
     expect(result.exitCode).toBe(125);
   });
 
@@ -82,7 +84,9 @@ describe("delete", () => {
     const result = await runCli(env, ["exec", id, "--", "true"], {
       set: { FORCE_COLOR: "1" },
     });
-    expect(result.stderr).toBe(`\u001b[31m✘\u001b[0m Sandbox ${id} is gone\n`);
+    expect(result.stderr).toBe(
+      `\u001b[31m✘\u001b[0m Sandbox ${id} is gone. Make a new one: proofbox create\n`,
+    );
     expect(result.exitCode).toBe(125);
   });
 });

@@ -1006,7 +1006,9 @@ describe("Keeper", () => {
           Effect.flip,
         );
         // Then
-        expect(error.message).toBe(`Sandbox ${keeper.id} is gone`);
+        expect(error.message).toBe(
+          `Sandbox ${keeper.id} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1080,7 +1082,7 @@ describe("Keeper", () => {
         );
         // Then
         expect({ message: error.message, err }).toEqual({
-          message: `Sandbox fake:${sandbox.name} is gone`,
+          message: `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
           err: "",
         });
       }).pipe(runtimeConfig(env));
@@ -1100,7 +1102,9 @@ describe("Keeper", () => {
           client.info(sandbox.id),
         ).pipe(Effect.flip, Effect.provide(sandbox.layers));
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1147,7 +1151,9 @@ describe("Keeper", () => {
           Effect.provide(sandbox.layers),
         );
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1166,7 +1172,9 @@ describe("Keeper", () => {
           Effect.provide(sandbox.layers),
         );
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1206,7 +1214,9 @@ describe("Keeper", () => {
           Effect.provide(sandbox.layers),
         );
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1323,7 +1333,9 @@ describe("Keeper", () => {
           client.info(sandbox.id),
         ).pipe(Effect.flip, Effect.provide(sandbox.layers));
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );

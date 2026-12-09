@@ -48,7 +48,9 @@ describe("fake watcher", () => {
     // Then
     expect(gone).toBe(true);
     const result = await runCli(env, ["exec", id, "--", "true"]);
-    expect(result.stderr).toBe(`Sandbox ${id} is gone\n`);
+    expect(result.stderr).toBe(
+      `Sandbox ${id} is gone. Make a new one: proofbox create\n`,
+    );
     expect(result.exitCode).toBe(125);
   });
 

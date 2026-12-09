@@ -184,7 +184,9 @@ describe("Docker Provider", () => {
     // When
     const run = await runCli(env, ["exec", id, "--", "true"]);
     // Then
-    expect(run.stderr).toBe(`Sandbox ${id} is gone\n`);
+    expect(run.stderr).toBe(
+      `Sandbox ${id} is gone. Make a new one: proofbox create\n`,
+    );
     expect(run.exitCode).toBe(125);
   });
 

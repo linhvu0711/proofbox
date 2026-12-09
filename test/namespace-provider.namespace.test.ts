@@ -360,7 +360,9 @@ describe("Namespace Provider", () => {
     await sleepUntil(start, 240_000);
     const late = await runCli(env, ["exec", id, "--", "true"]);
     expect(late.exitCode).toBe(125);
-    expect(late.stderr).toBe(`Sandbox ${id} is gone\n`);
+    expect(late.stderr).toBe(
+      `Sandbox ${id} is gone. Make a new one: proofbox create\n`,
+    );
     await sleepUntil(start, 250_000);
     expect(await liveIds()).not.toContain(host);
     expect(at150.exitCode).toBe(0);

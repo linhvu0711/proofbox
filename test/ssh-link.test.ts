@@ -275,7 +275,8 @@ describe("ssh link", () => {
       // Then
       expect({ _tag: error._tag, message: error.message }).toEqual({
         _tag: "SandboxGoneError",
-        message: "Sandbox ns:us:abc123def4567 is gone",
+        message:
+          "Sandbox ns:us:abc123def4567 is gone. Make a new one: proofbox create",
       });
     }).pipe(
       Effect.scoped,
@@ -604,7 +605,8 @@ describe("Keeper link reopen", () => {
           // Then
           expect({ _tag: error._tag, message: error.message }).toEqual({
             _tag: "SandboxGoneError",
-            message: "Sandbox ns:us:abc123def4567 is gone",
+            message:
+              "Sandbox ns:us:abc123def4567 is gone. Make a new one: proofbox create",
           });
         }),
       );

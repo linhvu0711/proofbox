@@ -319,7 +319,8 @@ describe("command run", () => {
         // Then
         expect({ tag: error._tag, message: error.message }).toEqual({
           tag: "SandboxGoneError",
-          message: "Sandbox fake:abc123 is gone",
+          message:
+            "Sandbox fake:abc123 is gone. Make a new one: proofbox create",
         });
       }),
   );

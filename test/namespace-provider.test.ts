@@ -835,7 +835,8 @@ describe("Namespace Provider", () => {
       new SandboxGoneError({ id: "ns:us:abc123def4567" }),
       {
         _tag: "SandboxGoneError",
-        message: "Sandbox ns:us:abc123def4567 is gone",
+        message:
+          "Sandbox ns:us:abc123def4567 is gone. Make a new one: proofbox create",
       },
     ],
   ] as const) {

@@ -74,7 +74,7 @@ export class SandboxGoneError extends Data.TaggedError("SandboxGoneError")<{
   readonly unfinished?: boolean | undefined;
 }> {
   get message() {
-    return `Sandbox ${this.id} is gone`;
+    return `Sandbox ${this.id} is gone. Make a new one: proofbox create`;
   }
 }
 
@@ -599,7 +599,7 @@ export class NoLoginNeededError extends Data.TaggedError("NoLoginNeededError")<{
   readonly provider: string;
 }> {
   get message() {
-    return `${this.provider} needs no login.`;
+    return `${this.provider} needs no login. Run: proofbox create --provider ${this.provider}`;
   }
 }
 
@@ -624,7 +624,7 @@ export class NoTokenMakingError extends Data.TaggedError("NoTokenMakingError")<{
   readonly provider: string;
 }> {
   get message() {
-    return `${this.provider} cannot make tokens.`;
+    return `${this.provider} cannot make tokens. See: proofbox auth token --help`;
   }
 }
 
