@@ -104,6 +104,16 @@ const KEEP_ALIVE = [
   "ServerAliveCountMax=3",
 ] as const;
 
+// ssh trusts only the host keys GetSSHConfig gave, and never asks.
+const trustOptions = (knownHosts: string) => [
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "StrictHostKeyChecking=yes",
+  "-o",
+  `UserKnownHostsFile=${knownHosts}`,
+];
+
 const linkLost = (ref: SandboxRef, detail: string) =>
   new ProviderUnavailableError({
     provider: "namespace",
@@ -251,12 +261,7 @@ export const makeOpenLink = (
     ctl,
     "-i",
     key,
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    `UserKnownHostsFile=${hosts}`,
+    ...trustOptions(hosts),
     "-o",
     "LogLevel=ERROR",
     ...KEEP_ALIVE,
@@ -297,12 +302,7 @@ export const makeOpenLink = (
                 sshBin,
                 "-i",
                 key,
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                `UserKnownHostsFile=${paths.knownHosts}`,
+                ...trustOptions(paths.knownHosts),
                 "-o",
                 "LogLevel=ERROR",
                 ...KEEP_ALIVE,
@@ -660,12 +660,7 @@ export const makeSshForward = (
             "-v",
             "-i",
             key,
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            `UserKnownHostsFile=${hosts}`,
+            ...trustOptions(hosts),
             ...KEEP_ALIVE,
             "-o",
             "ExitOnForwardFailure=yes",
