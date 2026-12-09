@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
-import { Chunk, Clock, Duration, Effect, Option, Stream } from "effect";
+import { Clock, Duration, Effect, Option, Stream } from "effect";
 import type { ChecksShell } from "../command-checks.ts";
+import { collectEvents } from "../command-events.ts";
 import { deadlineSeconds, firstDeadline, parseDeadline } from "../deadline.ts";
 import { sandboxInfoFromLabels } from "../docker/docker-provider.ts";
 import { packagePath } from "../entry.ts";
@@ -130,18 +131,13 @@ const sendFile = Effect.fn("macHost.sendFile")(function* (
   const bytes = yield* fs
     .readFile(local)
     .pipe(Effect.mapError((error) => fail(platformReason(error))));
-  const events = yield* link
-    .stream(
+  const { exitCode } = yield* collectEvents(
+    link.stream(
       `cat > ${shellJoin([remote])} && chmod 755 ${shellJoin([remote])}`,
       { stdin: Stream.make(new Uint8Array(bytes)) },
-    )
-    .pipe(Stream.runCollect);
-  const exit = Chunk.findLast(events, (event) => event._tag === "Exit");
-  if (
-    exit._tag === "None" ||
-    exit.value._tag !== "Exit" ||
-    exit.value.code !== 0
-  ) {
+    ),
+  );
+  if (exitCode !== 0) {
     return yield* fail(`sending ${remote} to the Mac failed`);
   }
 });
@@ -394,23 +390,17 @@ const saveScreen = Effect.fn("macHost.saveScreen")(function* (
   ref: SandboxRef,
   fs: FileSystem.FileSystem,
 ) {
-  const events = Chunk.toReadonlyArray(
-    yield* link
-      .stream(
-        `${GUI} /usr/sbin/screencapture -x -t png /tmp/proofbox-fail.png && cat /tmp/proofbox-fail.png`,
-      )
-      .pipe(Stream.runCollect),
+  const { exitCode, stdoutBytes } = yield* collectEvents(
+    link.stream(
+      `${GUI} /usr/sbin/screencapture -x -t png /tmp/proofbox-fail.png && cat /tmp/proofbox-fail.png`,
+    ),
   );
-  const bytes = Buffer.concat(
-    events.flatMap((event) => (event._tag === "Stdout" ? [event.bytes] : [])),
-  );
-  const exit = events.at(-1);
-  if (exit?._tag !== "Exit" || exit.code !== 0 || bytes.length === 0) {
+  if (exitCode !== 0 || stdoutBytes.length === 0) {
     return undefined;
   }
   const path = join(yield* runtimeDir("ns"), `ns-${ref.name}-prepare.png`);
   yield* fs
-    .writeFile(path, bytes, { mode: 0o600 })
+    .writeFile(path, stdoutBytes, { mode: 0o600 })
     .pipe(Effect.mapError((error) => fail(platformReason(error))));
   return path;
 });
@@ -620,28 +610,16 @@ export const makeMacHost = (deps: {
     // it has sat over two seconds with no pid at all — a holder that
     // died before writing it.
     const candidate = makeSandboxName(8);
-    const events = yield* link
-      .stream(
+    const { exitCode, stdout, stderr } = yield* collectEvents(
+      link.stream(
         `sudo -n sh -c ${shellJoin([
           'umask 077; L=/var/db/proofbox-live; mkdir -p "$L"; i=0; while ! mkdir "$L/.lock" 2>/dev/null; do lp=$(cat "$L/.lock/pid" 2>/dev/null); if [ -n "$lp" ]; then if ! kill -0 "$lp" 2>/dev/null; then rm -rf "$L/.lock"; fi; elif [ $(( $(date +%s) - $(stat -f %m "$L/.lock" 2>/dev/null || echo 0) )) -gt 2 ]; then rm -rf "$L/.lock"; fi; i=$((i + 1)); if [ $i -gt 50 ]; then exit 1; fi; sleep 0.2; done; printf "%s\\n" $$ > "$L/.lock/pid"; trap \'rm -rf "$L/.lock"\' EXIT; f=$L/.password; if [ -s "$f" ]; then pw=$(cat "$f"); else IFS= read -r pw || exit 1; K=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart; "$K" -configure -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$pw" >/dev/null && defaults write /Library/Preferences/com.apple.RemoteManagement VNCAlwaysStartOnConsole -bool true && "$K" -restart -agent >/dev/null || exit 1; printf "%s\\n" "$pw" > "$f"; fi; touch "$L/$0"; printf "%s" "$pw"',
         ])} ${candidate}`,
         {
           stdin: Stream.make(new TextEncoder().encode(`${candidate}\n`)),
         },
-      )
-      .pipe(Stream.runCollect);
-    let exitCode = 1;
-    let stdout = "";
-    let stderr = "";
-    for (const event of Chunk.toReadonlyArray(events)) {
-      if (event._tag === "Exit") {
-        exitCode = event.code;
-      } else if (event._tag === "Stdout") {
-        stdout += Buffer.from(event.bytes).toString("utf8");
-      } else if (event._tag === "Stderr") {
-        stderr += Buffer.from(event.bytes).toString("utf8");
-      }
-    }
+      ),
+    );
     const password = stdout.trim();
     if (exitCode !== 0 || password === "") {
       return yield* fail(

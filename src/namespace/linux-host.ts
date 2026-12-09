@@ -1,13 +1,6 @@
 import { FileSystem } from "@effect/platform";
-import {
-  Chunk,
-  Duration,
-  Effect,
-  Fiber,
-  Option,
-  Schedule,
-  Stream,
-} from "effect";
+import { Duration, Effect, Fiber, Option, Schedule, Stream } from "effect";
+import { collectEvents } from "../command-events.ts";
 import {
   BASE_IMAGE_DIR,
   baseImageTag,
@@ -140,8 +133,8 @@ export const makeLinuxHost = (deps: {
     // never argv — and prints the settled password on stdout. One x11vnc
     // serves every viewer, so the password is one per sandbox.
     const session = makeSandboxName(8);
-    const startX11vnc = docker
-      .execStream(
+    const startX11vnc = collectEvents(
+      docker.execStream(
         container,
         [
           "sh",
@@ -152,35 +145,19 @@ export const makeLinuxHost = (deps: {
         {
           stdin: Stream.make(new TextEncoder().encode(`${session}\n`)),
         },
-      )
-      .pipe(
-        Stream.runCollect,
-        Effect.map((events) => {
-          let exitCode = 1;
-          let stdout = "";
-          let stderr = "";
-          for (const event of Chunk.toReadonlyArray(events)) {
-            if (event._tag === "Exit") {
-              exitCode = event.code;
-            } else if (event._tag === "Stdout") {
-              stdout += Buffer.from(event.bytes).toString("utf8");
-            } else if (event._tag === "Stderr") {
-              stderr += Buffer.from(event.bytes).toString("utf8");
-            }
-          }
-          return { exitCode, stdout, stderr };
-        }),
-        // A gone Sandbox or a lost link keeps its own error and ends the
-        // tries; only a failed exec or start is worth one more go.
-        Effect.catchTag("ProviderError", (error) =>
-          Effect.fail(`docker exec failed: ${error.message}`),
-        ),
-        Effect.filterOrFail(
-          (result) => result.exitCode === 0 && result.stdout !== "",
-          (result) => `x11vnc did not start: ${result.stderr.trim()}`,
-        ),
-        Effect.map((result) => result.stdout),
-      );
+      ),
+    ).pipe(
+      // A gone Sandbox or a lost link keeps its own error and ends the
+      // tries; only a failed exec or start is worth one more go.
+      Effect.catchTag("ProviderError", (error) =>
+        Effect.fail(`docker exec failed: ${error.message}`),
+      ),
+      Effect.filterOrFail(
+        (result) => result.exitCode === 0 && result.stdout !== "",
+        (result) => `x11vnc did not start: ${result.stderr.trim()}`,
+      ),
+      Effect.map((result) => result.stdout),
+    );
     const password = yield* Effect.retry(startX11vnc, {
       schedule: Schedule.spaced(Duration.seconds(1)).pipe(
         Schedule.upTo(Duration.seconds(10)),

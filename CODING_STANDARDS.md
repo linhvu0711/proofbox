@@ -22,7 +22,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Cut text to a length: `Intl.Segmenter`. Old way: cuts by code point (#312).
 - Read an env file: `parseEnvLines` for a file a user wrote; `envBodyNames`, which #312 adds next to `envBody`, for a file proofbox wrote. Old way: the regex in `src/setup-env.ts` (#312).
 - Split a stream into lines: `Stream.splitLines`. Old way: an own decoder loop (#312).
-- Read the exit code from a command's event stream: the one fold in `src/namespace`, which #305 makes. Old way: own loops, `Chunk.findLast`, `.at(-1)` (#305).
+- Read the exit code from a command's event stream: `collectEvents` in `src/command-events.ts`. Old way: own loops, `Chunk.findLast`, `.at(-1)`.
 - Parse command-line arguments: `@effect/cli` for the proofbox CLI; `process.argv` in the `-main.ts` entries and the `exec` fast path in `src/main.ts`.
 - Parse a whole-number argument: `Args.integer` when it is required; `Args.text` with the `Args.integer` Schema in `Args.mapEffect` when it is optional, so an unknown flag gets the unknown-argument error.
 - Make a unique temp file suffix: `randomUUID`. Old way: `randomBytes` hex (#312).
