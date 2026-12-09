@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeContext } from "@effect/platform-node";
+import type { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import {
   Chunk,
@@ -9,7 +9,6 @@ import {
   Duration,
   Effect,
   Fiber,
-  Layer,
   Ref,
   Stream,
   TestClock,
@@ -27,21 +26,16 @@ import { typeText } from "../src/commands/type.ts";
 import { LinkDroppedError } from "../src/errors.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { fetchHelper } from "../src/helper.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
+import type { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { RECORD_HELPER } from "../src/pixel.ts";
 import { Progress } from "../src/progress.ts";
-import {
-  type ExecEvent,
-  type Provider,
-  type ProviderEntry,
-  Providers,
-} from "../src/provider.ts";
-import { Style } from "../src/style.ts";
+import type { ExecEvent, Provider, Providers } from "../src/provider.ts";
+import type { Style } from "../src/style.ts";
 import { sleepsNear } from "./support/clock.ts";
 import { commandOf, withCall } from "./support/connection.ts";
+import { noProgress, testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-import { CapturedOutput, testOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
+import { CapturedOutput } from "./support/output.ts";
 
 const PNG_HEAD = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -86,29 +80,6 @@ const stubMac = (root: string, answer: Answer) => {
   return { mac, calls };
 };
 
-const noProgress = new Progress({
-  step: (_label, effect) => effect,
-  warn: () => Effect.void,
-  note: () => Effect.void,
-  done: () => Effect.void,
-  hint: () => Effect.void,
-});
-
-const layers = (mac: Provider) => {
-  const providers = Layer.succeed(
-    Providers,
-    new Map<string, ProviderEntry>([["fake", providerEntry(mac)]]),
-  );
-  return Layer.mergeAll(
-    NodeContext.layer,
-    testOutput,
-    providers,
-    KeeperClient.Direct.pipe(Layer.provide(providers)),
-    Progress.Default.pipe(Layer.provide(testOutput)),
-    Style.Default.pipe(Layer.provide(testOutput)),
-  );
-};
-
 // A stub Mac made at t=0, the runtime folder its Keeper log goes in, and
 // the layers and config a command needs to reach it. Its idle time and
 // life outlast every test, so a Deadline push the busy test machine runs
@@ -143,7 +114,7 @@ const macSandbox = (answer: Answer) =>
         >,
       ) =>
         effect.pipe(
-          Effect.provide(layers(mac)),
+          Effect.provide(testLayers(mac, { progress: Progress.Default })),
           Effect.withConfigProvider(
             ConfigProvider.fromMap(
               new Map([["PROOFBOX_RUNTIME_DIR", runtime]]),

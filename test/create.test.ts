@@ -9,17 +9,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { formatClock } from "../src/format-time.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { Progress } from "../src/progress.ts";
-import { type Provider, Providers } from "../src/provider.ts";
-import { Style } from "../src/style.ts";
+import type { Provider } from "../src/provider.ts";
 import {
   cleanupEnvs,
   keeperCannotStart,
@@ -28,9 +25,8 @@ import {
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-import { testOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -808,20 +804,11 @@ describe("create hints", () => {
           return fake.get(ref);
         }),
     };
-    const providers = Layer.succeed(
-      Providers,
-      new Map([["fake", providerEntry(counted)]]),
-    );
     const layers = Layer.mergeAll(
       Layer.setConfigProvider(
         ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
       ),
-      NodeContext.layer,
-      testOutput,
-      providers,
-      KeeperClient.Direct.pipe(Layer.provide(providers)),
-      Progress.Default.pipe(Layer.provide(testOutput)),
-      Style.Default.pipe(Layer.provide(testOutput)),
+      testLayers(counted, { progress: Progress.Default }),
     );
     return { calls, layers };
   };

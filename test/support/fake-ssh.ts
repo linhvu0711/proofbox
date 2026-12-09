@@ -3,11 +3,9 @@ import { join } from "node:path";
 import { CommandExecutor } from "@effect/platform";
 import { Effect } from "effect";
 import { keeperPaths } from "../../src/keeper/paths.ts";
-import type {
-  InstanceListed,
-  NamespaceApi,
-} from "../../src/namespace/namespace-api.ts";
+import type { InstanceListed } from "../../src/namespace/namespace-api.ts";
 import { makeOpenLink } from "../../src/namespace/ssh-link.ts";
+import { fakeNamespaceApi } from "./namespace-api.ts";
 import { nodeFs } from "./node-fs.ts";
 
 // An `ssh` whose ControlMaster the test can drop. Files in `dir` steer it:
@@ -55,8 +53,16 @@ echo ok
   const lines = () => {
     try {
       return readFileSync(log, "utf8").split("\n");
-    } catch {
-      return [];
+    } catch (error) {
+      // No ssh call has run yet, so the log is not made.
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        return [];
+      }
+      throw error;
     }
   };
   return {
@@ -84,23 +90,18 @@ export const openKeeperLink = (
   listed: ReadonlyArray<InstanceListed>,
 ) =>
   Effect.gen(function* () {
-    const api: NamespaceApi = {
-      create: () => Effect.die("unused"),
-      wait: () => Effect.die("unused"),
-      destroy: () => Effect.die("unused"),
-      extend: () => Effect.die("unused"),
-      list: () => Effect.succeed(listed),
-      checkToken: () => Effect.die("unused"),
-      ensureImageExpiry: () => Effect.die("unused"),
-      makeToken: () => Effect.die("unused"),
-      sshConfig: () =>
-        Effect.succeed({
-          username: "abc123def4567",
-          endpoint: "ssh.iad4.namespace.so",
-          privateKey: new Uint8Array(PEM),
-          hostKeys: [HOST_KEY],
-        }),
-    };
+    const { api } = yield* fakeNamespaceApi({
+      instances: listed,
+      answers: {
+        sshConfig: () =>
+          Effect.succeed({
+            username: "abc123def4567",
+            endpoint: "ssh.iad4.namespace.so",
+            privateKey: new Uint8Array(PEM),
+            hostKeys: [HOST_KEY],
+          }),
+      },
+    });
     const executor = yield* CommandExecutor.CommandExecutor;
     const paths = yield* keeperPaths({
       provider: "ns",

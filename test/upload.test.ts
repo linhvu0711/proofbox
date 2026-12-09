@@ -29,6 +29,7 @@ import {
   makeSandbox,
   runCli,
 } from "./support/cli.ts";
+import { noProgress } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 import { providerEntry } from "./support/providers.ts";
@@ -70,16 +71,7 @@ const uploadLayers = (env: CliEnv, keeper: "socket" | "direct") => {
     NodeContext.layer,
     testOutput,
     providers,
-    Layer.succeed(
-      Progress,
-      new Progress({
-        step: (_label, effect) => effect,
-        warn: () => Effect.void,
-        note: () => Effect.void,
-        done: () => Effect.void,
-        hint: () => Effect.void,
-      }),
-    ),
+    Layer.succeed(Progress, noProgress),
     Style.Default.pipe(Layer.provide(testOutput)),
   );
   return (

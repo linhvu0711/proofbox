@@ -47,6 +47,7 @@ import { checksTrailer } from "./support/checks.ts";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
 import { startFakeNamespace, TENANT_1 } from "./support/fake-namespace-api.ts";
+import { noProgress } from "./support/layers.ts";
 import { unusedHost } from "./support/namespace-hosts.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
@@ -254,19 +255,7 @@ const withRuntime =
         ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
       ),
       Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Layer.succeed(
-            Progress,
-            new Progress({
-              step: (_label, effect) => effect,
-              warn: () => Effect.void,
-              note: () => Effect.void,
-              done: () => Effect.void,
-              hint: () => Effect.void,
-            }),
-          ),
-        ),
+        Layer.mergeAll(testOutput, Layer.succeed(Progress, noProgress)),
       ),
     );
 

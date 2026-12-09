@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -102,6 +102,35 @@ export const trackTempDir = (dir: string): void => {
   made.push(dir);
 };
 
+// Runs git in `dir` as the test author with signing off, so the user's git
+// config cannot change a commit. Throws when git fails.
+export const runGit = (
+  dir: string,
+  args: ReadonlyArray<string>,
+  env?: NodeJS.ProcessEnv,
+) => {
+  const result = spawnSync(
+    "git",
+    [
+      "-c",
+      "user.name=proofbox",
+      "-c",
+      "user.email=test@proofbox.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    { cwd: dir, env, encoding: "utf8" },
+  );
+  if (result.status !== 0) {
+    throw (
+      result.error ??
+      new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`)
+    );
+  }
+  return result;
+};
+
 export const makeGitFolder = (options: {
   readonly committed: Record<string, string>;
   readonly untracked?: Record<string, string>;
@@ -116,21 +145,9 @@ export const makeGitFolder = (options: {
     }
   };
   write(options.committed);
-  execFileSync("git", ["init", "-q"], { cwd: dir });
-  execFileSync("git", ["add", "."], { cwd: dir });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=proofbox",
-      "-c",
-      "user.email=test@proofbox.invalid",
-      "commit",
-      "-qm",
-      "init",
-    ],
-    { cwd: dir },
-  );
+  runGit(dir, ["init", "-q"]);
+  runGit(dir, ["add", "."]);
+  runGit(dir, ["commit", "-qm", "init"]);
   write(options.untracked ?? {});
   return dir;
 };

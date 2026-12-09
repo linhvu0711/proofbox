@@ -1,23 +1,16 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
-import { Chunk, Duration, Effect, Fiber, Layer, Ref, Schedule } from "effect";
+import { Chunk, Duration, Effect, Fiber, Ref, Schedule } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { openLive } from "../src/commands/live.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
-import { Progress } from "../src/progress.ts";
-import {
-  liveViewOn,
-  type Provider,
-  type ProviderEntry,
-  Providers,
-} from "../src/provider.ts";
+import { liveViewOn, type Provider } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-import { CapturedOutput, testOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
+import { CapturedOutput } from "./support/output.ts";
 
 const tempRoots: string[] = [];
 
@@ -44,26 +37,6 @@ const withLiveView = (root: string): Provider => {
   };
 };
 
-const layers = (provider: Provider) =>
-  Layer.mergeAll(
-    NodeContext.layer,
-    testOutput,
-    Layer.succeed(
-      Providers,
-      new Map<string, ProviderEntry>([["fake", providerEntry(provider)]]),
-    ),
-    Layer.succeed(
-      Progress,
-      new Progress({
-        step: (_label, effect) => effect,
-        warn: () => Effect.void,
-        note: () => Effect.void,
-        done: () => Effect.void,
-        hint: () => Effect.void,
-      }),
-    ),
-  );
-
 // Opens the Live view, waits for its stdout, then interrupts it as Ctrl-C
 // does, and gives back what it printed.
 const liveOutput = (provider: Provider, json: boolean) =>
@@ -83,7 +56,7 @@ const liveOutput = (provider: Provider, json: boolean) =>
     );
     yield* Fiber.interrupt(fiber);
     return Chunk.join(yield* Ref.get(output.out), "");
-  }).pipe(Effect.provide(layers(provider)));
+  }).pipe(Effect.provide(testLayers(provider)));
 
 describe("live", () => {
   afterEach(() => {

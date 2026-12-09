@@ -1,7 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
 import {
   Chunk,
@@ -28,26 +27,18 @@ import {
   ProviderError,
 } from "../src/errors.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { Progress } from "../src/progress.ts";
-import {
-  type ExecEvent,
-  type ExecOptions,
-  type Provider,
-  type ProviderEntry,
-  Providers,
-} from "../src/provider.ts";
-import { Style } from "../src/style.ts";
+import type { ExecEvent, ExecOptions, Provider } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
 import { commandOf, withCall } from "./support/connection.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import {
   CapturedOutput,
   testOutput,
   testTerminalOutput,
 } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
 
 const PNG_HEAD = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -294,18 +285,9 @@ const layers = (
     readonly warnings?: string[];
   } = {},
 ) => {
-  const providers = Layer.succeed(
-    Providers,
-    new Map<string, ProviderEntry>([["fake", providerEntry(mac)]]),
-  );
-  const output =
-    options.terminal === true ? testTerminalOutput(100) : testOutput;
-  return Layer.mergeAll(
-    NodeContext.layer,
-    output,
-    providers,
-    KeeperClient.Direct.pipe(Layer.provide(providers)),
-    Layer.succeed(
+  return testLayers(mac, {
+    output: options.terminal === true ? testTerminalOutput(100) : testOutput,
+    progress: Layer.succeed(
       Progress,
       new Progress({
         step: (_label, effect) => effect,
@@ -327,8 +309,7 @@ const layers = (
           ),
       }),
     ),
-    Style.Default.pipe(Layer.provide(output)),
-  );
+  });
 };
 
 describe("Recording and the Proof video", () => {
