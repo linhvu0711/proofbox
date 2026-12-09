@@ -150,6 +150,22 @@ const gatewayConfig = Effect.fn("sshLink.gatewayConfig")(function* (
   return { config, gateway: `${config.username}@${config.endpoint}` };
 });
 
+const writePrivate = Effect.fn("sshLink.writePrivate")(function* (
+  fs: FileSystem.FileSystem,
+  path: string,
+  text: string,
+) {
+  yield* fs.writeFileString(path, text, { mode: 0o600 }).pipe(
+    Effect.mapError(
+      (error) =>
+        new ProviderError({
+          provider: "namespace",
+          reason: platformReason(error),
+        }),
+    ),
+  );
+});
+
 // The key is removed when the scope closes; the known_hosts file is the
 // caller's, since the Keeper's reopen reads the link's one again later.
 const pinGateway = Effect.fn("sshLink.pinGateway")(function* (
@@ -167,21 +183,11 @@ const pinGateway = Effect.fn("sshLink.pinGateway")(function* (
         }),
     ),
   );
-  yield* fs
-    .writeFileString(
-      files.knownHosts,
-      `${config.hostKeys.map((hostKey) => `${config.endpoint} ${hostKey}`).join("\n")}\n`,
-      { mode: 0o600 },
-    )
-    .pipe(
-      Effect.mapError(
-        (error) =>
-          new ProviderError({
-            provider: "namespace",
-            reason: platformReason(error),
-          }),
-      ),
-    );
+  yield* writePrivate(
+    fs,
+    files.knownHosts,
+    `${config.hostKeys.map((hostKey) => `${config.endpoint} ${hostKey}`).join("\n")}\n`,
+  );
   yield* Effect.addFinalizer(() =>
     fs.remove(files.key, { force: true }).pipe(Effect.ignore),
   );
@@ -412,17 +418,7 @@ export const makeOpenLink = (
       // refreshes.
       const { key } = linkFiles(ctl);
       yield* pinGateway(fs, config, { key, knownHosts: paths.knownHosts });
-      yield* fs
-        .writeFileString(targetFile, `${gateway}\n`, { mode: 0o600 })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new ProviderError({
-                provider: "namespace",
-                reason: platformReason(error),
-              }),
-          ),
-        );
+      yield* writePrivate(fs, targetFile, `${gateway}\n`);
       const ssh = sshFor(ctl, key, gateway);
       // A master that died mid-attempt can leave its socket file; each
       // attempt runs in its own scope so a failure drops the half-built
