@@ -95,16 +95,18 @@ interface BrowserWay {
   >;
 }
 
+export type CheckToken = (
+  token: Redacted.Redacted<string>,
+  region: Option.Option<string>,
+) => Effect.Effect<
+  ProviderAccount,
+  TokenRejectedError | TokenPermissionError | ProviderUnavailableError
+>;
+
 interface LoginWays {
   readonly _tag: "Ways";
   readonly browser?: BrowserWay;
-  readonly checkToken: (
-    token: Redacted.Redacted<string>,
-    region: Option.Option<string>,
-  ) => Effect.Effect<
-    ProviderAccount,
-    TokenRejectedError | TokenPermissionError | ProviderUnavailableError
-  >;
+  readonly checkToken: CheckToken;
 }
 
 // What a Provider offers `proofbox auth`: no login at all, or its own

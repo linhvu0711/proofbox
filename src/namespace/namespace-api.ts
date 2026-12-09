@@ -23,6 +23,7 @@ import {
   TokenRejectedError,
 } from "../errors.ts";
 import type {
+  CheckToken,
   ProviderAccount,
   ProviderLogin,
   TokenRequest,
@@ -131,13 +132,7 @@ export interface NamespaceApi {
     image: string,
     hours: number,
   ) => Effect.Effect<void, ApiError | ApiLoginError>;
-  readonly checkToken: (
-    token: Redacted.Redacted<string>,
-    region: Option.Option<string>,
-  ) => Effect.Effect<
-    ProviderAccount,
-    TokenRejectedError | TokenPermissionError | ProviderUnavailableError
-  >;
+  readonly checkToken: CheckToken;
   readonly makeToken: (
     tenant: Redacted.Redacted<string>,
     request: TokenRequest,
