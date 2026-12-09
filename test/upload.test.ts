@@ -10,14 +10,19 @@ import {
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
+import { Chunk, ConfigProvider, Effect, Layer, Ref, Stream } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { readWorkFolder, sendWorkFolder } from "../src/commands/upload.ts";
+import { ProviderUnavailableError } from "../src/errors.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { Progress } from "../src/progress.ts";
-import { type ProviderEntry, Providers } from "../src/provider.ts";
+import {
+  type Provider,
+  type ProviderEntry,
+  Providers,
+} from "../src/provider.ts";
 import { Style } from "../src/style.ts";
 import {
   type CliEnv,
@@ -29,6 +34,7 @@ import {
   makeSandbox,
   runCli,
 } from "./support/cli.ts";
+import { commandOf, withCall } from "./support/connection.ts";
 import { noProgress } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
@@ -55,17 +61,18 @@ const grewMessage =
 
 // In-process upload services on the fake Provider under env.root; keeper
 // picks the Keeper socket path or the direct path.
-const uploadLayers = (env: CliEnv, keeper: "socket" | "direct") => {
+const uploadLayers = (
+  env: CliEnv,
+  keeper: "socket" | "direct",
+  provider: Provider = makeFakeProvider({
+    fs: nodeFs,
+    root: env.root,
+    watch: "none",
+  }),
+) => {
   const providers = Layer.succeed(
     Providers,
-    new Map<string, ProviderEntry>([
-      [
-        "fake",
-        providerEntry(
-          makeFakeProvider({ fs: nodeFs, root: env.root, watch: "none" }),
-        ),
-      ],
-    ]),
+    new Map<string, ProviderEntry>([["fake", providerEntry(provider)]]),
   );
   const base = Layer.mergeAll(
     NodeContext.layer,
@@ -462,6 +469,20 @@ describe("upload", () => {
     );
   });
 
+  it("an upload whose hash list is not JSON sends every file again", async () => {
+    // Given: the fixture uploaded once; the saved hash list is not JSON
+    const { env, id, folder, name } = await uploadOnce();
+    writeFileSync(join(env.root, name, "state", "work-hashes.json"), "{nope");
+    // When
+    const result = await runCli(env, ["upload", id, folder]);
+    // Then
+    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
+      exitCode: 0,
+      stderr:
+        "proofbox: uploading Work folder\nproofbox: sent 4 files, removed 0 files\n",
+    });
+  });
+
   it("a failed upload leaves no hash list", async () => {
     // Given: the fixture uploaded once; a.txt changed; the Work folder made
     // read-only so the tar step fails halfway
@@ -622,6 +643,57 @@ describe("upload", () => {
         }).pipe(Effect.provide(uploadLayers(env, "direct")), withRuntime(env));
         // Then
         expect(error.message).toBe(grewMessage);
+      }),
+  );
+
+  it.scopedLive(
+    "a Provider failure while reading the hash list fails the upload",
+    () =>
+      Effect.gen(function* () {
+        // Given: a fake Provider whose read of the saved hash list gets no
+        // answer, and runs every other command
+        const env = makeEnv();
+        const base = makeFakeProvider({
+          fs: nodeFs,
+          root: env.root,
+          watch: "none",
+        });
+        const hashListDown: Provider = {
+          ...base,
+          connect: (sandbox) =>
+            Effect.map(base.connect(sandbox), (connection) =>
+              withCall(connection, (argv) => {
+                const [program, path] = commandOf(argv);
+                return program === "cat" &&
+                  path?.endsWith("work-hashes.json") === true
+                  ? Stream.fail(
+                      new ProviderUnavailableError({
+                        provider: "fake",
+                        reason: "fake Sandbox did not answer",
+                      }),
+                    )
+                  : connection.transport.call(argv);
+              }),
+            ),
+        };
+        const error = yield* Effect.gen(function* () {
+          yield* createSandbox({ os: "linux", provider: "fake" });
+          const output = yield* CapturedOutput;
+          const id = Chunk.toReadonlyArray(yield* Ref.get(output.out))
+            .join("")
+            .trim();
+          const folder = makeGitFolder({ committed: { "a.txt": "a\n" } });
+          const files = yield* readWorkFolder(folder, 1_000_000);
+          // When
+          return yield* Effect.flip(
+            sendWorkFolder(id, folder, files, 1_000_000),
+          );
+        }).pipe(
+          Effect.provide(uploadLayers(env, "direct", hashListDown)),
+          withRuntime(env),
+        );
+        // Then
+        expect(error.message).toBe("fake Sandbox did not answer");
       }),
   );
 });

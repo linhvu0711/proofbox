@@ -138,7 +138,12 @@ export const sendWorkFolder = Effect.fn("upload.sendWorkFolder")(function* (
             Effect.flatMap((raw) =>
               Schema.decodeUnknown(Schema.parseJson(HashList))(raw),
             ),
-            Effect.catchAll(() => Effect.succeed(undefined)),
+            // `cat` exits non-zero on a missing list, and a list that does
+            // not decode is no list: both resend every file. A Keeper or
+            // Provider failure fails the upload.
+            Effect.catchTag("UploadFailedError", "ParseError", () =>
+              Effect.succeed(undefined),
+            ),
           );
           let diff = diffHashList(old, files);
           if (
