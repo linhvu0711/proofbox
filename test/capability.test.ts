@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 
 const NO_DESKTOP =
   "Provider fake lacks the Capability desktop; no action was taken\n";
@@ -31,14 +31,7 @@ describe("Capability", () => {
   it("screenshot on a Provider with no desktop is refused", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const out = join(env.root, "shot.png");
     // When
     const result = await runCli(env, ["screenshot", id, "--out", out]);
@@ -91,14 +84,7 @@ describe("Capability", () => {
     it(name, async () => {
       // Given
       const env = makeEnv();
-      const created = await runCli(env, [
-        "create",
-        "--os",
-        "linux",
-        "--provider",
-        "fake",
-      ]);
-      const id = created.stdout.trim();
+      const id = await makeSandbox(env, "fake");
       // When
       const result = await runCli(env, argv(id));
       // Then
@@ -110,14 +96,7 @@ describe("Capability", () => {
   it("with FORCE_COLOR=1 a refused click prints ✘ and no ✔", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["click", id, "10", "10"], {
       set: { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" },
@@ -240,14 +219,7 @@ describe("Capability", () => {
   ])("$command still takes $flag", async ({ command, args, flag, value }) => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, [command, id, ...args, flag, value]);
     // Then
@@ -260,14 +232,7 @@ describe("Capability", () => {
   it("scroll still takes a step count", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["scroll", id, "10", "10", "down", "5"]);
     // Then

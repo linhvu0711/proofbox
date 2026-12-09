@@ -5,6 +5,7 @@ import {
   cleanupEnvs,
   keeperCannotStart,
   makeEnv,
+  makeSandbox,
   runCli,
 } from "./support/cli.ts";
 
@@ -15,12 +16,7 @@ describe("exec", () => {
     // Given: a Sandbox whose Keeper cannot start
     const env = makeEnv();
     const set = keeperCannotStart;
-    const created = await runCli(
-      env,
-      ["create", "--os", "linux", "--provider", "fake"],
-      { set },
-    );
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake", [], { set });
     // When
     const result = await runCli(env, ["exec", id, "--", "echo", "x"], { set });
     // Then
@@ -41,14 +37,7 @@ describe("exec", () => {
     it(name, async () => {
       // Given: a created Sandbox id
       const env = makeEnv();
-      const created = await runCli(env, [
-        "create",
-        "--os",
-        "linux",
-        "--provider",
-        "fake",
-      ]);
-      const id = created.stdout.trim();
+      const id = await makeSandbox(env, "fake");
       // When
       const result = await runCli(
         env,
@@ -72,14 +61,7 @@ describe("exec", () => {
   it("exec keeps each arg whole, even --help", async () => {
     // Given: a created Sandbox id
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, [
       "exec",
@@ -100,14 +82,7 @@ describe("exec", () => {
   it("exec runs in the Sandbox folder", async () => {
     // Given: a created Sandbox id
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.replace("fake:", "");
     // When
     const result = await runCli(env, [
@@ -128,14 +103,7 @@ describe("exec", () => {
   it("exec has no time limit", async () => {
     // Given: a created Sandbox id, and a helper wait of 1 s
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When: the command runs for 2 s
     const result = await runCli(
       env,

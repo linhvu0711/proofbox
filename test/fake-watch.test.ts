@@ -6,7 +6,7 @@ import { Effect, Exit, Fiber, Option, Schema } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { SandboxFile } from "../src/fake/fake-provider.ts";
 import { watchSandbox } from "../src/fake/watch.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -37,16 +37,7 @@ describe("fake watcher", () => {
   it("the fake deletes a Sandbox at its Deadline with no Caller", async () => {
     // Given: a Sandbox with a 2-second idle deadline; the create CLI has exited
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-      "--idle",
-      "2s",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake", ["--idle", "2s"]);
     const dir = join(env.root, id.slice("fake:".length));
     // When: poll every 200 ms, up to 8 s
     let gone = false;

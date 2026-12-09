@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { ActionLogLine } from "../src/pixel.ts";
-import { type CliEnv, cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import {
+  type CliEnv,
+  cleanupEnvs,
+  makeEnv,
+  makeSandbox,
+  runCli,
+} from "./support/cli.ts";
 import { startFlicker, startNoise } from "./support/noise.ts";
 import { readXev, startXev } from "./support/xev.ts";
 
@@ -35,25 +41,15 @@ describe("Recording and the Proof video", () => {
   const containerOf = (id: string) => `proofbox-${id.slice("docker:".length)}`;
 
   const create = async (env: CliEnv) => {
-    const result = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "docker",
-    ]);
-    const id = result.stdout.trim();
-    if (/^docker:[a-z0-9]{6}$/.test(id)) {
-      containers.push(containerOf(id));
-    }
-    return result;
+    const id = await makeSandbox(env, "docker");
+    containers.push(containerOf(id));
+    return id;
   };
 
   it("record start then record stop --out downloads an H.264 MP4 with the index first", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     const started = await runCli(env, ["record", "start", id]);
     expect(started.exitCode).toBe(0);
@@ -99,8 +95,7 @@ describe("Recording and the Proof video", () => {
   it("each mark gives a caption bar above the picture, so the video grows to 1440x972", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -143,8 +138,7 @@ describe("Recording and the Proof video", () => {
   it("each mark saves a full-size Proof screenshot next to the video", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -189,8 +183,7 @@ describe("Recording and the Proof video", () => {
   it("record stop --json names the video and each Proof screenshot with its Step label", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -227,8 +220,7 @@ describe("Recording and the Proof video", () => {
   it("mark cuts a Step label over 60 characters to its first 60 and warns", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     // When
@@ -275,8 +267,7 @@ describe("Recording and the Proof video", () => {
   it("record stop --json with no Step marks gives an empty screenshots list", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, [
@@ -309,8 +300,7 @@ describe("Recording and the Proof video", () => {
   it("record stop --json with no Recording started leaves stdout empty and exits 125", async () => {
     // Given: a Sandbox with no record start
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     // When
     const result = await runCli(env, [
@@ -334,8 +324,7 @@ describe("Recording and the Proof video", () => {
   }, async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     const actions = [
@@ -381,8 +370,7 @@ describe("Recording and the Proof video", () => {
   }, async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     const noise = await startNoise(env, id);
     expect(noise.exitCode).toBe(0);
@@ -419,8 +407,7 @@ describe("Recording and the Proof video", () => {
   it("record stop --discard downloads nothing and keeps the raw Recording and the Action log", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, [
@@ -465,8 +452,7 @@ describe("Recording and the Proof video", () => {
   it("record stop --discard --json names the raw Recording it kept", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     await runCli(env, ["record", "start", id]);
     await runCli(env, [
       "click",
@@ -500,8 +486,7 @@ describe("Recording and the Proof video", () => {
   it("a Still part that a click ends has no label in the Proof video", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -543,8 +528,7 @@ describe("Recording and the Proof video", () => {
     // Given: fluxbox does nothing on a left click on the bare desktop, so
     // the click at 100,100 moves only the pointer
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -589,8 +573,7 @@ describe("Recording and the Proof video", () => {
   it("a Still part that exec ends keeps its label in the Proof video", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -633,8 +616,7 @@ describe("Recording and the Proof video", () => {
   it("a Wait mark puts its reason on the label in the Proof video", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -678,8 +660,7 @@ describe("Recording and the Proof video", () => {
   it("record stop warns about a Wait mark that found no Still part", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     const flicker = await startFlicker(env, id);
     expect(flicker.exitCode).toBe(0);
@@ -715,8 +696,7 @@ describe("Recording and the Proof video", () => {
   it("record stop names a Wait mark before the first Step mark", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, [
@@ -760,8 +740,7 @@ describe("Recording and the Proof video", () => {
   it("with FORCE_COLOR=1 record start and mark print ✔ lines", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const set = { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" };
     // When
     const stderrs: string[] = [];
@@ -783,8 +762,7 @@ describe("Recording and the Proof video", () => {
   it("record start twice is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const started = await runCli(env, ["record", "start", id]);
     expect(started.exitCode).toBe(0);
     // When
@@ -799,8 +777,7 @@ describe("Recording and the Proof video", () => {
   it("record stop with no Recording is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     // When
     const result = await runCli(env, [
@@ -822,8 +799,7 @@ describe("Recording and the Proof video", () => {
     // Given: as "a click that changes few pixels rings in the Proof video",
     // with each Step mark set by the fast click that starts its step
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, [
@@ -893,8 +869,7 @@ describe("Recording and the Proof video", () => {
   it("click --mark off the screen keeps the Step mark and is refused as click is", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     // When
@@ -946,8 +921,7 @@ describe("Recording and the Proof video", () => {
   it("click --mark with no Recording is refused and does not click", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     await startXev(env, id);
     // When
     const result = await runCli(env, [
@@ -974,8 +948,7 @@ describe("Recording and the Proof video", () => {
   it("every action takes --mark and record stop --json names each Step label", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     const steps = [
@@ -1019,8 +992,7 @@ describe("Recording and the Proof video", () => {
   it("mark with no Recording is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     // When
     const result = await runCli(env, ["mark", id, "step 1"]);
     // Then
@@ -1033,8 +1005,7 @@ describe("Recording and the Proof video", () => {
   it("mark --wait with no Recording is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     // When
     const result = await runCli(env, ["mark", id, "waiting", "--wait"]);
     // Then
@@ -1047,8 +1018,7 @@ describe("Recording and the Proof video", () => {
   it("a Wait mark is in the Action log with its reason", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["exec", id, "--", "xdotool", "mousemove", "720", "450"]);
     const reason = String.raw`it's "quoted" \ done`;
@@ -1073,8 +1043,7 @@ describe("Recording and the Proof video", () => {
   it("a Step mark's time is on the Sandbox's uptime clock", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     await runCli(env, ["record", "start", id]);
     const uptime = async () =>
       Number(
@@ -1115,8 +1084,7 @@ describe("Recording and the Proof video", () => {
   it("a Wait mark starts no step and saves no Proof screenshot", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     const out = join(dir, "proof.mp4");
     await runCli(env, ["record", "start", id]);
@@ -1144,8 +1112,7 @@ describe("Recording and the Proof video", () => {
   it("a Recording where typing changed nothing on screen makes a video", async () => {
     // Given: no window shows the letters
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await wait(1000);
@@ -1166,8 +1133,7 @@ describe("Recording and the Proof video", () => {
   it("a still Recording with only a Step mark makes a video and its Proof screenshot", async () => {
     // Given: nothing moves on screen, and one Step mark inside the Recording
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await wait(1000);
@@ -1203,8 +1169,7 @@ describe("Recording and the Proof video", () => {
   it("a still Recording with only a Wait mark makes a video", async () => {
     // Given: nothing moves on screen, and one Wait mark inside the Recording
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await wait(1000);
@@ -1237,8 +1202,7 @@ describe("Recording and the Proof video", () => {
   it("a Recording where nothing changed on screen makes no video", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await wait(6000);
@@ -1262,8 +1226,7 @@ describe("Recording and the Proof video", () => {
   it("a Recording under 3 s where nothing changed is still refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await wait(2000);
@@ -1287,8 +1250,7 @@ describe("Recording and the Proof video", () => {
   it("record stop prints progress on stderr while it builds", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, [
@@ -1321,8 +1283,7 @@ describe("Recording and the Proof video", () => {
   it("with FORCE_COLOR=1 record stop names the Proof video size and each Proof screenshot", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "login done"]);
@@ -1358,8 +1319,7 @@ describe("Recording and the Proof video", () => {
   it("record stop --out into a missing folder says it could not write the file", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const created = await create(env);
-    const id = created.stdout.trim();
+    const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, [

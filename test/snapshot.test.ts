@@ -6,6 +6,7 @@ import {
   cleanupEnvs,
   makeEnv,
   makeGitFolder,
+  makeSandbox,
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
@@ -81,8 +82,9 @@ describe("Snapshots", () => {
     const folder = workFixture();
     const script = setupScript("#!/bin/sh\necho ran >> runs.txt\n");
     const set = { PROOFBOX_FAKE_SNAPSHOTS: dir };
-    const first = await runCli(env, createArgs(folder, script), { set });
-    expect(first.exitCode).toBe(0);
+    await makeSandbox(env, "fake", ["--work", folder, "--setup", script], {
+      set,
+    });
     // When
     const second = await runCli(env, createArgs(folder, script), { set });
     const runs = await runCli(
@@ -111,8 +113,9 @@ describe("Snapshots", () => {
     const folder = workFixture();
     const script = setupScript("#!/bin/sh\necho ran >> runs.txt\n");
     const set = { PROOFBOX_FAKE_SNAPSHOTS: dir };
-    const first = await runCli(env, createArgs(folder, script), { set });
-    expect(first.exitCode).toBe(0);
+    await makeSandbox(env, "fake", ["--work", folder, "--setup", script], {
+      set,
+    });
     writeFileSync(join(folder, "pnpm-lock.yaml"), "lockfileVersion: '9.1'\n");
     // When
     const result = await runCli(env, createArgs(folder, script), { set });

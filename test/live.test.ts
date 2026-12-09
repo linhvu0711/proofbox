@@ -14,7 +14,7 @@ import {
   type ProviderEntry,
   Providers,
 } from "../src/provider.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 import { providerEntry } from "./support/providers.ts";
@@ -122,14 +122,7 @@ describe("live", () => {
   it("live on a Provider with no Live view is refused", async () => {
     // Given: a fake Sandbox — fake offers no Live view
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["live", id]);
     // Then

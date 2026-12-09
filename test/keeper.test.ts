@@ -40,7 +40,7 @@ import { keeperAnswers } from "../src/keeper/lifecycle.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import { Progress } from "../src/progress.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
 import { withCall } from "./support/connection.ts";
 import {
@@ -391,14 +391,7 @@ describe("Keeper", () => {
   it("exec starts a new Keeper after the old one is killed", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     const oldPid = keeperPid(env, name);
     process.kill(oldPid, "SIGKILL");
@@ -420,14 +413,7 @@ describe("Keeper", () => {
     // Given: a Sandbox whose Keeper was killed, and a socket path that
     // links to itself, so a connect fails with ELOOP
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     const oldPid = keeperPid(env, name);
     process.kill(oldPid, "SIGKILL");
@@ -452,14 +438,7 @@ describe("Keeper", () => {
   it("delete stops the Keeper", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     const pid = keeperPid(env, name);
     // When
@@ -478,14 +457,7 @@ describe("Keeper", () => {
   it("an exec that exits before its input ends does not break the Keeper", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     const socketPath = join(env.runtime, `fake-${name}.sock`);
     const socket = createConnection({ path: socketPath });
@@ -535,14 +507,7 @@ describe("Keeper", () => {
   it("a request the Keeper cannot read gets a bad request answer", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const name = created.stdout.trim().slice("fake:".length);
+    const name = (await makeSandbox(env, "fake")).slice("fake:".length);
     const socket = createConnection({
       path: join(env.runtime, `fake-${name}.sock`),
     });
@@ -574,14 +539,7 @@ describe("Keeper", () => {
   it("an exec that exits with a full input Mailbox still drains the client's writes", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     const socketPath = join(env.runtime, `fake-${name}.sock`);
     const socket = createConnection({ path: socketPath });
@@ -631,14 +589,7 @@ describe("Keeper", () => {
   it("a client that disconnects mid-exec does not break the Keeper", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     const socketPath = join(env.runtime, `fake-${name}.sock`);
     // When: a client starts a long exec and disappears
@@ -661,14 +612,7 @@ describe("Keeper", () => {
     // Given: a Sandbox with the default idle, so its Keeper starts long
     // before the Deadline
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const name = created.stdout.trim().slice("fake:".length);
+    const name = (await makeSandbox(env, "fake")).slice("fake:".length);
     const pid = keeperPid(env, name);
     // When: the Deadline passes. Write a temp file and rename it, like the
     // fake does, so the Keeper never reads a half-written Deadline file.
@@ -1020,18 +964,9 @@ describe("Keeper", () => {
   it("a command through the Keeper never pushes the Deadline past Max life", async () => {
     // Given: a Sandbox whose Max life comes before its idle time
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-      "--idle",
-      "15m",
-      "--max-life",
-      "5m",
-    ]);
-    const name = created.stdout.trim().slice("fake:".length);
+    const name = (
+      await makeSandbox(env, "fake", ["--idle", "15m", "--max-life", "5m"])
+    ).slice("fake:".length);
     // When
     const result = await runCli(env, ["exec", `fake:${name}`, "--", "true"]);
     // Then: the pushed Deadline is Max life, within the Sandbox clock's
@@ -1811,9 +1746,7 @@ describe("Keeper", () => {
   it("the Keeper log never holds exec arguments", async () => {
     // Given
     const env = makeEnv();
-    const id = (
-      await runCli(env, ["create", "--os", "linux", "--provider", "fake"])
-    ).stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     // When
     await runCli(env, ["exec", id, "--", "echo", "tok-3141"]);
@@ -1825,9 +1758,7 @@ describe("Keeper", () => {
   it("the Keeper log stays after delete", async () => {
     // Given
     const env = makeEnv();
-    const id = (
-      await runCli(env, ["create", "--os", "linux", "--provider", "fake"])
-    ).stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     await runCli(env, ["exec", id, "--", "true"]);
     // When
@@ -1839,9 +1770,7 @@ describe("Keeper", () => {
   it("exec still works when the Keeper log cannot be written", async () => {
     // Given: a folder where the log file goes
     const env = makeEnv();
-    const id = (
-      await runCli(env, ["create", "--os", "linux", "--provider", "fake"])
-    ).stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     mkdirSync(join(env.runtime, `fake-${name}.log`));
     // When

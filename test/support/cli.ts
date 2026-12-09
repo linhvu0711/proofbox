@@ -141,22 +141,24 @@ export interface CliResult {
   readonly exitCode: number;
 }
 
+export interface RunCliOptions {
+  readonly maxBuffer?: number;
+  readonly timeout?: number;
+  readonly set?: Readonly<Record<string, string>>;
+  readonly unset?: ReadonlyArray<string>;
+  readonly input?: string;
+  // Sees stderr as it comes, while the command still runs; `interrupt`
+  // sends it SIGINT, as Ctrl-C does.
+  readonly onStderr?: (chunk: string, interrupt: () => void) => void;
+  // Gets `interrupt` as soon as the command starts, for a test that
+  // sends Ctrl-C on a signal of its own rather than on output.
+  readonly onSpawn?: (interrupt: () => void) => void;
+}
+
 export const runCli = (
   env: CliEnv,
   args: ReadonlyArray<string>,
-  options: {
-    readonly maxBuffer?: number;
-    readonly timeout?: number;
-    readonly set?: Readonly<Record<string, string>>;
-    readonly unset?: ReadonlyArray<string>;
-    readonly input?: string;
-    // Sees stderr as it comes, while the command still runs; `interrupt`
-    // sends it SIGINT, as Ctrl-C does.
-    readonly onStderr?: (chunk: string, interrupt: () => void) => void;
-    // Gets `interrupt` as soon as the command starts, for a test that
-    // sends Ctrl-C on a signal of its own rather than on output.
-    readonly onSpawn?: (interrupt: () => void) => void;
-  } = {},
+  options: RunCliOptions = {},
 ): Promise<CliResult> =>
   new Promise((resolve) => {
     const childEnv: Record<string, string | undefined> = {
@@ -208,3 +210,22 @@ export const runCli = (
       );
     }
   });
+
+// Makes a Sandbox as a test's setup and returns its id. A test of create
+// itself calls runCli and reads the whole result.
+export const makeSandbox = async (
+  env: CliEnv,
+  provider: "fake" | "docker",
+  extra: ReadonlyArray<string> = [],
+  options: RunCliOptions = {},
+): Promise<string> => {
+  const created = await runCli(
+    env,
+    ["create", "--os", "linux", "--provider", provider, ...extra],
+    options,
+  );
+  if (created.exitCode !== 0) {
+    throw new Error(`create exited ${created.exitCode}: ${created.stderr}`);
+  }
+  return created.stdout.trim();
+};
