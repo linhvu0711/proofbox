@@ -776,7 +776,7 @@ describe("auth", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("auth status uses the env token when the saved logins file is bad", async () => {
+  it("auth status with a bad logins file prints the other lines, then fails", async () => {
     // Given
     const env = makeEnv();
     const home = makeHome("{nope");
@@ -785,12 +785,17 @@ describe("auth", () => {
       set: { HOME: home, PROOFBOX_FAKE_TOKEN: "t0k" },
     });
     // Then
-    expect(result.stdout).toBe(
-      "docker  no login needed\n" +
-        "namespace  not logged in\n" +
+    expect({
+      stdout: result.stdout,
+      stderr: result.stderr,
+      exitCode: result.exitCode,
+    }).toEqual({
+      stdout:
+        "docker  no login needed\n" +
         "fake  logged in as ada, expires 2999-01-01T00:00:00Z, env token PROOFBOX_FAKE_TOKEN\n",
-    );
-    expect(result.exitCode).toBe(0);
+      stderr: `Bad logins file ${loginsFile(home)}: not JSON; delete it and log in again\n`,
+      exitCode: 125,
+    });
   });
 
   it("create with no Provider login says how to log in", async () => {
@@ -920,6 +925,26 @@ describe("auth", () => {
       '[{"provider":"docker","login":"not-needed"},{"provider":"namespace","login":"none"},{"provider":"fake","login":"none"}]\n',
     );
     expect(result.exitCode).toBe(0);
+  });
+
+  it("auth status --json with a bad logins file prints no JSON and fails", async () => {
+    // Given
+    const env = makeEnv();
+    const home = makeHome("{nope");
+    // When
+    const result = await runCli(env, ["auth", "status", "--json"], {
+      set: { HOME: home, PROOFBOX_FAKE_TOKEN: "t0k" },
+    });
+    // Then
+    expect({
+      stdout: result.stdout,
+      stderr: result.stderr,
+      exitCode: result.exitCode,
+    }).toEqual({
+      stdout: "",
+      stderr: `Bad logins file ${loginsFile(home)}: not JSON; delete it and log in again\n`,
+      exitCode: 125,
+    });
   });
 
   it("auth status --json shows the saved login", async () => {
