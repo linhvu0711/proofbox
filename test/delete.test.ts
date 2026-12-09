@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 
 describe("delete", () => {
   afterEach(cleanupEnvs);
@@ -9,14 +9,7 @@ describe("delete", () => {
   it("delete removes the Sandbox folder", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["delete", id]);
     // Then
@@ -56,14 +49,7 @@ describe("delete", () => {
   it("a second delete says already gone and exits 0", async () => {
     // Given: a created id, deleted once
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     await runCli(env, ["delete", id]);
     // When
     const result = await runCli(env, ["delete", id]);
@@ -75,14 +61,7 @@ describe("delete", () => {
   it("exec after delete says the Sandbox is gone", async () => {
     // Given: a created id, then deleted
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     await runCli(env, ["delete", id]);
     // When
     const result = await runCli(env, ["exec", id, "--", "true"]);
@@ -93,14 +72,7 @@ describe("delete", () => {
 
   it("with FORCE_COLOR=1 exec after delete prints ✘ and the message", async () => {
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     await runCli(env, ["delete", id]);
     const result = await runCli(env, ["exec", id, "--", "true"], {
       set: { FORCE_COLOR: "1" },
