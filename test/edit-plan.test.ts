@@ -66,7 +66,7 @@ describe("edit-plan", () => {
         [2, 58.5],
         [59, 115.5],
         [116, undefined],
-      ] as ReadonlyArray<readonly [number, number | undefined]>,
+      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
       marks: [1, 58, 115],
       clicks: [],
     };
@@ -93,7 +93,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -114,7 +114,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 12,
-      freezes: [[3, 7.5]] as ReadonlyArray<
+      freezes: [[3, 7.5]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -135,7 +135,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -157,7 +157,7 @@ describe("edit-plan", () => {
     // Given: a click at 10 s that changed nothing
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -180,7 +180,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -203,7 +203,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, undefined]] as ReadonlyArray<
+      freezes: [[5, undefined]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -222,7 +222,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -246,7 +246,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -270,7 +270,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0, 35],
@@ -293,7 +293,7 @@ describe("edit-plan", () => {
       freezes: [
         [0, 10],
         [15, 40],
-      ] as ReadonlyArray<readonly [number, number | undefined]>,
+      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
       marks: [35],
       clicks: [],
       waits: [{ t: 20, reason: "too early" }],
@@ -317,7 +317,7 @@ describe("edit-plan", () => {
       freezes: [
         [0, 10],
         [15, 40],
-      ] as ReadonlyArray<readonly [number, number | undefined]>,
+      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
       marks: [35],
       clicks: [],
       waits: [{ t: 5, reason: "too early" }],
@@ -339,7 +339,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -366,7 +366,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 40,
-      freezes: [[5, 30]] as ReadonlyArray<
+      freezes: [[5, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0, 15],
@@ -392,7 +392,7 @@ describe("edit-plan", () => {
       freezes: [
         [5, 7],
         [10, 13.9],
-      ] as ReadonlyArray<readonly [number, number | undefined]>,
+      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
       marks: [0],
       clicks: [],
     };
@@ -409,7 +409,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 80,
-      freezes: [[5, 65]] as ReadonlyArray<
+      freezes: [[5, 65]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -430,7 +430,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 80,
-      freezes: [[5, 65]] as ReadonlyArray<
+      freezes: [[5, 65]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -531,7 +531,7 @@ describe("edit-plan", () => {
     // Given: the step's action ends 3.5 s before the next Step mark
     const input = {
       duration: 20,
-      freezes: [[6.5, 10]] as ReadonlyArray<
+      freezes: [[6.5, 10]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0, 10],
@@ -552,7 +552,7 @@ describe("edit-plan", () => {
     // Given: step 2 runs from 10 s to 20 s inside one Still part
     const input = {
       duration: 40,
-      freezes: [[8, 30]] as ReadonlyArray<
+      freezes: [[8, 30]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0, 10, 20],
@@ -570,7 +570,7 @@ describe("edit-plan", () => {
     // Given: a Still part from 8 s to 12 s, across the Step mark at 10 s
     const input = {
       duration: 20,
-      freezes: [[8, 12]] as ReadonlyArray<
+      freezes: [[8, 12]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0, 10],
@@ -591,7 +591,7 @@ describe("edit-plan", () => {
     // Given: a Still part from 8 s to 16 s, across the Step mark at 10 s
     const input = {
       duration: 30,
-      freezes: [[8, 16]] as ReadonlyArray<
+      freezes: [[8, 16]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0, 10],
@@ -611,7 +611,7 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 80,
-      freezes: [[5, 65]] as ReadonlyArray<
+      freezes: [[5, 65]] satisfies ReadonlyArray<
         readonly [number, number | undefined]
       >,
       marks: [0],
@@ -653,7 +653,7 @@ describe("edit-plan", () => {
         [2, 58.5],
         [59, 115.5],
         [116, undefined],
-      ] as ReadonlyArray<readonly [number, number | undefined]>,
+      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
       marks: [1, 58, 115],
       clicks: [
         { t: 1.5, x: 700, y: 400, step: 1 },
@@ -671,8 +671,10 @@ describe("edit-plan", () => {
     // Given
     const input = {
       duration: 8,
-      freezes: [] as ReadonlyArray<readonly [number, number | undefined]>,
-      marks: [] as ReadonlyArray<number>,
+      freezes: [] satisfies ReadonlyArray<
+        readonly [number, number | undefined]
+      >,
+      marks: [] satisfies ReadonlyArray<number>,
       clicks: [{ t: 7.9, x: 720, y: 450, step: 0 }],
     };
     // When
