@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildCommit } from "../scripts/build-commit.ts";
+import { runGit } from "./support/cli.ts";
 
 const made: string[] = [];
 
@@ -32,23 +33,9 @@ const makeRepo = () => {
     GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
     GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
   };
-  execFileSync("git", ["init", "-q"], { cwd: dir });
-  execFileSync("git", ["add", "."], { cwd: dir });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=proofbox",
-      "-c",
-      "user.email=test@proofbox.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "-qm",
-      "init",
-    ],
-    { cwd: dir, env },
-  );
+  runGit(dir, ["init", "-q"]);
+  runGit(dir, ["add", "."]);
+  runGit(dir, ["commit", "-qm", "init"], env);
   return dir;
 };
 

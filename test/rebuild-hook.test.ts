@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { runGit } from "./support/cli.ts";
 
 const scripts = ["rebuild.sh", "install-hooks.sh"];
 const scriptPath = (name: string) =>
@@ -46,22 +47,12 @@ const makeEnv = (failBuild: boolean) => {
   return { env, log };
 };
 
-const gitArgs = (args: ReadonlyArray<string>) => [
-  "-c",
-  "user.name=proofbox",
-  "-c",
-  "user.email=test@proofbox.invalid",
-  "-c",
-  "commit.gpgsign=false",
-  ...args,
-];
-
 // An upstream repo holding both scripts, committed as `one`, and a clone of
 // it with install-hooks.sh run in it.
 const makeClone = (failBuild = false) => {
   const { env, log } = makeEnv(failBuild);
   const git = (dir: string, ...args: ReadonlyArray<string>) =>
-    spawnSync("git", gitArgs(args), { cwd: dir, env, encoding: "utf8" });
+    runGit(dir, args, env);
   const upstream = tempDir();
   mkdirSync(join(upstream, "scripts"));
   for (const name of scripts) {

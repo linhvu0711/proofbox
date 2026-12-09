@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { runGit } from "./support/cli.ts";
 
 const script = fileURLToPath(
   new URL("../scripts/sync-repos.sh", import.meta.url),
@@ -24,30 +25,15 @@ const tempDir = () => {
   return dir;
 };
 
-const git = (dir: string, ...args: ReadonlyArray<string>) =>
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=proofbox",
-      "-c",
-      "user.email=test@proofbox.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      ...args,
-    ],
-    { cwd: dir },
-  );
-
 // A folder holding the sync script and a manifest with one library, a local
 // git repo tagged v1.
 const makeRoot = () => {
   const lib = tempDir();
   writeFileSync(join(lib, "package.json"), "{}");
-  git(lib, "init", "-q");
-  git(lib, "add", ".");
-  git(lib, "commit", "-qm", "init");
-  git(lib, "tag", "v1");
+  runGit(lib, ["init", "-q"]);
+  runGit(lib, ["add", "."]);
+  runGit(lib, ["commit", "-qm", "init"]);
+  runGit(lib, ["tag", "v1"]);
   const root = tempDir();
   mkdirSync(join(root, "scripts"));
   mkdirSync(join(root, "repos"));
@@ -89,7 +75,7 @@ describe("sync-repos", () => {
   it("a git checkout fetches each library at its tag", () => {
     // Given: the same folder, made a git checkout
     const root = makeRoot();
-    git(root, "init", "-q");
+    runGit(root, ["init", "-q"]);
     // When
     const stdout = sync(root);
     // Then
