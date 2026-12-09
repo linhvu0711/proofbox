@@ -18,6 +18,7 @@
         "noExplicitAny": "error"
       },
       "style": {
+        "useNodejsImportProtocol": "error",
         "useFilenamingConvention": {
           "level": "error",
           "options": {
