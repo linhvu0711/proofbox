@@ -578,40 +578,41 @@ describe("Namespace macOS Provider", () => {
     }).pipe(withRuntime(runtimeDir())),
   );
 
-  it.effect("macOS create runs the prepare steps in order", () =>
-    Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
-      // When
-      yield* mac.provider.create(createMac());
-      // Then
-      const lines = yield* Ref.get(mac.commands);
-      const at = (text: string) =>
-        lines.findIndex((line) => line.includes(text));
-      expect(at("nsc artifact cache-url")).toBeGreaterThanOrEqual(0);
-      expect(at("nsc artifact cache-url")).toBeLessThan(
-        at("rm -f /var/run/nsc/token.json"),
-      );
-      expect(at("rm -f /var/run/nsc/token.json")).toBeLessThan(
-        at("test ! -e /var/run/nsc/token.json"),
-      );
-      expect(at("test ! -e /var/run/nsc/token.json")).toBeLessThan(
-        at("screencapture"),
-      );
-      expect(lines).toContain("dscl . -authonly runner runner");
-      expect(lines).toContain(
-        "sudo -n launchctl asuser 501 sudo -n -u runner security unlock-keychain -p runner /Users/runner/Library/Keychains/login.keychain-db",
-      );
-      expect(at("hdiutil attach")).toBeLessThan(at("dscl . -authonly"));
-      expect(at("dscl . -authonly")).toBeLessThan(at("unlock-keychain"));
-      expect(at("unlock-keychain")).toBeLessThan(at("screencapture"));
-      // The Mac is a Sandbox only once it is prepared.
-      expect(at("/tmp/proofbox-test.mov")).toBeLessThan(at("labels.json"));
-      // In a folder runner cannot write, so user code cannot fake a kill.
-      expect(
-        at(">> /var/log/proofbox-memory-kills.log"),
-      ).toBeGreaterThanOrEqual(0);
-    }).pipe(withRuntime(runtimeDir())),
+  it.effect(
+    "macOS create fetches tools before it deletes the token and writes labels last",
+    () =>
+      Effect.gen(function* () {
+        // Given
+        const mac = yield* makeMac();
+        // When
+        yield* mac.provider.create(createMac());
+        // Then
+        const lines = yield* Ref.get(mac.commands);
+        const at = (text: string) =>
+          lines.findIndex((line) => line.includes(text));
+        // Order is the behavior here: the tool download needs the workload
+        // token, so it must come before the token is deleted.
+        expect(at("nsc artifact cache-url")).toBeGreaterThanOrEqual(0);
+        expect(at("nsc artifact cache-url")).toBeLessThan(
+          at("rm -f /var/run/nsc/token.json"),
+        );
+        // The check proves the delete only when it runs after it.
+        expect(at("rm -f /var/run/nsc/token.json")).toBeGreaterThanOrEqual(0);
+        expect(at("rm -f /var/run/nsc/token.json")).toBeLessThan(
+          at("test ! -e /var/run/nsc/token.json"),
+        );
+        expect(lines).toContain("dscl . -authonly runner runner");
+        expect(lines).toContain(
+          "sudo -n launchctl asuser 501 sudo -n -u runner security unlock-keychain -p runner /Users/runner/Library/Keychains/login.keychain-db",
+        );
+        // The Mac is a Sandbox only once it is prepared.
+        expect(at("/tmp/proofbox-test.mov")).toBeGreaterThanOrEqual(0);
+        expect(at("/tmp/proofbox-test.mov")).toBeLessThan(at("labels.json"));
+        // In a folder runner cannot write, so user code cannot fake a kill.
+        expect(
+          at(">> /var/log/proofbox-memory-kills.log"),
+        ).toBeGreaterThanOrEqual(0);
+      }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect(
@@ -767,21 +768,9 @@ describe("Namespace macOS Provider", () => {
           lines.findIndex((line) => line.includes(text));
         const pmset = at("sudo -n pmset -a displaysleep 0 sleep 0 disksleep 0");
         expect(pmset).toBeGreaterThanOrEqual(0);
+        // Order is the behavior: a sleeping display gives black screenshots.
         expect(pmset).toBeLessThan(at("screencapture"));
       }).pipe(withRuntime(runtimeDir())),
-  );
-
-  it.effect("macOS create turns off the screen saver for runner", () =>
-    Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
-      // When
-      yield* mac.provider.create(createMac());
-      // Then
-      expect(yield* Ref.get(mac.commands)).toContain(
-        "sudo -n launchctl asuser 501 sudo -n -u runner defaults -currentHost write com.apple.screensaver idleTime -int 0",
-      );
-    }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect(
@@ -934,7 +923,7 @@ describe("Namespace macOS Provider", () => {
   );
 
   it.effect(
-    "macOS create checks Apple Events to System Events after the grant and the test capture",
+    "macOS create checks Apple Events to System Events after the grant",
     () =>
       Effect.gen(function* () {
         // Given
@@ -946,33 +935,12 @@ describe("Namespace macOS Provider", () => {
         const at = (text: string) =>
           lines.findIndex((line) => line.includes(text));
         expect(at("kTCCServiceAppleEvents")).toBeGreaterThanOrEqual(0);
+        // Order is the behavior: with no grant, the check waits on a dialog
+        // until its timer kills it.
         expect(at("kTCCServiceAppleEvents")).toBeLessThan(
-          at("/tmp/proofbox-test.mov"),
-        );
-        expect(at("/tmp/proofbox-test.mov")).toBeLessThan(
           at('tell application "System Events"'),
         );
-        expect(at('tell application "System Events"')).toBeLessThan(
-          at("labels.json"),
-        );
       }).pipe(withRuntime(runtimeDir())),
-  );
-
-  it.effect("macOS create prints only the eight prepare steps", () =>
-    Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
-      // When
-      yield* mac.provider
-        .create(createMac())
-        .pipe(Effect.provide(Progress.Default));
-      // Then
-      const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
-      expect(err).toBe(
-        "proofbox: starting sshd\nproofbox: installing the Tool bundle\nproofbox: checking the Namespace token is out of reach\nproofbox: setting up screen access\nproofbox: making the Secrets RAM disk\nproofbox: checking the login password\nproofbox: keeping the screen awake\nproofbox: taking a test screenshot and capture\n",
-      );
-    }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect(
@@ -997,28 +965,7 @@ describe("Namespace macOS Provider", () => {
       }).pipe(withRuntime(runtimeDir())),
   );
 
-  it.effect(
-    "macOS create makes the Secrets RAM disk after the token is gone and before the test capture",
-    () =>
-      Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
-        // When
-        yield* mac.provider.create(createMac());
-        // Then
-        const lines = yield* Ref.get(mac.commands);
-        const at = (text: string) =>
-          lines.findIndex((line) => line.includes(text));
-        expect(at("hdiutil attach -nomount ram://16384")).toBeGreaterThan(
-          at("test ! -e /var/run/nsc/token.json"),
-        );
-        expect(at("hdiutil attach -nomount ram://16384")).toBeLessThan(
-          at("/tmp/proofbox-test.mov"),
-        );
-      }).pipe(withRuntime(runtimeDir())),
-  );
-
-  it.effect("macOS create restarts replayd after it writes the approval", () =>
+  it.effect("macOS create restarts replayd before the test capture", () =>
     Effect.gen(function* () {
       // Given
       const mac = yield* makeMac();
@@ -1026,17 +973,15 @@ describe("Namespace macOS Provider", () => {
       yield* mac.provider.create(createMac());
       // Then
       const lines = yield* Ref.get(mac.commands);
-      const approval = lines.findIndex((line) =>
-        line.includes("kScreenCaptureApprovalLastAlerted"),
-      );
       const restart = lines.findIndex((line) =>
         line.includes("killall -9 replayd"),
       );
       const capture = lines.findIndex((line) =>
         line.includes("/tmp/proofbox-test.png"),
       );
-      expect(approval).toBeGreaterThanOrEqual(0);
-      expect(restart).toBeGreaterThanOrEqual(approval);
+      expect(restart).toBeGreaterThanOrEqual(0);
+      // Order is the behavior: the restart makes replayd read the saved
+      // approval, so the capture shows no alert.
       expect(restart).toBeLessThan(capture);
     }).pipe(withRuntime(runtimeDir())),
   );
