@@ -13,7 +13,8 @@ describe("delete", () => {
     // When
     const result = await runCli(env, ["delete", id]);
     // Then
-    expect(result.stdout).toBe(`Deleted ${id}\n`);
+    expect(result.stderr).toBe(`Deleted ${id}\n`);
+    expect(result.stdout).toBe("");
     expect(result.exitCode).toBe(0);
     expect(existsSync(join(env.root, id.slice("fake:".length)))).toBe(false);
   });
@@ -27,10 +28,12 @@ describe("delete", () => {
     // Then
     expect({
       stdout: result.stdout,
+      stderr: result.stderr,
       left: existsSync(join(env.root, "uuuuuu")),
       exitCode: result.exitCode,
     }).toEqual({
-      stdout: "Deleted fake:uuuuuu\n",
+      stdout: "",
+      stderr: "Deleted fake:uuuuuu\n",
       left: false,
       exitCode: 0,
     });
@@ -42,7 +45,8 @@ describe("delete", () => {
     // When
     const result = await runCli(env, ["delete", "fake:qqqqqq"]);
     // Then
-    expect(result.stdout).toBe("Sandbox fake:qqqqqq is already gone\n");
+    expect(result.stderr).toBe("Sandbox fake:qqqqqq is already gone\n");
+    expect(result.stdout).toBe("");
     expect(result.exitCode).toBe(0);
   });
 
@@ -54,7 +58,8 @@ describe("delete", () => {
     // When
     const result = await runCli(env, ["delete", id]);
     // Then
-    expect(result.stdout).toBe(`Sandbox ${id} is already gone\n`);
+    expect(result.stderr).toBe(`Sandbox ${id} is already gone\n`);
+    expect(result.stdout).toBe("");
     expect(result.exitCode).toBe(0);
   });
 

@@ -413,7 +413,7 @@ describe("Docker Provider", () => {
     // When
     const deleted = await runCli(env, ["delete", id]);
     // Then
-    expect(deleted.stdout).toBe(`Deleted ${id}\n`);
+    expect(deleted.stderr).toBe(`Deleted ${id}\n`);
     expect(await containerExists(containerOf(id))).toBe(false);
   });
 
@@ -433,7 +433,7 @@ describe("Docker Provider", () => {
     // When
     const deleted = await runCli(env, ["delete", "docker:zzzzzz"]);
     // Then
-    expect(deleted.stdout).toBe("Sandbox docker:zzzzzz is already gone\n");
+    expect(deleted.stderr).toBe("Sandbox docker:zzzzzz is already gone\n");
     expect(await containerExists("proofbox-zzzzzz")).toBe(true);
   });
 

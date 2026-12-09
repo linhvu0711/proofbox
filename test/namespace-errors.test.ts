@@ -392,12 +392,14 @@ describe("Namespace errors", () => {
     // Then
     expect({
       stdout: result.stdout,
+      stderr: result.stderr,
       destroyed: ns.calls
         .filter((call) => call.method === "DestroyInstance")
         .map((call) => call.body),
       exitCode: result.exitCode,
     }).toEqual({
-      stdout: "Deleted ns:us:abc123def4567\n",
+      stdout: "",
+      stderr: "Deleted ns:us:abc123def4567\n",
       destroyed: [{ instanceId: "abc123def4567" }],
       exitCode: 0,
     });

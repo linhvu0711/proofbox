@@ -19,7 +19,7 @@ export const deleteSandbox = Effect.fn("delete.deleteSandbox")(function* (
     region: parsed.region,
     name: parsed.name,
   });
-  yield* output.out(
+  yield* output.err(
     result === "deleted"
       ? `Deleted ${id}\n`
       : `Sandbox ${id} is already gone\n`,
