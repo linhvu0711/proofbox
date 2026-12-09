@@ -1465,7 +1465,7 @@ describe("auth", () => {
     writeFileSync(hold, "");
     const made = await creating;
     // Then: the login stays, and a second logout deletes the Sandbox
-    expect(Object.keys(readSaved(home) as object)).toEqual(["fake"]);
+    expect(readSaved(home)).toEqual({ fake: expect.anything() });
     const again = await runCli(env, ["auth", "logout", "fake"], { set, unset });
     expect(again.stderr).toBe("Logged out of fake. Deleted 1 Sandbox.\n");
     expect(again.stdout).toBe(made.stdout);
@@ -1542,7 +1542,7 @@ describe("auth", () => {
       `Another proofbox command holds ${lockDir(home)}. Try again, or delete it if no other proofbox runs.\n`,
     );
     expect(result.exitCode).toBe(125);
-    expect(Object.keys(readSaved(home) as object)).toEqual(["fake"]);
+    expect(readSaved(home)).toEqual({ fake: expect.anything() });
   });
 
   it("auth logout takes over a logins lock whose process is gone", async () => {

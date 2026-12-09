@@ -313,9 +313,9 @@ describe("Logout and creates", () => {
         yield* Fiber.interrupt(logout);
         // Then
         expect(waited).toBe(1);
-        expect(Object.keys(savedLogins(machine.home) as object)).toEqual([
-          "fake",
-        ]);
+        expect(savedLogins(machine.home)).toEqual({
+          fake: expect.anything(),
+        });
       }).pipe(machine.configured);
     },
   );
