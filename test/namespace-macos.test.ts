@@ -27,11 +27,7 @@ import { CHECKS_START, runCommand } from "../src/command-checks.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import { macKillCount, makeMacHost } from "../src/namespace/mac-host.ts";
-import type {
-  CreateReq,
-  InstanceListed,
-  NamespaceApi,
-} from "../src/namespace/namespace-api.ts";
+import type { InstanceListed } from "../src/namespace/namespace-api.ts";
 import { makeNamespaceProvider } from "../src/namespace/namespace-provider.ts";
 import type {
   HostResult,
@@ -48,11 +44,15 @@ import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
 import { startFakeNamespace, TENANT_1 } from "./support/fake-namespace-api.ts";
 import { noProgress } from "./support/layers.ts";
+import {
+  callLines,
+  fakeNamespaceApi,
+  hostAnswers,
+  type NamespaceCall,
+} from "./support/namespace-api.ts";
 import { unusedHost } from "./support/namespace-hosts.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
-
-type CreateRequest = CreateReq;
 
 interface Answer {
   readonly exitCode?: number;
@@ -66,7 +66,7 @@ interface MacOptions {
   readonly answer?: (line: string) => Answer | undefined;
   // Runs as the Link runs a line, e.g. to let a step take time.
   readonly during?: (line: string) => Effect.Effect<void>;
-  // The ssh forward a Mac Live view asks for; `calls` still notes it.
+  // The ssh forward a Mac Live view asks for; `forwards` notes it.
   readonly portForward?: SshForward;
   readonly sshdDown?: true;
   // The hosts the Compute API lists, each under its labels and region.
@@ -87,10 +87,13 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
     options.portForward ?? (() => Effect.die("unused"));
   const sshdDown = options.sshdDown;
   const instances = options.instances ?? [];
-  const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-  const requests = yield* Ref.make<ReadonlyArray<CreateRequest>>([]);
+  const { api, calls } = yield* fakeNamespaceApi({
+    instances,
+    answers: hostAnswers,
+  });
   const commands = yield* Ref.make<ReadonlyArray<string>>([]);
   const links = yield* Ref.make<ReadonlyArray<string>>([]);
+  const forwards = yield* Ref.make<ReadonlyArray<string>>([]);
   const routed = yield* Ref.make<
     ReadonlyArray<readonly [LinkRoute["to"], string]>
   >([]);
@@ -99,34 +102,6 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
   >([]);
   const note = (all: Ref.Ref<ReadonlyArray<string>>, line: string) =>
     Ref.update(all, (list) => [...list, line]);
-  const api: NamespaceApi = {
-    create: (region, req) =>
-      Ref.update(requests, (all) => [...all, req]).pipe(
-        Effect.zipRight(note(calls, `create ${region}`)),
-        Effect.as("abc123def4567"),
-      ),
-    wait: (region, instanceId) => note(calls, `wait ${region} ${instanceId}`),
-    destroy: (region, instanceId) =>
-      note(calls, `destroy ${region} ${instanceId}`),
-    extend: (region, instanceId) =>
-      note(calls, `extend ${region} ${instanceId}`),
-    list: (region, labels) =>
-      note(calls, `list ${region}`).pipe(
-        Effect.as(
-          instances.filter(
-            (instance) =>
-              (instance.region === undefined || instance.region === region) &&
-              labels.every(
-                (label) => instance.labels[label.name] === label.value,
-              ),
-          ),
-        ),
-      ),
-    sshConfig: () => Effect.die("unused"),
-    ensureImageExpiry: () => Effect.die("unused"),
-    checkToken: () => Effect.die("unused"),
-    makeToken: () => Effect.die("unused"),
-  };
   const reply = (line: string) => {
     const found = answer(line) ?? defaultAnswer(line) ?? {};
     const stdout = found.stdout ?? "";
@@ -206,7 +181,7 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
     }),
     openLink,
     forward: (ref, port) =>
-      note(calls, `portForward ${ref.region}:${ref.name} ${port}`).pipe(
+      note(forwards, `portForward ${ref.region}:${ref.name} ${port}`).pipe(
         Effect.zipRight(portForward(ref, port)),
       ),
     spawnDetached: (_provider, rel, args) =>
@@ -216,7 +191,7 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
       macos: makeMacHost({ fs: nodeFs }),
     },
   });
-  return { provider, calls, requests, commands, detached, links, routed };
+  return { provider, calls, commands, detached, links, routed, forwards };
 });
 
 // The Mac's own answer to `shasum -a 256 <paths>`: the pinned hashes.
@@ -323,11 +298,23 @@ const failedMacCreate = Effect.fn("namespaceMacosTest.failedMacCreate")(
     const error = yield* Effect.flip(mac.provider.create(createMac()));
     return {
       message: error.message,
-      calls: yield* Ref.get(mac.calls),
+      calls: yield* callLines(mac.calls),
       lines: yield* Ref.get(mac.commands),
       links: yield* Ref.get(mac.links),
     };
   },
+);
+
+// The request the first create sent Namespace.
+const createRequest = Effect.fn("namespaceMacosTest.createRequest")(
+  (calls: Ref.Ref<ReadonlyArray<NamespaceCall>>) =>
+    Effect.map(
+      Ref.get(calls),
+      (all) =>
+        all.flatMap((call) =>
+          call.method === "create" ? [call.args[1]] : [],
+        )[0],
+    ),
 );
 
 // A Mac host a create started and never finished, as ListInstances lists it.
@@ -471,7 +458,7 @@ describe("Namespace macOS Provider", () => {
       // When
       const mac = yield* createdMac();
       // Then
-      const [request] = yield* Ref.get(mac.requests);
+      const request = yield* createRequest(mac.calls);
       expect(request?.shape).toEqual({
         os: "macos",
         machineArch: "arm64",
@@ -503,7 +490,7 @@ describe("Namespace macOS Provider", () => {
         // When
         const mac = yield* createdMac({ size: { cpu: 6, ramGb: 14 } });
         // Then
-        const [request] = yield* Ref.get(mac.requests);
+        const request = yield* createRequest(mac.calls);
         expect(request?.shape.virtualCpu).toBe(6);
         expect(request?.shape.memoryMegabytes).toBe(14336);
       }).pipe(withRuntime(runtimeDir())),
@@ -516,7 +503,7 @@ describe("Namespace macOS Provider", () => {
       // When
       const mac = yield* createdMac();
       // Then
-      const [request] = yield* Ref.get(mac.requests);
+      const request = yield* createRequest(mac.calls);
       expect(request?.deadline).toEqual(new Date(360_000));
       expect(mac.info.idleSeconds).toBe(300);
       const expire = (yield* Ref.get(mac.detached)).find(
@@ -1212,7 +1199,7 @@ describe("Namespace macOS Provider", () => {
         // Then
         expect(view.address).toBe("127.0.0.1:50123");
         expect(view.password).toBe("Xy7kQ2mA");
-        expect(yield* Ref.get(mac.calls)).toContain(
+        expect(yield* Ref.get(mac.forwards)).toContain(
           "portForward us:abc123def4567 5900",
         );
       }).pipe(Effect.scoped, withRuntime(runtime));
