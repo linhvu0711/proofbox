@@ -78,16 +78,6 @@ export const openEventsPage = async (env: CliEnv, id: string) => {
     "-c",
     `cd ${DIR}; nohup python3 events-server.py </dev/null >/dev/null 2>&1 &`,
   ]);
-  // Chrome on a Namespace Mac is a Homebrew download still marked as one,
-  // which opens a Gatekeeper alert over the page.
-  await runCli(env, [
-    "exec",
-    id,
-    "--",
-    "sh",
-    "-c",
-    'xattr -dr com.apple.quarantine "/Applications/Google Chrome.app"; true',
-  ]);
   await runCli(env, [
     "exec",
     id,

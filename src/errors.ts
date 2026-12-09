@@ -290,7 +290,8 @@ export class MacPrepareError extends Data.TaggedError("MacPrepareError")<{
     | "the display can still sleep"
     | "the login password is not runner"
     | "the login keychain does not unlock with runner"
-    | "Apple Events to System Events are blocked";
+    | "Apple Events to System Events are blocked"
+    | "Chrome's quarantine flag cannot be cleared";
   readonly screenshot?: string | undefined;
 }> {
   get message() {

@@ -604,6 +604,24 @@ describe("Namespace macOS Provider", () => {
       }).pipe(withRuntime(runtimeDir())),
   );
 
+  it.scoped(
+    "macOS create clears Chrome's quarantine flag after the privacy grants",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* nodeFs.makeTempDirectoryScoped();
+        yield* Effect.gen(function* () {
+          // Given
+          const mac = yield* makeMac();
+          // When
+          yield* mac.provider.create(createMac());
+          // Then
+          expect(yield* Ref.get(mac.commands)).toContain(
+            "[ ! -d '/Applications/Google Chrome.app' ] || sudo -n xattr -dr com.apple.quarantine '/Applications/Google Chrome.app'",
+          );
+        }).pipe(withRuntime(runtime));
+      }),
+  );
+
   it.effect(
     "macOS create refuses and deletes the Mac when the token file is still there",
     () =>
@@ -725,6 +743,29 @@ describe("Namespace macOS Provider", () => {
         );
         expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
+  );
+
+  it.scoped(
+    "a Chrome quarantine flag that cannot be cleared fails create and deletes the Mac",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* nodeFs.makeTempDirectoryScoped();
+        yield* Effect.gen(function* () {
+          // Given
+          const mac = yield* makeMac((line) =>
+            line.includes("com.apple.quarantine") ? { exitCode: 1 } : undefined,
+          );
+          // When
+          const error = yield* Effect.flip(mac.provider.create(createMac()));
+          // Then
+          expect(error.message).toBe(
+            "Sandbox ns:us:abc123def4567 failed the macOS prepare check (Chrome's quarantine flag cannot be cleared); deleted the Mac",
+          );
+          expect(yield* Ref.get(mac.calls)).toContain(
+            "destroy us abc123def4567",
+          );
+        }).pipe(withRuntime(runtime));
+      }),
   );
 
   it.effect("a blocked test screenshot fails create and deletes the Mac", () =>
