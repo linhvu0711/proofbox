@@ -8,7 +8,13 @@ import { afterEach, describe, expect } from "vitest";
 import { Providers } from "../src/provider.ts";
 import { ProvidersLive } from "../src/provider-registry.ts";
 import { spawnDetached } from "../src/spawn-detached.ts";
-import { type CliEnv, cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import {
+  type CliEnv,
+  cleanupEnvs,
+  makeEnv,
+  makeSandbox,
+  runCli,
+} from "./support/cli.ts";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 
@@ -126,20 +132,10 @@ describe("Provider registry", () => {
   it("exec on a fake Sandbox loads no Namespace libraries", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
+    const id = await makeSandbox(env, "fake");
     const { loads, set } = recordLoads(env);
     // When
-    const result = await runCli(
-      env,
-      ["exec", created.stdout.trim(), "--", "true"],
-      { set },
-    );
+    const result = await runCli(env, ["exec", id, "--", "true"], { set });
     // Then
     expect(result.exitCode).toBe(0);
     expect(providerLibs(loads)).toEqual([]);

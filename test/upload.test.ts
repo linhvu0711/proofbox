@@ -26,6 +26,7 @@ import {
   lockOfDeadProcess,
   makeEnv,
   makeGitFolder,
+  makeSandbox,
   runCli,
 } from "./support/cli.ts";
 import { nodeFs } from "./support/node-fs.ts";
@@ -109,12 +110,7 @@ describe("upload", () => {
     // Given: a Sandbox whose Keeper cannot start and a one-file git folder
     const env = makeEnv();
     const set = keeperCannotStart;
-    const created = await runCli(
-      env,
-      ["create", "--os", "linux", "--provider", "fake"],
-      { set },
-    );
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake", [], { set });
     const folder = makeGitFolder({ committed: { "a.txt": "a\n" } });
     // When
     const result = await runCli(env, ["upload", id, folder], { set });
@@ -130,14 +126,7 @@ describe("upload", () => {
     // Given: a Sandbox, a one-file git folder, and an upload lock a killed
     // proofbox left
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.slice("fake:".length);
     const folder = makeGitFolder({ committed: { "a.txt": "a\n" } });
     lockOfDeadProcess(join(env.runtime, `upload-${name}.lock`));
@@ -155,14 +144,7 @@ describe("upload", () => {
     // Given: a Sandbox and a git folder with committed, untracked, and
     // ignored files
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const folder = makeGitFolder({
       committed: {
         "a.txt": "a\n",
@@ -190,14 +172,7 @@ describe("upload", () => {
 
   const uploadOnce = async () => {
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const folder = makeGitFolder({
       committed: {
         "a.txt": "a\n",
@@ -255,14 +230,7 @@ describe("upload", () => {
     // Given: a Sandbox holding the uploaded folder d/; the Caller replaced
     // d/ with a file d
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.replace("fake:", "");
     const folder = makeGitFolder({ committed: { "d/x.txt": "x\n" } });
     const first = await runCli(env, ["upload", id, folder]);
@@ -525,14 +493,7 @@ describe("upload", () => {
   it("an upload over --max-size is refused before anything is sent", async () => {
     // Given: a Sandbox and a git folder with one 2 MB file
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.replace("fake:", "");
     const folder = makeGitFolder({
       committed: { "big.bin": "x".repeat(2_000_000) },
@@ -556,14 +517,7 @@ describe("upload", () => {
   it("upload refuses a bad --max-size before anything is sent", async () => {
     // Given: a Sandbox and a git folder with one file
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const folder = makeGitFolder({ committed: { "a.txt": "a" } });
     // When
     const result = await runCli(env, [
@@ -584,14 +538,7 @@ describe("upload", () => {
   it("upload of a folder that is not a git repo exits 125 and says so", async () => {
     // Given: a Sandbox and a folder with a file but no git repo
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     const name = id.replace("fake:", "");
     const plain = join(env.runtime, "plain");
     mkdirSync(plain);
@@ -613,10 +560,7 @@ describe("upload", () => {
         // Given: a Sandbox with its Keeper running; big.bin grew after the
         // size check
         const env = makeEnv();
-        const created = yield* Effect.promise(() =>
-          runCli(env, ["create", "--os", "linux", "--provider", "fake"]),
-        );
-        const id = created.stdout.trim();
+        const id = yield* Effect.tryPromise(() => makeSandbox(env, "fake"));
         const { folder, files } = yield* grownFolder;
         // When
         const error = yield* Effect.flip(
@@ -637,10 +581,7 @@ describe("upload", () => {
         // Given: a.txt and big.bin uploaded; big.bin changed, then grew after
         // the next size check, and that send stopped
         const env = makeEnv();
-        const created = yield* Effect.promise(() =>
-          runCli(env, ["create", "--os", "linux", "--provider", "fake"]),
-        );
-        const id = created.stdout.trim();
+        const id = yield* Effect.tryPromise(() => makeSandbox(env, "fake"));
         const folder = makeGitFolder({
           committed: { "a.txt": "a\n", "big.bin": "y".repeat(400_000) },
         });

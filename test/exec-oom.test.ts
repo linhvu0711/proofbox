@@ -18,7 +18,7 @@ import {
   SandboxInfo,
 } from "../src/provider.ts";
 import { Style } from "../src/style.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 import { providerEntry } from "./support/providers.ts";
@@ -113,16 +113,7 @@ describe("exec out of memory", () => {
   it("a command killed for memory through a Keeper on the fake Provider exits 122 and names the next size", async () => {
     // Given: a fake Sandbox, its Keeper started by create
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-      "--size",
-      "4x8",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake", ["--size", "4x8"]);
     // When: the command is killed for memory
     const result = await runCli(env, [
       "exec",

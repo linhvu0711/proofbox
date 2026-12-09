@@ -38,7 +38,7 @@ import {
   Providers,
 } from "../src/provider.ts";
 import { Style } from "../src/style.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
 import { commandOf, withCall } from "./support/connection.ts";
 import { nodeFs } from "./support/node-fs.ts";
@@ -784,14 +784,7 @@ describe("Recording and the Proof video", () => {
   it("mark refuses an empty label", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["mark", id, ""]);
     // Then
@@ -805,14 +798,7 @@ describe("Recording and the Proof video", () => {
   it("click --mark refuses an empty label", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["click", id, "640", "360", "--mark", ""]);
     // Then
@@ -826,14 +812,7 @@ describe("Recording and the Proof video", () => {
   it("click --mark refuses a label with a line break", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, [
       "click",
@@ -854,14 +833,7 @@ describe("Recording and the Proof video", () => {
   it("mark refuses a label with a line break", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["mark", id, "step 1\nstep 2"]);
     // Then
@@ -875,14 +847,7 @@ describe("Recording and the Proof video", () => {
   it("record stop refuses a bad --max-size", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, [
       "record",
@@ -903,14 +868,7 @@ describe("Recording and the Proof video", () => {
   it("record stop needs --out or --discard", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, ["record", "stop", id]);
     // Then
@@ -923,14 +881,7 @@ describe("Recording and the Proof video", () => {
   it("record stop takes --out or --discard, not both", async () => {
     // Given
     const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake");
     // When
     const result = await runCli(env, [
       "record",

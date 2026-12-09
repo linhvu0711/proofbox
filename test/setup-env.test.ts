@@ -14,6 +14,7 @@ import {
   cleanupEnvs,
   makeEnv,
   makeGitFolder,
+  makeSandbox,
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
@@ -97,14 +98,14 @@ describe("Setup env", () => {
     const script = setupScript(
       '#!/bin/sh\nset -eu\nmkdir -p tools\nprintf \'#!/bin/sh\\necho hello 1.0\\n\' > tools/hello\nchmod +x tools/hello\necho "PATH=$PWD/tools:$PATH" >> "$PROOFBOX_ENV"\n',
     );
-    const created = await create(env, workFixture(), script);
-    // When
-    const ran = await runCli(env, [
-      "exec",
-      created.stdout.trim(),
-      "--",
-      "hello",
+    const id = await makeSandbox(env, "fake", [
+      "--work",
+      workFixture(),
+      "--setup",
+      script,
     ]);
+    // When
+    const ran = await runCli(env, ["exec", id, "--", "hello"]);
     // Then
     expect({ exitCode: ran.exitCode, stdout: ran.stdout }).toEqual({
       exitCode: 0,
@@ -118,11 +119,16 @@ describe("Setup env", () => {
     const script = setupScript(
       '#!/bin/sh\necho \'GREETING="a b # c"\' >> "$PROOFBOX_ENV"\n',
     );
-    const created = await create(env, workFixture(), script);
+    const id = await makeSandbox(env, "fake", [
+      "--work",
+      workFixture(),
+      "--setup",
+      script,
+    ]);
     // When
     const ran = await runCli(env, [
       "exec",
-      created.stdout.trim(),
+      id,
       "--",
       "sh",
       "-c",
@@ -140,8 +146,9 @@ describe("Setup env", () => {
     const script = setupScript(
       '#!/bin/sh\necho ran >> runs.txt\necho GREETING=hi >> "$PROOFBOX_ENV"\n',
     );
-    const first = await create(env, folder, script, set);
-    expect(first.exitCode).toBe(0);
+    await makeSandbox(env, "fake", ["--work", folder, "--setup", script], {
+      set,
+    });
     // When
     const second = await create(env, folder, script, set);
     const id = second.stdout.trim();
@@ -171,42 +178,46 @@ describe("Setup env", () => {
     // Given: a Setup script that writes no Setup env
     const env = makeEnv();
     const script = setupScript("#!/bin/sh\ntrue\n");
-    const created = await create(env, workFixture(), script);
+    const id = await makeSandbox(env, "fake", [
+      "--work",
+      workFixture(),
+      "--setup",
+      script,
+    ]);
     // When
     const ran = await runCli(env, [
       "exec",
-      created.stdout.trim(),
+      id,
       "--",
       "sh",
       "-c",
       "printenv GREETING || echo unset",
     ]);
     // Then
-    expect({ exitCode: created.exitCode, stdout: ran.stdout }).toEqual({
-      exitCode: 0,
-      stdout: "unset\n",
-    });
+    expect(ran.stdout).toBe("unset\n");
   });
 
   it("a Setup script that deletes $PROOFBOX_ENV changes no exec", async () => {
     // Given: a Setup script that removes the file it was given
     const env = makeEnv();
     const script = setupScript('#!/bin/sh\nrm -f "$PROOFBOX_ENV"\n');
-    const created = await create(env, workFixture(), script);
+    const id = await makeSandbox(env, "fake", [
+      "--work",
+      workFixture(),
+      "--setup",
+      script,
+    ]);
     // When
     const ran = await runCli(env, [
       "exec",
-      created.stdout.trim(),
+      id,
       "--",
       "sh",
       "-c",
       "printenv GREETING || echo unset",
     ]);
     // Then
-    expect({ exitCode: created.exitCode, stdout: ran.stdout }).toEqual({
-      exitCode: 0,
-      stdout: "unset\n",
-    });
+    expect(ran.stdout).toBe("unset\n");
   });
 
   it("a Sandbox with no Setup env file runs exec as before", async () => {
@@ -216,8 +227,12 @@ describe("Setup env", () => {
     const script = setupScript(
       '#!/bin/sh\necho GREETING=hi >> "$PROOFBOX_ENV"\n',
     );
-    const created = await create(env, workFixture(), script);
-    const id = created.stdout.trim();
+    const id = await makeSandbox(env, "fake", [
+      "--work",
+      workFixture(),
+      "--setup",
+      script,
+    ]);
     rmSync(join(env.root, id.replace("fake:", ""), "state", "setup-env"));
     // When
     const ran = await runCli(env, [
@@ -329,8 +344,9 @@ describe("Setup env", () => {
       '#!/bin/sh\necho API_KEY=from-setup-41c >> "$PROOFBOX_ENV"\n',
     );
     const path = secretsFile("API_KEY=tok-5f2a9c\n");
-    const first = await create(env, folder, script, set);
-    expect(first.exitCode).toBe(0);
+    await makeSandbox(env, "fake", ["--work", folder, "--setup", script], {
+      set,
+    });
     // When
     const second = await runCli(
       env,
