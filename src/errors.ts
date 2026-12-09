@@ -228,14 +228,15 @@ export class CaptureBlockedError extends Data.TaggedError(
     | "the capture stopped"
     | "the capture stalled"
     | "an alert is on screen";
-  readonly screenshot?: string | undefined;
+  // Where the blocked screen was saved, or why it could not be.
+  readonly screen: { readonly saved: string } | { readonly lost: string };
 }> {
   get message() {
-    const saved =
-      this.screenshot === undefined
-        ? ""
-        : `Saved the screen to ${this.screenshot}. `;
-    return `Recording on ${this.id} failed: ${this.what}, so no Proof video was made. ${saved}Record the walk again.`;
+    const screen =
+      "saved" in this.screen
+        ? `Saved the screen to ${this.screen.saved}. `
+        : `Could not save the screen: ${this.screen.lost}. `;
+    return `Recording on ${this.id} failed: ${this.what}, so no Proof video was made. ${screen}Record the walk again.`;
   }
 }
 

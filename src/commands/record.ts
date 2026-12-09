@@ -2,6 +2,7 @@ import { Duration, Effect, Option, Schema, Stream } from "effect";
 import { CliOutput } from "../cli-output.ts";
 import {
   CaptureBlockedError,
+  causeText,
   NoRecordingError,
   NothingChangedError,
   ProviderError,
@@ -107,6 +108,15 @@ const readStepLabel = Effect.fn("record.readStepLabel")(function* (
   return caption.stdout.toString("utf8");
 });
 
+// Why a fetch that ran did not save: its last stderr line, else its exit.
+const fetchFailure = (code: number | undefined, stderr: string) => {
+  const last = stderr.split("\n").at(-1) ?? "";
+  if (last !== "") {
+    return last;
+  }
+  return code === undefined ? "no exit code" : `exit ${code}`;
+};
+
 export const stopRecording = Effect.fn("record.stopRecording")(
   function* (options: {
     readonly id: string;
@@ -146,25 +156,27 @@ export const stopRecording = Effect.fn("record.stopRecording")(
     const out = options.out;
     const base = out?.replace(/\.[^./\\]+$/, "") ?? "proof";
     if (info.blocked !== undefined) {
-      let screenshot: string | undefined;
-      const saved = yield* fetchHelper(
+      const screen = yield* fetchHelper(
         options.id,
         RECORD_HELPER,
         `${info.dir}/blocked.png`,
         `${base}-blocked.png`,
         { outcome: "no Proof video was made", name: "blocked-screen image" },
       ).pipe(
+        Effect.map((fetched) =>
+          fetched.code === 0
+            ? { saved: `${base}-blocked.png` }
+            : { lost: fetchFailure(fetched.code, fetched.stderr) },
+        ),
         // The blocked capture is what the caller must hear about; a
-        // screen that cannot be fetched only loses its screenshot.
-        Effect.catchAll(() => Effect.succeed({ code: 1 })),
+        // screen that cannot be fetched only loses its screenshot, and
+        // the message says why.
+        Effect.catchAll((error) => Effect.succeed({ lost: causeText(error) })),
       );
-      if (saved.code === 0) {
-        screenshot = `${base}-blocked.png`;
-      }
       return yield* new CaptureBlockedError({
         id: options.id,
         what: info.blocked,
-        screenshot,
+        screen,
       });
     }
     if (options.discard === true) {
