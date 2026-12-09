@@ -155,6 +155,17 @@ describe("Deadline", () => {
     }),
   );
 
+  it.effect("parseSpan refuses a span past the date range", () =>
+    Effect.gen(function* () {
+      // When
+      const error = yield* Effect.flip(parseSpan("idle", "9999999999h"));
+      // Then
+      expect(error.message).toBe(
+        'Bad --idle "9999999999h": use a whole number with s, m, or h, for example 15m',
+      );
+    }),
+  );
+
   it.effect("create uses the Linux defaults", () =>
     Effect.gen(function* () {
       // Given: a fake provider rooted in a temp dir
