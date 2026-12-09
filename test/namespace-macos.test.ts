@@ -22,7 +22,7 @@ import {
   Stream,
   TestClock,
 } from "effect";
-import { describe, expect } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { CHECKS_START, runCommand } from "../src/command-checks.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
@@ -40,9 +40,12 @@ import { Progress } from "../src/progress.ts";
 import type { ExecEvent } from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer } from "./support/checks.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
-import { startFakeNamespace, TENANT_1 } from "./support/fake-namespace-api.ts";
+import {
+  listsOneMac,
+  runOnFakeNamespace,
+} from "./support/fake-namespace-api.ts";
 import { noProgress } from "./support/layers.ts";
 import {
   callLines,
@@ -326,6 +329,8 @@ const UNFINISHED_MAC = {
 };
 
 describe("Namespace macOS Provider", () => {
+  afterEach(cleanupEnvs);
+
   it.effect("macOS create pins the sshd host key in an owner-only file", () => {
     const runtime = runtimeDir();
     return Effect.gen(function* () {
@@ -1231,51 +1236,26 @@ describe("Namespace macOS Provider", () => {
   });
 
   it("exec on a Mac from another machine exits 125 without opening the gateway", async () => {
-    // Given: the API labels the Mac, but this machine has no local files.
-    const ns = await startFakeNamespace((call) =>
-      call.method === "ListInstances"
-        ? {
-            json: {
-              instances: [
-                {
-                  instanceId: "abc123def4567",
-                  labels: [{ name: "proofbox.os", value: "macos" }],
-                },
-              ],
-            },
-          }
-        : { json: {} },
+    // When: the API labels the Mac, but this machine has no local files.
+    const run = await runOnFakeNamespace(listsOneMac, [
+      "exec",
+      "ns:us:abc123def4567",
+      "--",
+      "true",
+    ]);
+    // Then
+    expect(run.result).toEqual({
+      stdout: "",
+      stderr:
+        "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567\n",
+      exitCode: 125,
+    });
+    expect(run.calls.some((call) => call.method === "ListInstances")).toBe(
+      true,
     );
-    const env = makeEnv();
-    try {
-      // When
-      const result = await runCli(
-        env,
-        ["exec", "ns:us:abc123def4567", "--", "true"],
-        {
-          set: {
-            PROOFBOX_NAMESPACE_TOKEN: TENANT_1,
-            PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url,
-          },
-        },
-      );
-      // Then
-      expect(result).toEqual({
-        stdout: "",
-        stderr:
-          "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567\n",
-        exitCode: 125,
-      });
-      expect(ns.calls.some((call) => call.method === "ListInstances")).toBe(
-        true,
-      );
-      expect(ns.calls.some((call) => call.method === "GetSSHConfig")).toBe(
-        false,
-      );
-    } finally {
-      cleanupEnvs();
-      await ns.close();
-    }
+    expect(run.calls.some((call) => call.method === "GetSSHConfig")).toBe(
+      false,
+    );
   });
 
   it.effect("a local Mac OS file needs no API lookup", () => {

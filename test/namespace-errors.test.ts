@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanupEnvs, makeEnv, runCli, trackTempDir } from "./support/cli.ts";
 import {
   type FakeNamespace,
+  listsOneMac,
   startFakeNamespace,
 } from "./support/fake-namespace-api.ts";
 
@@ -370,20 +371,7 @@ describe("Namespace errors", () => {
 
   it("delete of an Unfinished Sandbox destroys its host", async () => {
     // Given: Namespace lists a Mac host that never got its Sandbox state
-    const ns = await fakeNamespace((call) =>
-      call.method === "ListInstances"
-        ? {
-            json: {
-              instances: [
-                {
-                  instanceId: "abc123def4567",
-                  labels: [{ name: "proofbox.os", value: "macos" }],
-                },
-              ],
-            },
-          }
-        : { json: {} },
-    );
+    const ns = await fakeNamespace(listsOneMac);
     const env = makeEnv();
     // When
     const result = await runCli(env, ["delete", "ns:us:abc123def4567"], {

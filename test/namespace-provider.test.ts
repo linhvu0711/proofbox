@@ -26,7 +26,7 @@ import {
   Stream,
   TestClock,
 } from "effect";
-import { describe, expect } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { CliOutput } from "../src/cli-output.ts";
 import { CHECKS_START } from "../src/command-checks.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
@@ -61,9 +61,9 @@ import { Progress } from "../src/progress.ts";
 import type { ExecEvent, Os, Provider, SandboxRef } from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
-import { startFakeNamespace, TENANT_1 } from "./support/fake-namespace-api.ts";
+import { runOnFakeNamespace } from "./support/fake-namespace-api.ts";
 import { eventually, startKeeper } from "./support/keeper.ts";
 import {
   callLines,
@@ -583,67 +583,41 @@ const expiries = Effect.fn("namespaceProviderTest.expiries")(
 );
 
 describe("Namespace Provider", () => {
+  afterEach(cleanupEnvs);
+
   it("exec with no local OS file fails before opening a link when lookup fails", async () => {
-    // Given: this machine has no local files and Namespace cannot list hosts.
-    const ns = await startFakeNamespace((call) =>
-      call.method === "ListInstances"
-        ? { error: { code: "unavailable", message: "lookup unavailable" } }
-        : { json: {} },
+    // When: this machine has no local files and Namespace cannot list hosts.
+    const run = await runOnFakeNamespace(
+      (call) =>
+        call.method === "ListInstances"
+          ? { error: { code: "unavailable", message: "lookup unavailable" } }
+          : { json: {} },
+      ["exec", "ns:us:abc123def4567", "--", "true"],
     );
-    const env = makeEnv();
-    try {
-      // When
-      const result = await runCli(
-        env,
-        ["exec", "ns:us:abc123def4567", "--", "true"],
-        {
-          set: {
-            PROOFBOX_NAMESPACE_TOKEN: TENANT_1,
-            PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url,
-          },
-        },
-      );
-      // Then
-      expect(result).toEqual({
-        stdout: "",
-        stderr:
-          "Could not reach Namespace. Check your network and try again.\n",
-        exitCode: 125,
-      });
-      expect(ns.calls.map((call) => call.method)).toEqual(["ListInstances"]);
-      expect(readdirSync(env.runtime)).toEqual([]);
-    } finally {
-      cleanupEnvs();
-      await ns.close();
-    }
+    // Then
+    expect(run.result).toEqual({
+      stdout: "",
+      stderr: "Could not reach Namespace. Check your network and try again.\n",
+      exitCode: 125,
+    });
+    expect(run.calls.map((call) => call.method)).toEqual(["ListInstances"]);
+    expect(run.runtimeFiles).toEqual([]);
   });
 
   it("list fails as unreachable when ListInstances never answers", async () => {
-    // Given: ListInstances never answers; the request limit is 1s
-    const ns = await startFakeNamespace((call) =>
-      call.method === "ListInstances" ? "hang" : { json: {} },
+    // When: ListInstances never answers; the request limit is 1s
+    const run = await runOnFakeNamespace(
+      (call) => (call.method === "ListInstances" ? "hang" : { json: {} }),
+      ["list"],
+      { PROOFBOX_NS_REQUEST_TIMEOUT: "1s" },
     );
-    const env = makeEnv();
-    try {
-      // When
-      const result = await runCli(env, ["list"], {
-        set: {
-          PROOFBOX_NAMESPACE_TOKEN: TENANT_1,
-          PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url,
-          PROOFBOX_NS_REQUEST_TIMEOUT: "1s",
-        },
-      });
-      // Then
-      expect(result).toEqual({
-        stdout: "",
-        stderr:
-          "Could not list Sandboxes in namespace: Could not reach Namespace. Check your network and try again.\nNo live Sandboxes\n",
-        exitCode: 0,
-      });
-    } finally {
-      cleanupEnvs();
-      await ns.close();
-    }
+    // Then
+    expect(run.result).toEqual({
+      stdout: "",
+      stderr:
+        "Could not list Sandboxes in namespace: Could not reach Namespace. Check your network and try again.\nNo live Sandboxes\n",
+      exitCode: 0,
+    });
   });
 
   it.effect("a host with no local OS file and no OS label stays Linux", () =>
