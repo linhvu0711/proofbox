@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
@@ -9,19 +8,11 @@ import { CliOutput } from "../src/cli-output.ts";
 import { createSandbox } from "../src/commands/create.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
-import { Progress } from "../src/progress.ts";
-import {
-  type Provider,
-  type ProviderEntry,
-  Providers,
-  SandboxInfo,
-} from "../src/provider.ts";
-import { Style } from "../src/style.ts";
+import { type Provider, SandboxInfo } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-import { CapturedOutput, testOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
+import { CapturedOutput } from "./support/output.ts";
 
 const tempRoots: string[] = [];
 
@@ -54,10 +45,6 @@ const layers = (os: "linux" | "macos" = "macos") => {
         info: new SandboxInfo({ ...connection.info, os, size }),
       })),
   };
-  const providers = Layer.succeed(
-    Providers,
-    new Map<string, ProviderEntry>([["fake", providerEntry(provider)]]),
-  );
   // Its own runtime dir and no HOME: create marks itself nowhere real,
   // and takes no logins lock in the developer's HOME.
   const runtime = mkdtempSync(
@@ -71,21 +58,7 @@ const layers = (os: "linux" | "macos" = "macos") => {
     Layer.setConfigProvider(
       ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
     ),
-    NodeContext.layer,
-    testOutput,
-    providers,
-    KeeperClient.Direct.pipe(Layer.provide(providers)),
-    Layer.succeed(
-      Progress,
-      new Progress({
-        step: (_label, effect) => effect,
-        warn: () => Effect.void,
-        note: () => Effect.void,
-        done: () => Effect.void,
-        hint: () => Effect.void,
-      }),
-    ),
-    Style.Default.pipe(Layer.provide(testOutput)),
+    testLayers(provider),
   );
 };
 

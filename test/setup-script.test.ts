@@ -1,24 +1,16 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
-import { Progress } from "../src/progress.ts";
-import {
-  type Provider,
-  type ProviderEntry,
-  Providers,
-} from "../src/provider.ts";
-import { Style } from "../src/style.ts";
+import type { Provider } from "../src/provider.ts";
 import { cleanupEnvs, makeGitFolder } from "./support/cli.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-import { CapturedOutput, testOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
+import { CapturedOutput } from "./support/output.ts";
 
 const tempRoots: string[] = [];
 
@@ -44,31 +36,13 @@ const layers = (deletes: Ref.Ref<number>) => {
         Effect.zipRight(base.delete(sandbox)),
       ),
   };
-  const providers = Layer.succeed(
-    Providers,
-    new Map<string, ProviderEntry>([["fake", providerEntry(provider)]]),
-  );
   // Its own runtime dir and no HOME: create marks itself nowhere real.
   const runtime = tempDir("proofbox-runtime-");
   return Layer.mergeAll(
     Layer.setConfigProvider(
       ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
     ),
-    NodeContext.layer,
-    testOutput,
-    providers,
-    KeeperClient.Direct.pipe(Layer.provide(providers)),
-    Layer.succeed(
-      Progress,
-      new Progress({
-        step: (_label, effect) => effect,
-        warn: () => Effect.void,
-        note: () => Effect.void,
-        done: () => Effect.void,
-        hint: () => Effect.void,
-      }),
-    ),
-    Style.Default.pipe(Layer.provide(testOutput)),
+    testLayers(provider),
   );
 };
 

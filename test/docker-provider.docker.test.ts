@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import {
@@ -25,10 +25,6 @@ import {
 } from "../src/docker/docker-client.ts";
 import { makeDockerProvider } from "../src/docker/docker-provider.ts";
 import { ToolBundleHashError } from "../src/errors.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
-import { Progress } from "../src/progress.ts";
-import { type ProviderEntry, Providers } from "../src/provider.ts";
-import { Style } from "../src/style.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import {
   type CliEnv,
@@ -39,9 +35,8 @@ import {
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-import { testOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
 
 const docker = (args: ReadonlyArray<string>): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -317,41 +312,16 @@ describe("Docker Provider", () => {
             `FROM ${baseImageTag(version)}\nRUN echo tampered >> /opt/proofbox/tools/ffmpeg\n`,
           ),
         );
-        const providers = Layer.succeed(
-          Providers,
-          new Map<string, ProviderEntry>([
-            [
-              "docker",
-              providerEntry(
+        // When
+        const error = yield* Effect.flip(
+          createSandbox({ os: "linux", provider: "docker" }).pipe(
+            Effect.provide(
+              testLayers(
                 makeDockerProvider({
                   client: makeDockerClient(executor, localDockerHost(executor)),
                   fs: nodeFs,
                   imageTag: tamperedTag,
                 }),
-              ),
-            ],
-          ]),
-        );
-        // When
-        const error = yield* Effect.flip(
-          createSandbox({ os: "linux", provider: "docker" }).pipe(
-            Effect.provide(
-              Layer.mergeAll(
-                NodeContext.layer,
-                testOutput,
-                providers,
-                KeeperClient.Direct.pipe(Layer.provide(providers)),
-                Layer.succeed(
-                  Progress,
-                  new Progress({
-                    step: (_label, effect) => effect,
-                    warn: () => Effect.void,
-                    note: () => Effect.void,
-                    done: () => Effect.void,
-                    hint: () => Effect.void,
-                  }),
-                ),
-                Style.Default.pipe(Layer.provide(testOutput)),
               ),
             ),
           ),

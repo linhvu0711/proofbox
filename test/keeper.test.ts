@@ -48,6 +48,7 @@ import {
   keeperClientLayers,
   startKeeper,
 } from "./support/keeper.ts";
+import { noProgress } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 import { providerEntry } from "./support/providers.ts";
@@ -59,14 +60,6 @@ const keeperPid = (env: { runtime: string }, name: string) =>
     readFileSync(join(env.runtime, `fake-${name}.pid`), "utf8").trim(),
     10,
   );
-
-const noProgress = new Progress({
-  step: (_label, effect) => effect,
-  warn: () => Effect.void,
-  note: () => Effect.void,
-  done: () => Effect.void,
-  hint: () => Effect.void,
-});
 
 const alive = (pid: number) => {
   try {

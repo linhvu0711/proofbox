@@ -1,7 +1,6 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import {
   Chunk,
@@ -24,29 +23,13 @@ import {
   pushInterval,
 } from "../src/deadline.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
-import { Progress } from "../src/progress.ts";
 import { type ProviderEntry, Providers } from "../src/provider.ts";
-import { Style } from "../src/style.ts";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-import { CapturedOutput, testOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
+import { CapturedOutput } from "./support/output.ts";
 
 const tempRoots: string[] = [];
-const makeProviders = () => {
-  const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-  tempRoots.push(root);
-  return Layer.succeed(
-    Providers,
-    new Map<string, ProviderEntry>([
-      [
-        "fake",
-        providerEntry(makeFakeProvider({ fs: nodeFs, root, watch: "none" })),
-      ],
-    ]),
-  );
-};
 const layers = () => {
   // Its own runtime dir and no HOME: create marks itself nowhere real,
   // and takes no logins lock in the developer's HOME.
@@ -57,28 +40,13 @@ const layers = () => {
     ),
   );
   tempRoots.push(runtime);
-  const providers = makeProviders();
+  const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
+  tempRoots.push(root);
   return Layer.mergeAll(
     Layer.setConfigProvider(
       ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
     ),
-    NodeContext.layer,
-    testOutput,
-    providers,
-    KeeperClient.Direct.pipe(Layer.provide(providers)),
-    // A heartbeat-less Progress: the real one leaves a sleeping fiber that
-    // races TestClock.adjust and steps the clock in 15-second hops.
-    Layer.succeed(
-      Progress,
-      new Progress({
-        step: (_label, effect) => effect,
-        warn: () => Effect.void,
-        note: () => Effect.void,
-        done: () => Effect.void,
-        hint: () => Effect.void,
-      }),
-    ),
-    Style.Default.pipe(Layer.provide(testOutput)),
+    testLayers(makeFakeProvider({ fs: nodeFs, root, watch: "none" })),
   );
 };
 

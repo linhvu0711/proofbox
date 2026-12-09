@@ -14,6 +14,7 @@ import { afterEach, describe, expect } from "vitest";
 import { runCommand } from "../src/command-checks.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { Progress } from "../src/progress.ts";
+import { noProgress } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 
 const tempRoots: string[] = [];
@@ -22,14 +23,6 @@ const makeRoot = () => {
   tempRoots.push(parent);
   return join(parent, "root");
 };
-
-const noProgress = new Progress({
-  step: (_label, effect) => effect,
-  warn: () => Effect.void,
-  note: () => Effect.void,
-  done: () => Effect.void,
-  hint: () => Effect.void,
-});
 
 describe("fake Provider", () => {
   afterEach(() => {

@@ -32,7 +32,6 @@ import {
   makeRobotToken,
 } from "../src/commands/auth.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
-import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { changeLogins } from "../src/login/logins-file.ts";
 import {
   type ProviderEntry,
@@ -59,6 +58,7 @@ import {
   toSnakeKeys,
 } from "./support/fake-namespace-api.ts";
 import { makeFakeOpen } from "./support/fake-open.ts";
+import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 import { providerEntry } from "./support/providers.ts";
@@ -1815,21 +1815,6 @@ describe("auth", () => {
         const home = makeHome(ADA);
         const listing = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        const providers = Layer.succeed(
-          Providers,
-          new Map<string, ProviderEntry>([
-            [
-              "fake",
-              providerEntry({
-                ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
-                list: Deferred.succeed(listing, undefined).pipe(
-                  Effect.zipRight(Deferred.await(release)),
-                  Effect.as({ infos: [], unreached: [], unfinished: [] }),
-                ),
-              }),
-            ],
-          ]),
-        );
         yield* Effect.gen(function* () {
           // When
           const fiber = yield* Effect.fork(logoutOfProvider("fake"));
@@ -1861,13 +1846,13 @@ describe("auth", () => {
           });
         }).pipe(
           Effect.provide(
-            Layer.mergeAll(
-              NodeContext.layer,
-              testOutput,
-              providers,
-              KeeperClient.Direct.pipe(Layer.provide(providers)),
-              NodeContext.layer,
-            ),
+            testLayers({
+              ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
+              list: Deferred.succeed(listing, undefined).pipe(
+                Effect.zipRight(Deferred.await(release)),
+                Effect.as({ infos: [], unreached: [], unfinished: [] }),
+              ),
+            }),
           ),
           Effect.withConfigProvider(
             ConfigProvider.fromMap(
