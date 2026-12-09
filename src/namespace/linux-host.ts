@@ -1,5 +1,13 @@
 import { FileSystem } from "@effect/platform";
-import { Duration, Effect, Fiber, Option, Schedule, Stream } from "effect";
+import {
+  Data,
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  Schedule,
+  Stream,
+} from "effect";
 import { collectEvents } from "../command-events.ts";
 import {
   BASE_IMAGE_DIR,
@@ -13,7 +21,6 @@ import {
   readDockerSandbox,
 } from "../docker/docker-provider.ts";
 import {
-  causeText,
   type ProviderError,
   type ProviderUnavailableError,
   type SandboxGoneError,
@@ -42,6 +49,12 @@ import type { Link } from "./ssh-link.ts";
 // with no container this tells an expired Sandbox from one create never
 // finished. The login's home: the host user may not own /var/lib.
 const MADE_MARK = '"$HOME/.proofbox-made"';
+
+// x11vnc is not serving yet, inside this file only: it tells the retry to
+// try again, and becomes a ProviderError once the tries run out.
+class X11vncNotUpError extends Data.TaggedError("X11vncNotUpError")<{
+  readonly reason: string;
+}> {}
 
 // The container takes the first six characters of the instance id.
 const containerOf = (ref: SandboxRef) => `proofbox-${ref.name.slice(0, 6)}`;
@@ -150,11 +163,18 @@ export const makeLinuxHost = (deps: {
       // A gone Sandbox or a lost link keeps its own error and ends the
       // tries; only a failed exec or start is worth one more go.
       Effect.catchTag("ProviderError", (error) =>
-        Effect.fail(`docker exec failed: ${error.message}`),
+        Effect.fail(
+          new X11vncNotUpError({
+            reason: `docker exec failed: ${error.message}`,
+          }),
+        ),
       ),
       Effect.filterOrFail(
         (result) => result.exitCode === 0 && result.stdout !== "",
-        (result) => `x11vnc did not start: ${result.stderr.trim()}`,
+        (result) =>
+          new X11vncNotUpError({
+            reason: `x11vnc did not start: ${result.stderr.trim()}`,
+          }),
       ),
       Effect.map((result) => result.stdout),
     );
@@ -162,11 +182,10 @@ export const makeLinuxHost = (deps: {
       schedule: Schedule.spaced(Duration.seconds(1)).pipe(
         Schedule.upTo(Duration.seconds(10)),
       ),
-      while: (error) => typeof error === "string",
+      while: (error) => error instanceof X11vncNotUpError,
     }).pipe(
-      Effect.catchIf(
-        (error): error is string => typeof error === "string",
-        (error) => Effect.fail(fail(causeText(error))),
+      Effect.catchTag("X11vncNotUpError", (error) =>
+        Effect.fail(fail(error.reason)),
       ),
     );
     yield* Effect.addFinalizer(() =>
