@@ -344,13 +344,15 @@ describe("Namespace Provider", () => {
 
   it("execs push the host Deadline but never past the Max life", async () => {
     // Given: a created ns: Sandbox with 1 m idle and a 3 m max life
-    // (the host starts with idle + 60 s = 120 s to live)
+    // (the host starts with idle + 60 s = 120 s to live); Max life counts
+    // from the create call, so the marks do too
     const env = makeEnv({ docker: true, namespace: true });
+    const start = Date.now();
     const created = await create(env, ["--idle", "1m", "--max-life", "3m"]);
     const id = created.stdout.trim();
     const host = id.split(":").at(-1) ?? "";
-    const start = Date.now();
-    // When: an exec every 30 s until 150 s — past the first 120 s duration
+    // When: an exec at each 30 s mark from the create call until 150 s, past
+    // the first 120 s; a mark the create already passed runs at once
     let at150 = { exitCode: -1, stderr: "" };
     for (const mark of [30_000, 60_000, 90_000, 120_000, 150_000]) {
       await sleepUntil(start, mark);
