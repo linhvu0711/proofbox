@@ -331,13 +331,10 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
             Effect.orElseSucceed(() => false),
           );
           if (isKeeper) {
-            yield* Effect.sync(() => {
-              try {
-                process.kill(pid, "SIGTERM");
-              } catch {
-                // ESRCH and friends: Keeper already gone
-              }
-            });
+            // ESRCH and friends: Keeper already gone
+            yield* Effect.try(() => process.kill(pid, "SIGTERM")).pipe(
+              Effect.ignore,
+            );
           }
         }
         yield* Ref.update(early, HashMap.remove(paths.socket));

@@ -227,7 +227,17 @@ export const sendWorkFolder = Effect.fn("upload.sendWorkFolder")(function* (
             old === undefined
           ) {
             const list = new TextEncoder().encode(
-              JSON.stringify(Schema.encodeSync(HashList)(toHashList(files))),
+              yield* Schema.encode(Schema.parseJson(HashList))(
+                toHashList(files),
+              ).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new ProviderError({
+                      provider: id.provider.name,
+                      reason: causeText(error),
+                    }),
+                ),
+              ),
             );
             yield* runInSandbox(
               keeper,
