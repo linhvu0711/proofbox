@@ -11,26 +11,6 @@ import {
 describe("exec", () => {
   afterEach(cleanupEnvs);
 
-  it("exec output passes through unchanged with FORCE_COLOR=1", async () => {
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    const result = await runCli(
-      env,
-      ["exec", id, "--", "sh", "-c", "printf 'a\\nb'; printf err >&2; exit 3"],
-      { set: { FORCE_COLOR: "1" } },
-    );
-    expect(result.stdout).toBe("a\nb");
-    expect(result.stderr).toBe("err");
-    expect(result.exitCode).toBe(3);
-  });
-
   it("an exec with no Keeper warns once and still runs the command", async () => {
     // Given: a Sandbox whose Keeper cannot start
     const env = makeEnv();
@@ -51,31 +31,43 @@ describe("exec", () => {
     );
   });
 
-  it("exec passes stdout, stderr, and exit code unchanged", async () => {
-    // Given: a created Sandbox id
-    const env = makeEnv();
-    const created = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-    ]);
-    const id = created.stdout.trim();
-    // When
-    const result = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "sh",
-      "-c",
-      "printf 'a\\nb'; printf err >&2; exit 3",
-    ]);
-    // Then
-    expect(result.stdout).toBe("a\nb");
-    expect(result.stderr).toBe("err");
-    expect(result.exitCode).toBe(3);
-  });
+  for (const { name, set } of [
+    { name: "exec passes stdout, stderr, and exit code unchanged", set: {} },
+    {
+      name: "exec output passes through unchanged with FORCE_COLOR=1",
+      set: { FORCE_COLOR: "1" },
+    },
+  ]) {
+    it(name, async () => {
+      // Given: a created Sandbox id
+      const env = makeEnv();
+      const created = await runCli(env, [
+        "create",
+        "--os",
+        "linux",
+        "--provider",
+        "fake",
+      ]);
+      const id = created.stdout.trim();
+      // When
+      const result = await runCli(
+        env,
+        [
+          "exec",
+          id,
+          "--",
+          "sh",
+          "-c",
+          "printf 'a\\nb'; printf err >&2; exit 3",
+        ],
+        { set },
+      );
+      // Then
+      expect(result.stdout).toBe("a\nb");
+      expect(result.stderr).toBe("err");
+      expect(result.exitCode).toBe(3);
+    });
+  }
 
   it("exec keeps each arg whole, even --help", async () => {
     // Given: a created Sandbox id
