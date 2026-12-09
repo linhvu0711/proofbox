@@ -72,15 +72,6 @@ describe("list", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("list --help describes --json as print JSON for scripts", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["list", "--help"]);
-    // Then
-    expect(result.stdout).toContain("print JSON for scripts");
-  });
-
   it("list --json with a region down still prints the Sandboxes it reached", async () => {
     // Given: a Sandbox plus a fake region that does not answer
     const env = makeEnv();

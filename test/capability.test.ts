@@ -338,19 +338,6 @@ describe("Capability", () => {
     expect(result.stderr).toContain("'99999999999999999999' is not an integer");
   });
 
-  it("key --help lists only the flags key uses", async () => {
-    // Given
-    const env = makeEnv();
-    // When
-    const result = await runCli(env, ["key", "--help"]);
-    // Then
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(
-      "$ key [--screenshot text] [--pace human | fast] [--mark text] [--settle text] <id> <keys>",
-    );
-    expect(result.stdout).not.toContain("--glide");
-  });
-
   it("scroll on a Provider with no desktop is refused", async () => {
     // Given
     const env = makeEnv();

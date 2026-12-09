@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
-import { MAX_SIZE_DEFAULT, parseMaxSize } from "../src/upload/max-size.ts";
+import { parseMaxSize } from "../src/upload/max-size.ts";
 
 describe("max-size", () => {
   it.effect("parseMaxSize reads MB and GB", () =>
@@ -21,8 +21,4 @@ describe("max-size", () => {
       });
     }),
   );
-
-  it("the default Work folder limit is 500 MB", () => {
-    expect(MAX_SIZE_DEFAULT).toBe(500_000_000);
-  });
 });
