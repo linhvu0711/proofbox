@@ -1,26 +1,39 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ActionLogLine } from "../src/pixel.ts";
-import { type CliEnv, cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import {
+  type CliEnv,
+  cleanupEnvs,
+  makeEnv,
+  runCli,
+  trackTempDir,
+} from "./support/cli.ts";
 import {
   openEventsPage,
   readEvents,
   readHeldModifiers,
 } from "./support/events.ts";
-import { destroyHost, liveInstances } from "./support/namespace-live.ts";
+import {
+  deleteLiveSandbox,
+  expectCatsUnder10s,
+  expectQuietExec,
+  expectWarmExec,
+  isPrivateAddress,
+  liveInstances,
+  refusesAfterExit,
+  startLive,
+  timedExec,
+} from "./support/namespace-live.ts";
 import { findColor } from "./support/png.ts";
 
 // Real Namespace Macs cost money and the workspace quota holds one 6x14 Mac
 // at a time, so each describe makes one Mac, shares it, and deletes it.
-
-const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 
 const createMac = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {
   const result = await runCli(env, [
@@ -34,6 +47,30 @@ const createMac = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {
   return { result, id: result.stdout.trim() };
 };
 
+// Makes a tracked temp folder for the Proof, then starts a Recording on
+// the Mac. Gives the folder and the proof.mp4 path in it.
+const startRecording = async (env: CliEnv, id: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
+  trackTempDir(dir);
+  const out = join(dir, "proof.mp4");
+  const started = await runCli(env, ["record", "start", id]);
+  expect(started.exitCode, started.stderr).toBe(0);
+  return { dir, out };
+};
+
+// Right-clicks the middle of the Mac's screen at fast pace, to open a menu.
+const rightClickMenu = (env: CliEnv, id: string) =>
+  runCli(env, [
+    "click",
+    id,
+    "640",
+    "400",
+    "--button",
+    "right",
+    "--pace",
+    "fast",
+  ]);
+
 describe("Namespace macOS Provider", () => {
   let env: CliEnv;
   let created: Awaited<ReturnType<typeof createMac>>;
@@ -46,10 +83,7 @@ describe("Namespace macOS Provider", () => {
   });
 
   afterAll(async () => {
-    if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      await runCli(env, ["delete", id]);
-      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
-    }
+    await deleteLiveSandbox(env, id);
     cleanupEnvs();
   });
 
@@ -71,40 +105,14 @@ describe("Namespace macOS Provider", () => {
 
   it("a warm exec takes under 2 s", async () => {
     // Given: the Mac from beforeAll, its Keeper holding the link
-    const cold = await runCli(env, ["exec", id, "--", "true"]);
-    // When
-    const start = performance.now();
-    const warm = await runCli(env, ["exec", id, "--", "true"]);
-    const millis = performance.now() - start;
-    // Then
-    expect(cold.exitCode).toBe(0);
-    expect(warm.exitCode).toBe(0);
-    expect(millis).toBeLessThan(2000);
+    // When, Then
+    await expectWarmExec(env, id);
   });
 
   it("cat of a 3.5 MB file ends 25 times in a row", async () => {
     // Given: the Mac from beforeAll
-    const written = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "sh",
-      "-c",
-      "head -c 2752512 /dev/urandom | base64 | tr -d '\\n' > /tmp/big",
-    ]);
-    expect(written.exitCode, written.stderr).toBe(0);
-    // When
-    for (let n = 0; n < 25; n++) {
-      const start = performance.now();
-      const found = await runCli(env, ["exec", id, "--", "cat", "/tmp/big"], {
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      const millis = performance.now() - start;
-      // Then
-      expect(found.exitCode).toBe(0);
-      expect(found.stdout.length).toBe(3670016);
-      expect(millis).toBeLessThan(10000);
-    }
+    // When, Then
+    await expectCatsUnder10s(env, id, { bytes: 2752512, length: 3670016 });
   });
 
   it("exec sh -c 'exit 3' on a Mac exits 3", async () => {
@@ -150,16 +158,8 @@ describe("Namespace macOS Provider", () => {
 
   it("a quiet 600 s exec on a Mac ends with exit 0", async () => {
     // Given: the Mac from beforeAll
-    // When
-    const start = performance.now();
-    const found = await runCli(env, ["exec", id, "--", "sleep", "600"], {
-      timeout: 700_000,
-    });
-    const millis = performance.now() - start;
-    // Then
-    expect(found.exitCode).toBe(0);
-    expect(millis).toBeGreaterThanOrEqual(600000);
-    expect(millis).toBeLessThan(660000);
+    // When, Then
+    await expectQuietExec(env, id);
   }, 720_000);
 
   it("the Tool bundle on the Mac has the pinned hashes", async () => {
@@ -249,30 +249,11 @@ describe("Namespace macOS Provider", () => {
   it("live on a Mac prints a local address that offers VNC password login", async () => {
     // Given: the Mac from beforeAll
     // When: `live` as a child; read its first two stdout lines
-    const child = spawn(process.execPath, ["src/main.ts", "live", id], {
-      cwd: repoRoot,
-      env: { ...process.env, ...env.env },
-    });
+    const { child, lines } = startLive(env, id);
     let port = 0;
     try {
-      const lines = await new Promise<string[]>((resolve, reject) => {
-        let text = "";
-        child.stdout.on("data", (chunk: Buffer) => {
-          text += chunk.toString("utf8");
-          const found = text.split("\n").filter((line) => line !== "");
-          if (found.length >= 2) {
-            resolve(found.slice(0, 2));
-          }
-        });
-        child.on("exit", (code) =>
-          reject(new Error(`live exited ${code}: ${text}`)),
-        );
-      });
       // Then
-      const [address, passwordLine] = lines;
-      if (address === undefined || passwordLine === undefined) {
-        throw new Error(`live printed ${lines.length} lines, want 2`);
-      }
+      const [address, passwordLine] = await lines;
       expect(address).toMatch(/^127\.0\.0\.1:\d+$/);
       expect(passwordLine).toMatch(/^password [A-Za-z0-9]{8}$/);
       port = Number(address.split(":")[1]);
@@ -303,16 +284,7 @@ describe("Namespace macOS Provider", () => {
       child.kill("SIGINT");
     }
     // And after SIGINT the child exits and the address refuses a connection
-    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    const closed = await new Promise<boolean>((resolve) => {
-      const socket = connect(port, "127.0.0.1");
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(false);
-      });
-      socket.once("error", () => resolve(true));
-    });
-    expect(closed).toBe(true);
+    expect(await refusesAfterExit(child, port)).toBe(true);
     // And closing the last live session turns VNC back off on the Mac
     const off = await runCli(env, [
       "exec",
@@ -330,23 +302,9 @@ describe("Namespace macOS Provider", () => {
   it("a Mac with live running has only a private address and no ingress", async () => {
     // Given: the Mac from beforeAll with `live` running
     const host = id.split(":").at(-1) ?? "";
-    const child = spawn(process.execPath, ["src/main.ts", "live", id], {
-      cwd: repoRoot,
-      env: { ...process.env, ...env.env },
-    });
+    const { child, lines } = startLive(env, id);
     try {
-      await new Promise<void>((resolve, reject) => {
-        let text = "";
-        child.stdout.on("data", (chunk: Buffer) => {
-          text += chunk.toString("utf8");
-          if (text.split("\n").filter((line) => line !== "").length >= 2) {
-            resolve();
-          }
-        });
-        child.on("exit", (code) =>
-          reject(new Error(`live exited ${code}: ${text}`)),
-        );
-      });
+      await lines;
       // When
       const entry = (await liveInstances()).find((item) => item.id === host);
       const net = await runCli(env, ["exec", id, "--", "ifconfig"]);
@@ -361,13 +319,9 @@ describe("Namespace macOS Provider", () => {
         .filter((address) => address !== "127.0.0.1");
       // Then
       expect(entry === undefined || !("ingress" in entry)).toBe(true);
-      const isPrivate = (address: string) =>
-        address.startsWith("10.") ||
-        /^172\.(1[6-9]|2[0-9]|3[01])\./.test(address) ||
-        address.startsWith("192.168.");
       expect(addresses.length).toBeGreaterThan(0);
       for (const address of addresses) {
-        expect(isPrivate(address)).toBe(true);
+        expect(isPrivateAddress(address)).toBe(true);
       }
     } finally {
       child.kill("SIGINT");
@@ -687,65 +641,48 @@ describe("Namespace macOS Provider", () => {
     });
   });
 
+  // Runs `script` with osascript on the Mac and checks it exits 0 with
+  // `stdout` in under 10 s.
+  const expectQuickAnswer = async (script: string, stdout: string) => {
+    const { result: found, millis } = await timedExec(env, id, [
+      "osascript",
+      "-e",
+      script,
+    ]);
+    expect(found.exitCode).toBe(0);
+    expect(found.stdout).toBe(stdout);
+    expect(millis).toBeLessThan(10_000);
+  };
+
   // A dialog holds an Apple Event until it is killed, so an answer in
   // under 10 s means no "sshd-keygen-wrapper wants access to control" dialog showed.
   it("an exec that controls Terminal answers at once with no dialog", async () => {
     // Given: the Mac from beforeAll, with a Terminal window open
     await runCli(env, ["exec", id, "--", "open", "-a", "Terminal"]);
     await setTimeout(3000);
-    // When
-    const start = performance.now();
-    const found = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "osascript",
-      "-e",
+    // When, Then
+    await expectQuickAnswer(
       'tell application "Terminal" to get name of front window',
-    ]);
-    const millis = performance.now() - start;
-    // Then
-    expect(found.exitCode).toBe(0);
-    expect(found.stdout).toBe("runner — -zsh — 120×30\n");
-    expect(millis).toBeLessThan(10_000);
+      "runner — -zsh — 120×30\n",
+    );
   });
 
   it("an exec that controls System Events answers at once with no dialog", async () => {
     // Given: the Mac from beforeAll
-    // When
-    const start = performance.now();
-    const found = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "osascript",
-      "-e",
+    // When, Then
+    await expectQuickAnswer(
       'tell application "System Events" to get name of first process',
-    ]);
-    const millis = performance.now() - start;
-    // Then
-    expect(found.exitCode).toBe(0);
-    expect(found.stdout).toBe("loginwindow\n");
-    expect(millis).toBeLessThan(10_000);
+      "loginwindow\n",
+    );
   });
 
   it("an exec that controls Finder answers at once with no dialog", async () => {
     // Given: the Mac from beforeAll
-    // When
-    const start = performance.now();
-    const found = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "osascript",
-      "-e",
+    // When, Then
+    await expectQuickAnswer(
       'tell application "Finder" to get name of startup disk',
-    ]);
-    const millis = performance.now() - start;
-    // Then
-    expect(found.exitCode).toBe(0);
-    expect(found.stdout).toBe("Macintosh HD\n");
-    expect(millis).toBeLessThan(10_000);
+      "Macintosh HD\n",
+    );
   });
 });
 
@@ -761,20 +698,14 @@ describe("Namespace macOS Recording on a fresh Mac", () => {
   });
 
   afterAll(async () => {
-    if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      await runCli(env, ["delete", id]);
-      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
-    }
+    await deleteLiveSandbox(env, id);
     cleanupEnvs();
   });
 
   it("an 8-mark record stop on a fresh Mac saves every Proof screenshot", async () => {
     // Given: the fresh Mac from beforeAll
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
     // When
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { dir, out } = await startRecording(env, id);
     for (let n = 1; n <= 8; n++) {
       const marked = await runCli(env, ["mark", id, `step ${n}: look`]);
       expect(marked.exitCode).toBe(0);
@@ -807,10 +738,7 @@ describe("Namespace macOS Recording", () => {
   });
 
   afterAll(async () => {
-    if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      await runCli(env, ["delete", id]);
-      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
-    }
+    await deleteLiveSandbox(env, id);
     cleanupEnvs();
   });
 
@@ -841,22 +769,10 @@ describe("Namespace macOS Recording", () => {
 
   it("record stop on a Mac downloads a 1440x972 H.264 MP4 with the index first and a caption bar", async () => {
     // Given: the Mac from beforeAll
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
     // When
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { out } = await startRecording(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
-    await runCli(env, [
-      "click",
-      id,
-      "640",
-      "400",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickMenu(env, id);
     await setTimeout(2000);
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
@@ -909,24 +825,12 @@ describe("Namespace macOS Recording", () => {
 
   it("each mark on a Mac saves a 1280x800 Proof screenshot", async () => {
     // Given: the Mac from beforeAll
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
     // When
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { dir, out } = await startRecording(env, id);
     await setTimeout(1000);
     await runCli(env, ["mark", id, "step 1: look"]);
     await setTimeout(1000);
-    await runCli(env, [
-      "click",
-      id,
-      "640",
-      "400",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickMenu(env, id);
     await runCli(env, ["mark", id, "step 2: look"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await setTimeout(1000);
@@ -1013,10 +917,7 @@ describe("Namespace macOS Recording", () => {
 
   it("record stop names a capture that stopped during the walk", async () => {
     // Given: a Recording on the Mac of the describe
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { dir, out } = await startRecording(env, id);
     await setTimeout(2000);
     await runCli(env, ["exec", id, "--", "pkill", "-9", "-x", "ffmpeg"]);
     // When
@@ -1037,10 +938,7 @@ describe("Namespace macOS Recording", () => {
 
   it("record stop names a stalled capture", async () => {
     // Given: a Recording on the Mac of the describe
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { out } = await startRecording(env, id);
     await setTimeout(2000);
     await runCli(env, ["exec", id, "--", "pkill", "-STOP", "-x", "ffmpeg"]);
     await setTimeout(8000);
@@ -1073,23 +971,11 @@ describe("Namespace macOS Recording", () => {
   it("a clock step during a Mac Recording is not a stall", async () => {
     // Given: a Recording on the Mac of the describe, with the clock
     // stepped 30 s forward in the middle of it
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { out } = await startRecording(env, id);
     let stepped = false;
     try {
       await runCli(env, ["mark", id, "step 1: open the menu"]);
-      await runCli(env, [
-        "click",
-        id,
-        "640",
-        "400",
-        "--button",
-        "right",
-        "--pace",
-        "fast",
-      ]);
+      await rightClickMenu(env, id);
       await setTimeout(2000);
       await stepClock(30);
       stepped = true;
@@ -1116,16 +1002,7 @@ describe("Namespace macOS Recording", () => {
     let stepped = false;
     try {
       await runCli(env, ["mark", id, "step 1: open the menu"]);
-      await runCli(env, [
-        "click",
-        id,
-        "640",
-        "400",
-        "--button",
-        "right",
-        "--pace",
-        "fast",
-      ]);
+      await rightClickMenu(env, id);
       await setTimeout(2000);
       await stepClock(30);
       stepped = true;
@@ -1160,14 +1037,11 @@ describe("Namespace macOS Recording", () => {
 
   it("record stop names an alert on screen", async () => {
     // Given: a Recording on the Mac of the describe
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
     const replayd =
       "/Users/runner/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist";
     const hint =
       "/usr/libexec/sshd-keygen-wrapper.kScreenCapturePrivacyHintDate";
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { out } = await startRecording(env, id);
     await setTimeout(2000);
     try {
       await runCli(env, [
@@ -1208,24 +1082,12 @@ describe("Namespace macOS Recording", () => {
   it("a Wait mark on a Mac puts its reason on the label", async () => {
     // Given: the Mac from beforeAll; last so the recordings/<n> probes in
     // the earlier tests keep their numbers.
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const out = join(dir, "proof.mp4");
     // When
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { out } = await startRecording(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await setTimeout(6000);
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
-    await runCli(env, [
-      "click",
-      id,
-      "640",
-      "400",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickMenu(env, id);
     await setTimeout(1000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await setTimeout(1000);
@@ -1247,9 +1109,7 @@ describe("Namespace macOS Recording", () => {
 
   it("every action takes --mark on a Mac", async () => {
     // Given: the Mac of this block
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode, started.stderr).toBe(0);
+    const { dir, out } = await startRecording(env, id);
     const steps = [
       ["click", id, "640", "400", "--mark", "step 1: click"],
       ["key", id, "Escape", "--mark", "step 2: key"],
@@ -1269,7 +1129,7 @@ describe("Namespace macOS Recording", () => {
       "stop",
       id,
       "--out",
-      join(dir, "proof.mp4"),
+      out,
       "--json",
     ]);
     // Then
@@ -1309,10 +1169,7 @@ describe("Namespace macOS Secrets", () => {
   });
 
   afterAll(async () => {
-    if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      await runCli(env, ["delete", id]);
-      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
-    }
+    await deleteLiveSandbox(env, id);
     cleanupEnvs();
   });
 
@@ -1396,13 +1253,7 @@ describe("Namespace macOS Provider at 6x14", () => {
         expect(result.exitCode).toBe(0);
         expect(cpus.stdout).toBe("6\n");
       } finally {
-        if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-          await runCli(env, ["delete", id]);
-          await destroyHost(
-            id.split(":").at(-2) ?? "",
-            id.split(":").at(-1) ?? "",
-          );
-        }
+        await deleteLiveSandbox(env, id);
       }
     } finally {
       cleanupEnvs();
@@ -1415,10 +1266,7 @@ describe("Namespace macOS Setup env", () => {
   let id: string;
 
   afterAll(async () => {
-    if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      await runCli(env, ["delete", id]);
-      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
-    }
+    await deleteLiveSandbox(env, id);
     cleanupEnvs();
   });
 
