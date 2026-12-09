@@ -115,6 +115,9 @@ describe("Namespace Provider", () => {
     // Then
     expect(created.exitCode).toBe(0);
     expect(created.stdout).toMatch(/^ns:[a-z0-9]+:[a-z0-9]+\n$/);
+    expect(created.stderr).toContain(
+      "proofbox: checking the Namespace token is out of reach\n",
+    );
     expect(dimensions.stdout).toContain("1440x900 pixels");
     expect(chromium.stdout).toMatch(/^Chromium \d+\./);
   });
@@ -243,18 +246,6 @@ describe("Namespace Provider", () => {
     expect(whoami.exitCode).toBe(0);
   });
 
-  it("create on a real host passes both token checks", async () => {
-    // Given: a real account
-    const env = makeEnv({ docker: true, namespace: true });
-    // When
-    const created = await create(env);
-    // Then
-    expect(created.exitCode).toBe(0);
-    expect(created.stderr).toContain(
-      "proofbox: checking the Namespace token is out of reach\n",
-    );
-  });
-
   it("a warm exec takes under 2 s", async () => {
     // Given: a created ns: Sandbox whose Keeper already holds the link
     const env = makeEnv({ docker: true, namespace: true });
@@ -271,31 +262,34 @@ describe("Namespace Provider", () => {
     expect(millis).toBeLessThan(2000);
   });
 
-  it("create with no --size makes a 4x8 host", async () => {
-    // Given: a real account
-    const env = makeEnv({ docker: true, namespace: true });
-    // When
-    const created = await create(env);
-    const host = created.stdout.trim().split(":").at(-1) ?? "";
-    // Then
-    const entry = (await liveInstances()).find((item) => item.id === host);
-    expect(entry?.shape?.virtualCpu).toBe(4);
-    expect(entry?.shape?.memoryMegabytes).toBe(8192);
-    expect(entry?.shape?.machineArch).toBe("amd64");
-    expect(entry?.shape?.os).toBe("linux");
-  });
-
-  it("create --size 8x16 makes an 8x16 host", async () => {
-    // Given: a real account
-    const env = makeEnv({ docker: true, namespace: true });
-    // When
-    const created = await create(env, ["--size", "8x16"]);
-    const host = created.stdout.trim().split(":").at(-1) ?? "";
-    // Then
-    const entry = (await liveInstances()).find((item) => item.id === host);
-    expect(entry?.shape?.virtualCpu).toBe(8);
-    expect(entry?.shape?.memoryMegabytes).toBe(16384);
-  });
+  for (const { name, args, cpu, mem } of [
+    {
+      name: "create with no --size makes a 4x8 host",
+      args: [],
+      cpu: 4,
+      mem: 8192,
+    },
+    {
+      name: "create --size 8x16 makes an 8x16 host",
+      args: ["--size", "8x16"],
+      cpu: 8,
+      mem: 16384,
+    },
+  ]) {
+    it(name, async () => {
+      // Given: a real account
+      const env = makeEnv({ docker: true, namespace: true });
+      // When
+      const created = await create(env, args);
+      const host = created.stdout.trim().split(":").at(-1) ?? "";
+      // Then
+      const entry = (await liveInstances()).find((item) => item.id === host);
+      expect(entry?.shape?.virtualCpu).toBe(cpu);
+      expect(entry?.shape?.memoryMegabytes).toBe(mem);
+      expect(entry?.shape?.machineArch).toBe("amd64");
+      expect(entry?.shape?.os).toBe("linux");
+    });
+  }
 
   it("a command killed for memory on 4x8 says Try --size 8x16", async () => {
     // Given: a 4x8 Sandbox (container limit 7 GB)
