@@ -3,13 +3,13 @@ import { pushedDeadline, pushInterval } from "./deadline.ts";
 import type {
   LinkDroppedError,
   ProviderError,
-  ProviderUnavailableError,
   SandboxGoneError,
 } from "./errors.ts";
 import type {
   Connection,
   ExecEvent,
   ExecOptions,
+  ExecStream,
   SandboxCallError,
   SandboxInfo,
 } from "./provider.ts";
@@ -39,13 +39,7 @@ export interface Transport {
   readonly call: (
     argv: ReadonlyArray<string>,
     options?: ExecOptions,
-  ) => Stream.Stream<
-    ExecEvent,
-    | ProviderError
-    | ProviderUnavailableError
-    | SandboxGoneError
-    | LinkDroppedError
-  >;
+  ) => ExecStream;
   readonly gone: () => SandboxGoneError;
   readonly fail: (reason: string) => ProviderError;
   // The host side of each Deadline push, for a Provider whose Sandbox lives

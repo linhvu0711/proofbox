@@ -27,7 +27,7 @@ import {
 } from "../errors.ts";
 import { writeKeeperLog } from "../keeper/keeper-log.ts";
 import { type KeeperPaths, runtimeDir } from "../keeper/paths.ts";
-import type { ExecEvent, ExecOptions, SandboxRef } from "../provider.ts";
+import type { ExecOptions, ExecStream, SandboxRef } from "../provider.ts";
 import { shellJoin } from "../shell.ts";
 import type {
   ApiError,
@@ -55,16 +55,7 @@ export interface Link {
     HostResult,
     ProviderError | ProviderUnavailableError | SandboxGoneError
   >;
-  readonly stream: (
-    commandLine: string,
-    options?: ExecOptions,
-  ) => Stream.Stream<
-    ExecEvent,
-    | ProviderError
-    | ProviderUnavailableError
-    | SandboxGoneError
-    | LinkDroppedError
-  >;
+  readonly stream: (commandLine: string, options?: ExecOptions) => ExecStream;
 }
 
 type LinkUp = Effect.Effect<

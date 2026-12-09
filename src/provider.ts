@@ -12,6 +12,7 @@ import {
 import type { Transport } from "./command-checks.ts";
 import {
   type BadLoginsFileError,
+  type LinkDroppedError,
   type LoginExpiredError,
   type MacPrepareError,
   MissingCapabilityError,
@@ -166,6 +167,11 @@ export type ExecEvent =
 export interface ExecOptions {
   readonly stdin?: Stream.Stream<Uint8Array, ProviderError>;
 }
+
+export type ExecStream = Stream.Stream<
+  ExecEvent,
+  ProviderError | ProviderUnavailableError | SandboxGoneError | LinkDroppedError
+>;
 
 // What a read or a Deadline push of one Sandbox can fail with.
 export type SandboxCallError =
