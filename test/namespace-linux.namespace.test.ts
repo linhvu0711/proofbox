@@ -9,7 +9,11 @@ import {
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
-import { destroyHost } from "./support/namespace-live.ts";
+import {
+  deleteLiveSandbox,
+  expectCatsUnder10s,
+  expectQuietExec,
+} from "./support/namespace-live.ts";
 
 // Real Namespace hosts cost money, so the describe makes one Linux host,
 // shares it, and deletes it.
@@ -32,37 +36,18 @@ describe("Namespace Linux Provider over sshd", () => {
   });
 
   afterAll(async () => {
-    if (/^ns:[a-z0-9]+:[a-z0-9]+$/.test(id)) {
-      await runCli(env, ["delete", id]);
-      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
-    }
+    await deleteLiveSandbox(env, id);
     cleanupEnvs();
   });
 
   it("cat of a 3.1 MB file ends 25 times in a row", async () => {
     // Given: the host from beforeAll and 3100000 ASCII bytes in /tmp/big
-    const written = await runCli(env, [
-      "exec",
-      id,
-      "--",
-      "sh",
-      "-c",
-      "head -c 2325000 /dev/urandom | base64 | tr -d '\\n' > /tmp/big",
-    ]);
-    expect(written.exitCode, written.stderr).toBe(0);
-    // When
-    for (let n = 0; n < 25; n++) {
-      const start = performance.now();
-      const found = await runCli(env, ["exec", id, "--", "cat", "/tmp/big"], {
-        maxBuffer: 8 * 1024 * 1024,
-        timeout: 40_000,
-      });
-      const millis = performance.now() - start;
-      // Then
-      expect(found.exitCode, found.stderr).toBe(0);
-      expect(found.stdout.length).toBe(3100000);
-      expect(millis).toBeLessThan(10000);
-    }
+    // When, Then
+    await expectCatsUnder10s(env, id, {
+      bytes: 2325000,
+      length: 3100000,
+      timeout: 40_000,
+    });
   });
 
   it("record stop after 25 Step marks gets its Proof video with no stall line", async () => {
@@ -127,15 +112,7 @@ describe("Namespace Linux Provider over sshd", () => {
 
   it("a quiet 600 s exec on Linux ends with exit 0", async () => {
     // Given: the host from beforeAll
-    // When
-    const start = performance.now();
-    const found = await runCli(env, ["exec", id, "--", "sleep", "600"], {
-      timeout: 700_000,
-    });
-    const millis = performance.now() - start;
-    // Then
-    expect(found.exitCode).toBe(0);
-    expect(millis).toBeGreaterThanOrEqual(600000);
-    expect(millis).toBeLessThan(660000);
+    // When, Then
+    await expectQuietExec(env, id);
   }, 720_000);
 });

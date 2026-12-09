@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -9,7 +9,6 @@ import {
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type CliEnv,
@@ -20,12 +19,14 @@ import {
   trackTempDir,
 } from "./support/cli.ts";
 import {
-  destroyHost,
+  deleteLiveSandbox,
+  expectWarmExec,
+  isPrivateAddress,
   liveInstances,
+  refusesAfterExit,
   snapshotExpiry,
+  startLive,
 } from "./support/namespace-live.ts";
-
-const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -69,8 +70,7 @@ describe("Namespace Provider", () => {
 
   afterEach(async () => {
     for (const { env, id } of hosts.splice(0)) {
-      await runCli(env, ["delete", id]);
-      await destroyHost(id.split(":").at(-2) ?? "", id.split(":").at(-1) ?? "");
+      await deleteLiveSandbox(env, id);
     }
     cleanupEnvs();
   });
@@ -251,15 +251,8 @@ describe("Namespace Provider", () => {
     const env = makeEnv({ docker: true, namespace: true });
     const created = await create(env);
     const id = created.stdout.trim();
-    const cold = await runCli(env, ["exec", id, "--", "true"]);
-    // When
-    const start = performance.now();
-    const warm = await runCli(env, ["exec", id, "--", "true"]);
-    const millis = performance.now() - start;
-    // Then
-    expect(cold.exitCode).toBe(0);
-    expect(warm.exitCode).toBe(0);
-    expect(millis).toBeLessThan(2000);
+    // When, Then
+    await expectWarmExec(env, id);
   });
 
   for (const { name, args, cpu, mem } of [
@@ -374,30 +367,11 @@ describe("Namespace Provider", () => {
     const created = await create(env);
     const id = created.stdout.trim();
     // When: `live` as a child; read its first two stdout lines
-    const child = spawn(process.execPath, ["src/main.ts", "live", id], {
-      cwd: repoRoot,
-      env: { ...process.env, ...env.env },
-    });
+    const { child, lines } = startLive(env, id);
     let port = 0;
     try {
-      const lines = await new Promise<string[]>((resolve, reject) => {
-        let text = "";
-        child.stdout.on("data", (chunk: Buffer) => {
-          text += chunk.toString("utf8");
-          const found = text.split("\n").filter((line) => line !== "");
-          if (found.length >= 2) {
-            resolve(found.slice(0, 2));
-          }
-        });
-        child.on("exit", (code) =>
-          reject(new Error(`live exited ${code}: ${text}`)),
-        );
-      });
       // Then
-      const [address, passwordLine] = lines;
-      if (address === undefined || passwordLine === undefined) {
-        throw new Error(`live printed ${lines.length} lines, want 2`);
-      }
+      const [address, passwordLine] = await lines;
       expect(address).toMatch(/^127\.0\.0\.1:\d+$/);
       expect(passwordLine).toMatch(/^password [a-z0-9]{8}$/);
       port = Number(address.split(":")[1]);
@@ -414,16 +388,7 @@ describe("Namespace Provider", () => {
       child.kill("SIGINT");
     }
     // And after SIGINT the child exits and the address refuses a connection
-    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    const closed = await new Promise<boolean>((resolve) => {
-      const socket = connect(port, "127.0.0.1");
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(false);
-      });
-      socket.once("error", () => resolve(true));
-    });
-    expect(closed).toBe(true);
+    expect(await refusesAfterExit(child, port)).toBe(true);
   });
 
   it("the host has only a private address and no ingress", async () => {
@@ -433,23 +398,9 @@ describe("Namespace Provider", () => {
     const id = created.stdout.trim();
     const host = id.split(":").at(-1) ?? "";
     const stem = id.slice("ns:".length);
-    const child = spawn(process.execPath, ["src/main.ts", "live", id], {
-      cwd: repoRoot,
-      env: { ...process.env, ...env.env },
-    });
+    const { child, lines } = startLive(env, id);
     try {
-      await new Promise<void>((resolve, reject) => {
-        let text = "";
-        child.stdout.on("data", (chunk: Buffer) => {
-          text += chunk.toString("utf8");
-          if (text.split("\n").filter((line) => line !== "").length >= 2) {
-            resolve();
-          }
-        });
-        child.on("exit", (code) =>
-          reject(new Error(`live exited ${code}: ${text}`)),
-        );
-      });
+      await lines;
       // When
       const entry = (await liveInstances()).find((item) => item.id === host);
       const ctl = join(env.runtime, `ns-${stem}.ctl`);
@@ -489,15 +440,11 @@ describe("Namespace Provider", () => {
           return address;
         },
       );
-      const isPrivate = (address: string) =>
-        address.startsWith("10.") ||
-        /^172\.(1[6-9]|2[0-9]|3[01])\./.test(address) ||
-        address.startsWith("192.168.");
       expect(addresses.length).toBeGreaterThan(0);
       // eth0 sits in 10.0.0.0/30; docker0 adds 172.16.0.0/12 — all private,
       // nothing public (the point of the check).
       for (const address of addresses) {
-        expect(isPrivate(address)).toBe(true);
+        expect(isPrivateAddress(address)).toBe(true);
       }
     } finally {
       child.kill("SIGINT");
