@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +11,12 @@ import {
   makeSandbox,
   runCli,
 } from "./support/cli.ts";
+import {
+  containerOf,
+  docker,
+  removeContainers,
+  sandboxUptime,
+} from "./support/docker.ts";
 import { readXev, startXev, type XevEvent } from "./support/xev.ts";
 
 const LETTERS_59 =
@@ -29,28 +34,13 @@ const letterGap = (events: ReadonlyArray<XevEvent>) => {
   return { count: keys.length, gap: (last - first) / (keys.length - 1) };
 };
 
-const docker = (args: ReadonlyArray<string>): Promise<string> =>
-  new Promise((resolve, reject) => {
-    execFile("docker", args, (error, stdout, stderr) => {
-      if (error === null) {
-        resolve(stdout);
-      } else {
-        reject(new Error(stderr.trim() || stdout.trim() || error.message));
-      }
-    });
-  });
-
 describe("Pixel actions", () => {
   const containers: string[] = [];
 
   afterEach(async () => {
-    for (const name of containers.splice(0)) {
-      await docker(["rm", "-f", name]).catch(() => {});
-    }
+    await removeContainers(containers);
     cleanupEnvs();
   });
-
-  const containerOf = (id: string) => `proofbox-${id.slice("docker:".length)}`;
 
   const create = async (env: CliEnv) => {
     const id = await makeSandbox(env, "docker");
@@ -555,22 +545,7 @@ describe("Pixel actions", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
-    const uptime = async () =>
-      Number(
-        (
-          await runCli(env, [
-            "exec",
-            id,
-            "--",
-            "cut",
-            "-d",
-            " ",
-            "-f1",
-            "/proc/uptime",
-          ])
-        ).stdout,
-      );
-    const startSec = await uptime();
+    const startSec = await sandboxUptime(env, id);
     // When
     for (const argv of [
       ["screenshot", id, "--out", join(dir, "a.png")],
@@ -585,7 +560,7 @@ describe("Pixel actions", () => {
       const result = await runCli(env, args);
       expect(result.exitCode).toBe(0);
     }
-    const endSec = await uptime();
+    const endSec = await sandboxUptime(env, id);
     const cat = await runCli(env, [
       "exec",
       id,

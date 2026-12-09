@@ -35,19 +35,14 @@ import {
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
+import {
+  containerOf,
+  docker,
+  removeContainers,
+  removeImage,
+} from "./support/docker.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-
-const docker = (args: ReadonlyArray<string>): Promise<string> =>
-  new Promise((resolve, reject) => {
-    execFile("docker", args, (error, stdout, stderr) => {
-      if (error === null) {
-        resolve(stdout);
-      } else {
-        reject(new Error(stderr.trim() || stdout.trim() || error.message));
-      }
-    });
-  });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -91,17 +86,13 @@ describe("Docker Provider", () => {
   const tamperedTag = "proofbox-test-tampered:1";
 
   afterAll(async () => {
-    await docker(["image", "rm", "-f", tamperedTag]).catch(() => {});
+    await removeImage(tamperedTag);
   });
 
   afterEach(async () => {
-    for (const name of containers.splice(0)) {
-      await docker(["rm", "-f", name]).catch(() => {});
-    }
+    await removeContainers(containers);
     cleanupEnvs();
   });
-
-  const containerOf = (id: string) => `proofbox-${id.slice("docker:".length)}`;
 
   const create = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {
     const id = await makeSandbox(env, "docker", extra);
@@ -546,7 +537,7 @@ describe("Docker Provider", () => {
       expect(found).toBe("clean\n");
       expect(inspected).not.toContain("tok-5f2a9c");
     } finally {
-      await docker(["image", "rm", tag]).catch(() => {});
+      await removeImage(tag);
     }
   });
 });

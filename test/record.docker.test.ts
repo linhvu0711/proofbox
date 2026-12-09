@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,19 +11,13 @@ import {
   makeSandbox,
   runCli,
 } from "./support/cli.ts";
+import {
+  containerOf,
+  removeContainers,
+  sandboxUptime,
+} from "./support/docker.ts";
 import { startFlicker, startNoise } from "./support/noise.ts";
 import { readXev, startXev } from "./support/xev.ts";
-
-const docker = (args: ReadonlyArray<string>): Promise<string> =>
-  new Promise((resolve, reject) => {
-    execFile("docker", args, (error, stdout, stderr) => {
-      if (error === null) {
-        resolve(stdout);
-      } else {
-        reject(new Error(stderr.trim() || stdout.trim() || error.message));
-      }
-    });
-  });
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
@@ -32,13 +25,9 @@ describe("Recording and the Proof video", () => {
   const containers: string[] = [];
 
   afterEach(async () => {
-    for (const name of containers.splice(0)) {
-      await docker(["rm", "-f", name]).catch(() => {});
-    }
+    await removeContainers(containers);
     cleanupEnvs();
   });
-
-  const containerOf = (id: string) => `proofbox-${id.slice("docker:".length)}`;
 
   const create = async (env: CliEnv) => {
     const id = await makeSandbox(env, "docker");
@@ -1045,25 +1034,10 @@ describe("Recording and the Proof video", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     await runCli(env, ["record", "start", id]);
-    const uptime = async () =>
-      Number(
-        (
-          await runCli(env, [
-            "exec",
-            id,
-            "--",
-            "cut",
-            "-d",
-            " ",
-            "-f1",
-            "/proc/uptime",
-          ])
-        ).stdout,
-      );
-    const before = await uptime();
+    const before = await sandboxUptime(env, id);
     // When
     const marked = await runCli(env, ["mark", id, "step 1: look"]);
-    const after = await uptime();
+    const after = await sandboxUptime(env, id);
     // Then
     expect(marked.exitCode, marked.stderr).toBe(0);
     const cat = await runCli(env, [
