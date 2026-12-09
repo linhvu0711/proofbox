@@ -212,10 +212,6 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
   The base image version is a hash of the files in `images/linux/`, so only a pinned `FROM` makes a new Debian a new version.
 - User code runs as `app`. Only `init.sh` runs as root, to set up the Sandbox and watch the Deadline. (docker-best-practices)
 
-## By folder
-
-- `src/namespace/namespace-signin.ts`: the only file that names the private `nsl.signin.*` API, and it exports only functions, so a change on Namespace's side is a one-file fix. [biome, after #310]
-
 ## Not covered
 
 - HTTP API shape: proofbox has no HTTP API. Its API is the CLI, under "API shape".

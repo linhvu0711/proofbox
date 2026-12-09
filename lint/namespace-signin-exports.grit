@@ -1,0 +1,14 @@
+language js
+
+or {
+  `export const $name = $value`,
+  `export let $name = $value`,
+  `export var $name = $value`
+} where {
+  $value <: not or {
+    `Effect.fn($_)($_)`,
+    JsArrowFunctionExpression(),
+    JsFunctionExpression()
+  },
+  register_diagnostic(span=$name, message="src/namespace/namespace-signin.ts exports only functions, so a change on Namespace's side is a one-file fix.")
+}
