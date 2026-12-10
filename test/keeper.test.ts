@@ -22,10 +22,10 @@ import {
   Effect,
   Exit,
   Fiber,
+  Queue,
   Ref,
   Stream,
   TestClock,
-  TestServices,
 } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { CliOutput } from "../src/cli-output.ts";
@@ -50,12 +50,8 @@ import {
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
-import { withCall } from "./support/connection.ts";
-import {
-  eventually,
-  keeperClientLayers,
-  startKeeper,
-} from "./support/keeper.ts";
+import { commandOf, withCall } from "./support/connection.ts";
+import { keeperClientLayers, startKeeper } from "./support/keeper.ts";
 import { CapturedOutput } from "./support/output.ts";
 import { fakeSandbox, providerEntry } from "./support/providers.ts";
 import { folderHolds, untilFile, watchKeepers } from "./support/wait.ts";
@@ -111,7 +107,10 @@ const fakeKeeper = Effect.fn("keeperTest.fakeKeeper")(function* (
 // A fake Sandbox made at t=0, and a Provider that counts the `get` and
 // `extend` calls made to it from the CLI side in `calls`, and the Keeper's
 // own reads of the Sandbox over its Connection (the gone-watch) in
-// `watched`. The first `linkLostReads` gone-watch reads fail link-lost.
+// `watched`, each also offered to `watchReads`. The first `linkLostReads`
+// gone-watch reads fail link-lost. A command that holds `nap` succeeds
+// `napStarted` when its call starts and `napEnded` once the call and its
+// process have ended.
 const countedSandbox = (
   env: { root: string; runtime: string },
   options: SandboxOptions = {},
@@ -124,6 +123,9 @@ const countedSandbox = (
     );
     const calls = { get: 0, extend: 0 };
     const watched = { get: 0, extend: 0 };
+    const watchReads = yield* Queue.unbounded<number>();
+    const napStarted = yield* Deferred.make<void>();
+    const napEnded = yield* Deferred.make<void>();
     const linux = fake.offers.linux;
     const counted: Provider = {
       ...fake,
@@ -148,9 +150,19 @@ const countedSandbox = (
         }),
       connect: (ref) =>
         Effect.map(fake.connect(ref), (connection) => ({
-          ...connection,
+          ...withCall(connection, (argv, options) =>
+            commandOf(argv).includes(nap)
+              ? connection.transport
+                  .call(argv, options)
+                  .pipe(
+                    Stream.onStart(Deferred.succeed(napStarted, undefined)),
+                    Stream.ensuring(Deferred.succeed(napEnded, undefined)),
+                  )
+              : connection.transport.call(argv, options),
+          ),
           get: Effect.suspend(() => {
             watched.get += 1;
+            Queue.unsafeOffer(watchReads, watched.get);
             return watched.get <= (options.linkLostReads ?? 0)
               ? Effect.fail(
                   new ProviderUnavailableError({
@@ -173,6 +185,9 @@ const countedSandbox = (
       name: info.name,
       calls,
       watched,
+      watchReads,
+      napStarted,
+      napEnded,
       counted,
     };
   });
@@ -193,6 +208,9 @@ const warmKeeper = (
       name: sandbox.name,
       calls: sandbox.calls,
       watched: sandbox.watched,
+      watchReads: sandbox.watchReads,
+      napStarted: sandbox.napStarted,
+      napEnded: sandbox.napEnded,
       layers,
     };
   });
@@ -315,7 +333,7 @@ const stalledDesktopCall = Effect.fn("keeperTest.stalledDesktopCall")(
         },
       ).pipe(Effect.provide(keeper.layers), Effect.flip),
     );
-    yield* eventually(running(`sleep ${nap}`));
+    yield* Deferred.await(keeper.napStarted);
     yield* sleepsNear(720_000);
     return { keeper, caller };
   },
@@ -925,11 +943,10 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given
         const keeper = yield* warmKeeper(env);
-        yield* TestServices.provideLive(Effect.sleep("200 millis"));
         const before = keeper.watched.get;
         // When
         yield* TestClock.adjust("2 seconds");
-        yield* eventually(Effect.sync(() => keeper.watched.get >= 1));
+        yield* Queue.take(keeper.watchReads);
         // Then
         expect([before, keeper.watched.get]).toEqual([0, 1]);
       }).pipe(runtimeConfig(env));
@@ -947,11 +964,12 @@ describe("Keeper", () => {
           provider: "fake",
           name: keeper.name,
         }).pipe(Effect.provide(NodeContext.layer));
-        yield* TestServices.provideLive(Effect.sleep("200 millis"));
-        // When
+        // When: the failed read, then the next one, which only a Keeper
+        // that kept watching makes
         yield* TestClock.adjust("2 seconds");
-        yield* eventually(Effect.sync(() => keeper.watched.get >= 1));
-        yield* TestServices.provideLive(Effect.sleep("200 millis"));
+        yield* Queue.take(keeper.watchReads);
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(keeper.watchReads);
         // Then: the Keeper still answers (checked first, as a client with no
         // Keeper would wait to start one), and it runs the next exec
         expect(yield* keeperAnswers(socket)).toBe(true);
@@ -1415,10 +1433,10 @@ describe("Keeper", () => {
             ),
           ).pipe(Effect.provide(keeper.layers)),
         );
-        yield* eventually(running(`sleep ${nap}`));
+        yield* Deferred.await(keeper.napStarted);
         // When: the Caller leaves, as Ctrl-C does
         yield* Fiber.interrupt(caller);
-        yield* eventually(Effect.map(running(`sleep ${nap}`), (on) => !on));
+        yield* Deferred.await(keeper.napEnded);
         yield* TestClock.adjust("14 minutes");
         // Then
         expect({
@@ -1433,11 +1451,11 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a helper call that runs for a minute through a warm Keeper
-      const { caller } = yield* stalledDesktopCall(env, "click");
+      const { keeper, caller } = yield* stalledDesktopCall(env, "click");
       // When: its time limit passes
       yield* TestClock.adjust("121 seconds");
       yield* Fiber.join(caller);
-      yield* eventually(Effect.map(running(`sleep ${nap}`), (on) => !on));
+      yield* Deferred.await(keeper.napEnded);
       // Then
       expect(yield* running(`sleep ${nap}`)).toBe(false);
     }).pipe(runtimeConfig(env));
@@ -1457,13 +1475,7 @@ describe("Keeper", () => {
         yield* TestClock.adjust("121 seconds");
         yield* Fiber.join(caller);
         const log = join(env.runtime, `fake-${keeper.name}.log`);
-        yield* eventually(
-          Effect.sync(
-            () =>
-              existsSync(log) &&
-              readFileSync(log, "utf8").includes("exec sleep"),
-          ),
-        );
+        yield* untilFile(log, (text) => text?.includes("exec sleep") === true);
         // Then
         expect(readFileSync(log, "utf8")).toMatch(/ exec sleep .* gave up\n$/);
       }).pipe(runtimeConfig(env));

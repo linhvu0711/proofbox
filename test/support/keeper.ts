@@ -1,5 +1,5 @@
 import { NodeContext } from "@effect/platform-node";
-import { Deferred, Effect, Fiber, Layer, TestServices } from "effect";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import { runKeeper } from "../../src/keeper/keeper.ts";
 import { KeeperClient } from "../../src/keeper/keeper-client.ts";
 import { Progress } from "../../src/progress.ts";
@@ -55,11 +55,3 @@ export const startKeeper = Effect.fn("keeper.startKeeper")(function* (
   );
   return keeperClientLayers(provider);
 });
-
-// Waits, on the real clock, until `check` holds or about 5 s pass.
-export const eventually = (check: Effect.Effect<boolean>) =>
-  Effect.gen(function* () {
-    for (let i = 0; i < 250 && !(yield* check); i++) {
-      yield* TestServices.provideLive(Effect.sleep("20 millis"));
-    }
-  });

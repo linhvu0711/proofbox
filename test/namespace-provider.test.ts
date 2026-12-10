@@ -21,6 +21,7 @@ import {
   Fiber,
   Layer,
   Option,
+  Queue,
   Redacted,
   Ref,
   Stream,
@@ -64,7 +65,7 @@ import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
 import { cleanupEnvs } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
 import { runOnFakeNamespace } from "./support/fake-namespace-api.ts";
-import { eventually, startKeeper } from "./support/keeper.ts";
+import { startKeeper } from "./support/keeper.ts";
 import {
   callLines,
   fakeNamespaceApi,
@@ -2261,10 +2262,12 @@ const stderrEvent = (text: string): ExecEvent => ({
 // with the checks' start mark, a trailer, and exit 0, unless the test
 // gives its own answer, which can read the API calls so far. Each API call
 // lands in `calls`, an `extend` with its seconds, and each detached spawn
-// in `spawned`.
+// in `spawned`. Each `extend` is also offered to `extended`, and each link
+// command line to `ran`, for a test that waits for one.
 const warmNamespace = (
   answer: (
     calls: Ref.Ref<ReadonlyArray<NamespaceCall>>,
+    extended: Queue.Queue<number>,
   ) => Stream.Stream<ExecEvent, ProviderUnavailableError> = () =>
     Stream.fromIterable<ExecEvent>([
       stderrEvent(CHECKS_START),
@@ -2276,14 +2279,22 @@ const warmNamespace = (
     const counts = { run: 0, stream: 0, execStream: 0, execText: 0 };
     const runs: Array<string> = [];
     const spawned: Array<string> = [];
-    const { api, calls } = yield* fakeNamespaceApi({ answers: hostAnswers });
+    const extended = yield* Queue.unbounded<number>();
+    const ran = yield* Queue.unbounded<string>();
+    const { api, calls } = yield* fakeNamespaceApi({
+      answers: {
+        ...hostAnswers,
+        extend: (_region, _instanceId, seconds) =>
+          Queue.offer(extended, seconds),
+      },
+    });
     const dockerFor = (link: Link): DockerClient<SandboxGoneError> => {
       const real = makeDockerClient(nodeExecutor, linkDockerHost(link));
       return {
         ...real,
         execStream: () => {
           counts.execStream += 1;
-          return answer(calls);
+          return answer(calls, extended);
         },
         execText: (container, user, argv) => {
           counts.execText += 1;
@@ -2301,6 +2312,7 @@ const warmNamespace = (
         run: (commandLine) => {
           counts.run += 1;
           runs.push(commandLine);
+          Queue.unsafeOffer(ran, commandLine);
           if (commandLine.includes("/run/proofbox/deadline")) {
             return Effect.succeed(done("900\n"));
           }
@@ -2351,7 +2363,8 @@ const warmNamespace = (
     counts.execStream = 0;
     counts.execText = 0;
     runs.length = 0;
-    return { counts, runs, spawned, calls, layers };
+    yield* Queue.takeAll(ran);
+    return { counts, runs, spawned, calls, extended, ran, layers };
   });
 
 describe("Namespace Provider through the Keeper", () => {
@@ -2375,11 +2388,10 @@ describe("Namespace Provider through the Keeper", () => {
         execText: 0,
       });
       expect(ns.spawned).toEqual([]);
-      const pushed = Effect.map(callLines(ns.calls), (all) =>
-        all.includes("extend us abc123def4567 900"),
+      yield* Queue.take(ns.extended);
+      expect(yield* callLines(ns.calls)).toContain(
+        "extend us abc123def4567 900",
       );
-      yield* eventually(pushed);
-      expect(yield* pushed).toBe(true);
     }).pipe(runtimeConfig("us:abc123def4567")),
   );
 
@@ -2393,13 +2405,9 @@ describe("Namespace Provider through the Keeper", () => {
           Effect.map(callLines(calls), (all) =>
             all.filter((line) => line === "extend us abc123def4567 900"),
           );
-        const ns = yield* warmNamespace((calls) =>
+        const ns = yield* warmNamespace((_calls, extended) =>
           Stream.concat(
-            Stream.execute(
-              eventually(
-                Effect.map(pushes(calls), (lines) => lines.length >= 1),
-              ),
-            ),
+            Stream.execute(Queue.take(extended)),
             Stream.fromIterable<ExecEvent>([
               stderrEvent(CHECKS_START),
               stderrEvent(checksTrailer(0, 0)),
@@ -2409,9 +2417,7 @@ describe("Namespace Provider through the Keeper", () => {
         );
         // When
         yield* execInSandbox(NS_ID, ["true"]).pipe(Effect.provide(ns.layers));
-        yield* eventually(
-          Effect.map(pushes(ns.calls), (lines) => lines.length >= 2),
-        );
+        yield* Queue.take(ns.extended);
         // Then
         expect(yield* pushes(ns.calls)).toEqual([
           "extend us abc123def4567 900",
@@ -2469,9 +2475,12 @@ describe("Namespace Provider through the Keeper", () => {
       const ns = yield* warmNamespace();
       yield* execInSandbox(NS_ID, ["true"]).pipe(Effect.provide(ns.layers));
       const before = ns.runs.length;
+      yield* Queue.takeAll(ns.ran);
       // When
       yield* TestClock.adjust("2 seconds");
-      yield* eventually(Effect.sync(() => ns.runs.length > before));
+      yield* Queue.take(ns.ran).pipe(
+        Effect.repeat({ until: (line) => line.includes("'docker' 'inspect'") }),
+      );
       // Then
       expect(ns.spawned).toEqual([]);
       expect(ns.runs.slice(before).join("\n")).toContain("'docker' 'inspect'");
