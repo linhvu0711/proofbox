@@ -2,6 +2,7 @@ import { FileSystem, type Error as PlatformError } from "@effect/platform";
 import { Effect, Redacted, Schema } from "effect";
 import { withDeadlinePush } from "./deadline.ts";
 import {
+  isSystemError,
   localFailure,
   platformReason,
   SecretsFileLineError,
@@ -16,8 +17,10 @@ import { shellJoin } from "./shell.ts";
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+const SecretName = Schema.String.pipe(Schema.pattern(NAME));
+
 const Secret = Schema.Struct({
-  name: Schema.String.pipe(Schema.pattern(NAME)),
+  name: SecretName,
   value: Schema.RedactedFromSelf(Schema.String),
 });
 type Secret = typeof Secret.Type;
@@ -39,7 +42,7 @@ export const parseEnvLines = Effect.fn("secrets.parseEnvLines")(function* (
     }
     const at = line.indexOf("=");
     const name = line.slice(0, at).trim();
-    if (at === -1 || !NAME.test(name)) {
+    if (at === -1 || !Schema.is(SecretName)(name)) {
       return yield* new SecretsFileLineError({ path, line: lineNumber });
     }
     const rawValue = line.slice(at + 1);
@@ -76,17 +79,16 @@ export const parseEnvLines = Effect.fn("secrets.parseEnvLines")(function* (
 
 const secretsFileError =
   (path: string) => (error: PlatformError.PlatformError) => {
-    switch (error._tag === "SystemError" ? error.reason : undefined) {
-      case "NotFound":
-        return new SecretsFileUnreadableError({ path, reason: "not found" });
-      case "PermissionDenied":
-        return new SecretsFileUnreadableError({
-          path,
-          reason: "is not readable",
-        });
-      default:
-        return localFailure(platformReason(error));
+    if (isSystemError(error, "NotFound")) {
+      return new SecretsFileUnreadableError({ path, reason: "not found" });
     }
+    if (isSystemError(error, "PermissionDenied")) {
+      return new SecretsFileUnreadableError({
+        path,
+        reason: "is not readable",
+      });
+    }
+    return localFailure(platformReason(error));
   };
 
 export const readSecretsFile = Effect.fn("secrets.readSecretsFile")(function* (

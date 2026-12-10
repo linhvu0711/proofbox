@@ -8,8 +8,9 @@ import {
   Either,
   Option,
   Schedule,
+  Schema,
 } from "effect";
-import { ProviderError, platformReason } from "./errors.ts";
+import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
 import { ownStart, runtimeDir, stillRuns } from "./keeper/paths.ts";
 import {
@@ -21,6 +22,8 @@ import {
 import { envToken, envTokenName } from "./login/provider-login.ts";
 import type { Provider } from "./provider.ts";
 import { formatSandboxId } from "./sandbox-id.ts";
+
+const PidText = Schema.String.pipe(Schema.pattern(/^\d+$/));
 
 const runtimeEntries = Effect.fn("localSandboxes.runtimeEntries")(function* (
   prefix: string,
@@ -129,7 +132,7 @@ const liveCreates = Effect.fn("localSandboxes.liveCreates")(function* (
   const live: Array<string> = [];
   for (const mark of marks) {
     const [pid = "", started = ""] = mark.text.split("\n");
-    if (!/^\d+$/.test(pid)) {
+    if (!Schema.is(PidText)(pid)) {
       continue;
     }
     // With no start time to compare, a process id this user runs counts:
@@ -293,7 +296,7 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
         failures.push({
           _tag: "DeleteFailed",
           id,
-          reason: result.left.message,
+          reason: causeText(result.left),
         });
       }
     }
@@ -369,7 +372,7 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
     : [];
   const unchecked = Either.isRight(listed)
     ? listed.right.unreached
-    : [{ where: provider.name, reason: listed.left.message }];
+    : [{ where: provider.name, reason: causeText(listed.left) }];
   for (const miss of unchecked) {
     failures.push({
       _tag: "Unchecked",

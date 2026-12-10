@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { Effect } from "effect";
+import { Effect, ParseResult, Schema } from "effect";
 import {
   BadSandboxIdError,
   NoRegionError,
@@ -13,21 +13,40 @@ const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 export const makeSandboxName = (length = 6) =>
   Array.from({ length }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
 
+// The name `makeSandboxName` makes.
+export const MadeSandboxName = Schema.String.pipe(
+  Schema.pattern(/^[a-z0-9]{6}$/),
+);
+
 // <provider>:<name>, with an optional <region> between for a Provider
 // whose names are regional.
 const ID_PATTERN =
   /^([a-z][a-z0-9-]*):(?:([a-z][a-z0-9-]*):)?([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 
-interface SandboxId {
-  readonly provider: string;
-  readonly region: string | undefined;
-  readonly name: string;
-}
+const SandboxId = Schema.Struct({
+  provider: Schema.String,
+  region: Schema.UndefinedOr(Schema.String),
+  name: Schema.String,
+});
+type SandboxId = typeof SandboxId.Type;
 
 export const formatSandboxId = (id: SandboxId) =>
   id.region === undefined
     ? `${id.provider}:${id.name}`
     : `${id.provider}:${id.region}:${id.name}`;
+
+const SandboxIdText = Schema.transformOrFail(Schema.String, SandboxId, {
+  strict: true,
+  decode: (raw, _, ast) => {
+    const match = ID_PATTERN.exec(raw);
+    const provider = match?.[1];
+    const name = match?.[3];
+    return provider === undefined || name === undefined
+      ? ParseResult.fail(new ParseResult.Type(ast, raw))
+      : ParseResult.succeed({ provider, region: match?.[2], name });
+  },
+  encode: (id) => ParseResult.succeed(formatSandboxId(id)),
+});
 
 // The stem a Sandbox's runtime files live under: `<region>:<name>`, like
 // the Sandbox id itself, so names that collide across regions keep their
@@ -41,13 +60,9 @@ const parseSandboxId = Effect.fn("sandboxId.parseSandboxId")(function* (
   raw: string,
   known: ReadonlyArray<string>,
 ) {
-  const match = ID_PATTERN.exec(raw);
-  if (match === null) {
-    return yield* new BadSandboxIdError({ id: raw });
-  }
-  const provider = match[1] as string;
-  const region = match[2];
-  const name = match[3] as string;
+  const { provider, region, name } = yield* Schema.decodeUnknown(SandboxIdText)(
+    raw,
+  ).pipe(Effect.mapError(() => new BadSandboxIdError({ id: raw })));
   if (!known.includes(provider)) {
     return yield* new UnknownProviderError({
       provider,

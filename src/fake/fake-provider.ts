@@ -22,6 +22,8 @@ import {
 } from "../deadline.ts";
 import {
   causeText,
+  isSystemError,
+  jsonReason,
   ProviderError,
   ProviderUnavailableError,
   SandboxGoneError,
@@ -40,7 +42,7 @@ import {
   type SandboxRef,
   type UnfinishedSandbox,
 } from "../provider.ts";
-import { makeSandboxName } from "../sandbox-id.ts";
+import { MadeSandboxName, makeSandboxName } from "../sandbox-id.ts";
 import { shellJoin } from "../shell.ts";
 import { Size } from "../size.ts";
 import { spawnDetached } from "../spawn-detached.ts";
@@ -134,7 +136,7 @@ export const makeFakeProvider = (options: {
   const readFileInfo = Effect.fn("FakeProvider.readFileInfo")(function* (
     name: string,
   ) {
-    if (!/^[a-z0-9]{6}$/.test(name)) {
+    if (!Schema.is(MadeSandboxName)(name)) {
       return yield* gone(name);
     }
     const dir = join(root, name);
@@ -146,20 +148,16 @@ export const makeFakeProvider = (options: {
             Effect.fail(
               !here
                 ? gone(name)
-                : error._tag === "SystemError" && error.reason === "NotFound"
+                : isSystemError(error, "NotFound")
                   ? gone(name, true)
                   : fail(causeText(error)),
             ),
           ),
         ),
       );
-    const json = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: (cause) => fail(causeText(cause)),
-    });
-    const file = yield* Schema.decodeUnknown(SandboxFile)(json).pipe(
-      Effect.mapError((error) => fail(error.message)),
-    );
+    const file = yield* Schema.decodeUnknown(Schema.parseJson(SandboxFile))(
+      text,
+    ).pipe(Effect.mapError((error) => fail(jsonReason(error))));
     const seconds = yield* fs
       .readFileString(join(dir, "deadline"))
       .pipe(
@@ -247,7 +245,7 @@ export const makeFakeProvider = (options: {
       const made = yield* fs.makeDirectory(join(root, candidate)).pipe(
         Effect.as(true),
         Effect.catchAll((error) =>
-          error._tag === "SystemError" && error.reason === "AlreadyExists"
+          isSystemError(error, "AlreadyExists")
             ? Effect.succeed(false)
             : Effect.fail(fail(causeText(error))),
         ),
@@ -378,7 +376,7 @@ export const makeFakeProvider = (options: {
       .readDirectory(root)
       .pipe(
         Effect.catchAll((error) =>
-          error._tag === "SystemError" && error.reason === "NotFound"
+          isSystemError(error, "NotFound")
             ? Effect.succeed([])
             : Effect.fail(fail(causeText(error))),
         ),
@@ -533,7 +531,7 @@ export const makeFakeProvider = (options: {
               // No Sandbox folder means the Sandbox is gone, as Docker's
               // "No such container" is.
               spawn: (error) =>
-                existsSync(dir) ? fail(error.message) : gone(sandbox.name),
+                existsSync(dir) ? fail(causeText(error)) : gone(sandbox.name),
               fail: (reason) => fail(reason),
             },
           ),

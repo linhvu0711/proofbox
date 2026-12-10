@@ -13,6 +13,8 @@ import {
 import { captureCommand } from "../command-events.ts";
 import { deadlineText, firstDeadline, parseSpan } from "../deadline.ts";
 import {
+  causeText,
+  isSystemError,
   type ProviderError,
   ProviderLimitError,
   ProviderUnavailableError,
@@ -137,7 +139,7 @@ export const makeNamespaceCreate = (deps: {
       },
     );
     return { span, prepSpan, limitSpan };
-  }).pipe(Effect.mapError((error) => fail(error.message)));
+  }).pipe(Effect.mapError((error) => fail(causeText(error))));
 
   const removeStagedKey = (keyBase: string) =>
     Effect.all(
@@ -232,9 +234,9 @@ export const makeNamespaceCreate = (deps: {
         ).pipe(
           Effect.provideService(CommandExecutor.CommandExecutor, deps.executor),
           Effect.mapError((error) =>
-            error._tag === "SystemError" && error.reason === "NotFound"
+            isSystemError(error, "NotFound")
               ? fail("ssh-keygen failed: spawn ssh-keygen ENOENT")
-              : fail(`ssh-keygen failed: ${error.message}`),
+              : fail(`ssh-keygen failed: ${causeText(error)}`),
           ),
         );
         if (keygen.exitCode !== 0) {
@@ -578,7 +580,7 @@ export const makeNamespaceCreate = (deps: {
     // A host that vanishes or drops its link mid-create is a Provider
     // error, not a gone Sandbox — the id was never handed out.
     Effect.catchTag("SandboxGoneError", "LinkDroppedError", (error) =>
-      Effect.fail(fail(error.message)),
+      Effect.fail(fail(causeText(error))),
     ),
     Effect.scoped,
   );

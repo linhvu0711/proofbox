@@ -2,12 +2,23 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import type { PlatformError } from "@effect/platform/Error";
-import { Clock, Data, Duration, Effect, Option, Schedule } from "effect";
+import {
+  Clock,
+  Data,
+  Duration,
+  Effect,
+  Option,
+  Schedule,
+  Schema,
+} from "effect";
+import { isSystemError } from "./errors.ts";
 import { ownStart, stillRuns } from "./keeper/paths.ts";
 import { readOptionalFile } from "./optional-file.ts";
 
 // A held lock, inside this file only: it tells the retry to try again.
 class LockHeldError extends Data.TaggedError("LockHeldError") {}
+
+const Pid = Schema.Number.pipe(Schema.int(), Schema.positive());
 
 interface Owner {
   readonly pid: number;
@@ -60,7 +71,7 @@ const take = Effect.fn("fileLock.take")(function* (
       // so such a failure with a lock found at `dir` is the race this try
       // lost.
       Effect.catchTag("SystemError", (error) =>
-        error.reason === "AlreadyExists" || error.reason === "Unknown"
+        isSystemError(error, "AlreadyExists") || isSystemError(error, "Unknown")
           ? Effect.flatMap(fs.exists(dir), (held) =>
               held ? Effect.succeed(false) : Effect.fail(error),
             )
@@ -86,7 +97,7 @@ const takeOver = Effect.fn("fileLock.takeOver")(function* (
   const held = yield* fs.makeDirectory(guard).pipe(
     Effect.as(true),
     Effect.catchTag("SystemError", (error) =>
-      error.reason === "AlreadyExists"
+      isSystemError(error, "AlreadyExists")
         ? Effect.succeed(false)
         : Effect.fail(error),
     ),
@@ -128,9 +139,7 @@ const tryTake = Effect.fn("fileLock.tryTake")(function* (
     return yield* take(dir, token, started);
   }
   const live =
-    Number.isInteger(owner.pid) &&
-    owner.pid > 0 &&
-    (yield* stillRuns(owner.pid, owner.started));
+    Schema.is(Pid)(owner.pid) && (yield* stillRuns(owner.pid, owner.started));
   if (live) {
     return false;
   }
@@ -172,10 +181,7 @@ export const withFileLock =
             Schedule.upTo(options.wait),
           ),
         }),
-        Effect.catchIf(
-          (error): error is LockHeldError => error instanceof LockHeldError,
-          () => Effect.fail(options.busy()),
-        ),
+        Effect.catchTag("LockHeldError", () => Effect.fail(options.busy())),
       );
       return Effect.acquireUseRelease(
         acquire,

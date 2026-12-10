@@ -1,7 +1,11 @@
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import { Config, Duration, Effect, Option, Schema } from "effect";
 import { parseSpan } from "../deadline.ts";
-import { ProviderError, ProviderUnavailableError } from "../errors.ts";
+import {
+  causeText,
+  ProviderError,
+  ProviderUnavailableError,
+} from "../errors.ts";
 
 const UNREACHABLE =
   "Could not reach Namespace. Check your network and try again.";
@@ -28,7 +32,7 @@ const requestMillis = Effect.gen(function* () {
 }).pipe(
   Effect.mapError(
     (error) =>
-      new ProviderError({ provider: "namespace", reason: error.message }),
+      new ProviderError({ provider: "namespace", reason: causeText(error) }),
   ),
 );
 

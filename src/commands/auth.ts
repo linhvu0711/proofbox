@@ -12,6 +12,7 @@ import { CliOutput } from "../cli-output.ts";
 import { parseSpan, TOKEN_SPAN } from "../deadline.ts";
 import {
   BadTokenFlagError,
+  causeText,
   LoginExpiredError,
   LoginTimeoutError,
   localFailure,
@@ -142,7 +143,10 @@ export const loginToProvider = Effect.fn("auth.loginToProvider")(
     const waitText = yield* loginWait.pipe(
       Effect.mapError(
         (error) =>
-          new ProviderError({ provider: provider.name, reason: error.message }),
+          new ProviderError({
+            provider: provider.name,
+            reason: causeText(error),
+          }),
       ),
     );
     const wait = yield* parseSpan("PROOFBOX_LOGIN_WAIT", waitText);

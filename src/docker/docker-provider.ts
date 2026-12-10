@@ -8,6 +8,7 @@ import {
   parseDeadline,
 } from "../deadline.ts";
 import {
+  causeText,
   ProviderError,
   SandboxGoneError,
   ToolBundleHashError,
@@ -20,7 +21,7 @@ import {
   SandboxInfo,
   type SandboxRef,
 } from "../provider.ts";
-import { makeSandboxName } from "../sandbox-id.ts";
+import { MadeSandboxName, makeSandboxName } from "../sandbox-id.ts";
 import { formatSize, parseSize, type Size } from "../size.ts";
 import { LINUX_TOOL_BUNDLE } from "../tool-bundle.ts";
 import {
@@ -90,14 +91,14 @@ export const sandboxInfoFromLabels = Effect.fn(
     return yield* gone;
   }
   const labels = yield* Schema.decodeUnknown(Labels)(rawLabels).pipe(
-    Effect.mapError((error) => fail(error.message)),
+    Effect.mapError((error) => fail(causeText(error))),
   );
   const sizeLabel = labels["proofbox.size"];
   const size =
     sizeLabel === undefined
       ? undefined
       : yield* parseSize(sizeLabel).pipe(
-          Effect.mapError((error) => fail(error.message)),
+          Effect.mapError((error) => fail(causeText(error))),
         );
   return new SandboxInfo({
     name,
@@ -413,7 +414,7 @@ export const makeDockerProvider = (options: {
 
   const get = Effect.fn("DockerProvider.get")(function* (sandbox: SandboxRef) {
     const name = sandbox.name;
-    if (!/^[a-z0-9]{6}$/.test(name)) {
+    if (!Schema.is(MadeSandboxName)(name)) {
       return yield* gone(name);
     }
     return yield* readOrGone(client, brand, name);

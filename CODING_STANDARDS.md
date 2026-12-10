@@ -10,12 +10,12 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Retry or repeat a step: `Effect.retry` or `Effect.repeat` with a `Schedule`. Old way: own loops (#312).
 - Put a time limit on a call: `Effect.timeout` on an Effect, `withAnswerLimit` on a Keeper exec stream.
 - Show a duration as text: `formatSpan` for a flag value, `formatElapsed` for a time a person reads, tenths of a second in the Keeper log. Old way: `formatWait` (#312).
-- Turn a failure into reason text: `causeText` for an unknown cause, `platformReason` for a `PlatformError`. Old way: `error.message`, `String(cause)` (#311).
-- Parse JSON in `src/`: `Schema.parseJson`. Old way: `JSON.parse` then a decode or a cast (#311).
-- Check data that crosses an edge (JSON on disk, a Keeper frame, CLI input): a `Schema`. Old way: own checks and regexes (#311).
-- Handle one error type in a pipeline: `Effect.catchTag`. `Effect.catchIf` with `instanceof` only where the error type is open, with a comment that says so. Old way: `Effect.catchIf` with `instanceof` on a closed error type (#311).
+- Turn a failure into reason text: `platformReason` for a `FileSystem` failure, which gives the Node text alone; `jsonReason` for a `Schema.parseJson` failure; `causeText` for any other failure.
+- Parse JSON in `src/`: `Schema.parseJson` with a schema, `Schema.Unknown` when a later step checks the value; `notJson` tells text that is not JSON from a value of the wrong shape.
+- Check data that crosses an edge (JSON on disk, a Keeper frame, CLI input): a `Schema`; `Schema.is` where the code only branches.
+- Handle one error type in a pipeline: `Effect.catchTag`. `Effect.catchIf` with `instanceof` only where the error type is open, with a comment that says so.
 - Test an error's type in a yes or no check, such as the `while` of a retry: `instanceof`.
-- Test a platform error's reason: `isSystemError` from `src/errors.ts`, which #311 adds. Old way: the `_tag` and `reason` test written inline (#311).
+- Test a platform error's reason: `isSystemError` from `src/errors.ts`.
 - Build a file path: `node:path`, with `path.posix` for a path on the Sandbox. Old way: string templates (#312).
 - Read the current time: `Clock.currentTimeMillis`. Old way: `Date.now` (#312).
 - Write a date as epoch seconds: `deadlineSeconds` from `src/deadline.ts`. Old way: own copies (#312).

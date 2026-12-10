@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { extractClaims } from "@namespacelabs/sdk/auth";
-import { Clock, Effect, Redacted } from "effect";
+import { Clock, Effect, Option, Redacted, Schema } from "effect";
 import { ProviderError, platformReason } from "../errors.ts";
 import { runtimeDir } from "../keeper/paths.ts";
 import { loginFor } from "../login/provider-login.ts";
 import type { LoginFiles } from "../provider.ts";
 import { issueTenantToken } from "./namespace-signin.ts";
+
+const TokenExpiry = Schema.Struct({ exp: Schema.Number });
 
 // A tenant token lasts about an hour: mint one per session, reuse it
 // for the rest of the process, and keep it in the runtime dir so later
@@ -29,10 +31,11 @@ const lockFor = (path: string) => {
 // A token counts while its `exp` claim is further out than `margin`: five
 // minutes for the copy another process left, the claim itself for the one
 // this process minted — a fresh mint is the newest there is.
-const alive = (token: string, now: number, margin: number) => {
-  const exp = extractClaims(token)?.exp;
-  return typeof exp === "number" && exp * 1000 - now > margin;
-};
+const alive = (token: string, now: number, margin: number) =>
+  Option.exists(
+    Schema.decodeUnknownOption(TokenExpiry)(extractClaims(token)),
+    (claims) => claims.exp * 1000 - now > margin,
+  );
 
 // Older versions kept a bearer-token file per token, and the session trade
 // keeps a tenant-token file per session, in the runtime dir; those die with

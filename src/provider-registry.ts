@@ -1,6 +1,6 @@
 import { CommandExecutor, FileSystem } from "@effect/platform";
 import { Config, Effect, Layer, Option } from "effect";
-import { ProviderError } from "./errors.ts";
+import { causeText, ProviderError } from "./errors.ts";
 import { loginFor } from "./login/provider-login.ts";
 import type { Link } from "./namespace/ssh-link.ts";
 import { type ProviderEntry, Providers } from "./provider.ts";
@@ -12,7 +12,8 @@ const importFor = Effect.fn("providerRegistry.importFor")(
   <A>(provider: string, load: () => Promise<A>) =>
     Effect.tryPromise({
       try: load,
-      catch: (cause) => new ProviderError({ provider, reason: String(cause) }),
+      catch: (cause) =>
+        new ProviderError({ provider, reason: causeText(cause) }),
     }),
 );
 

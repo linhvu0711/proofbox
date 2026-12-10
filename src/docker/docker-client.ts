@@ -1,4 +1,5 @@
 import { Command, CommandExecutor } from "@effect/platform";
+import type { PlatformError } from "@effect/platform/Error";
 import { Effect, Option, Schema, Stream } from "effect";
 import {
   captureCommand,
@@ -7,6 +8,8 @@ import {
 } from "../command-events.ts";
 import {
   causeText,
+  isSystemError,
+  jsonReason,
   type LinkDroppedError,
   ProviderError,
   ProviderUnavailableError,
@@ -134,14 +137,8 @@ export const localDockerHost = (
     new ProviderError({ provider: "docker", reason });
   // A missing `docker` binary is a spawn ENOENT (SystemError "NotFound"); a
   // stopped daemon answers every call with DOCKER_DOWN.
-  const spawnError = (error: {
-    readonly _tag: string;
-    readonly reason?: unknown;
-    readonly message: string;
-  }) =>
-    error._tag === "SystemError" && error.reason === "NotFound"
-      ? unavailable
-      : fail(error.message);
+  const spawnError = (error: PlatformError) =>
+    isSystemError(error, "NotFound") ? unavailable : fail(causeText(error));
   return {
     provider: "docker",
     run: Effect.fn("DockerHost.run")((argv: ReadonlyArray<string>) =>
@@ -187,7 +184,7 @@ export const makeDockerClient = <E = never>(
           Command.make("tar", "-C", dir, "-c", "-f", "-", "."),
         ).pipe(
           Effect.provideService(CommandExecutor.CommandExecutor, executor),
-          Effect.mapError((error) => fail(error.message)),
+          Effect.mapError((error) => fail(causeText(error))),
         );
         const exited = Stream.fromEffect(process.exitCode).pipe(
           Stream.mapError((error) => fail(causeText(error))),
@@ -354,7 +351,7 @@ export const makeDockerClient = <E = never>(
         ),
       ),
       Effect.catchTag("SandboxGoneError", (error) =>
-        Effect.fail(fail(error.message)),
+        Effect.fail(fail(causeText(error))),
       ),
     );
     if (result.exitCode !== 0) {
@@ -416,10 +413,11 @@ export const makeDockerClient = <E = never>(
     if (separator === -1) {
       return yield* fail(`bad docker inspect output: ${text}`);
     }
-    const labels = yield* Effect.try({
-      try: () => JSON.parse(text.slice(0, separator)) as unknown,
-      catch: (cause) => fail(causeText(cause)),
-    });
+    const labels = yield* Schema.decodeUnknown(
+      Schema.parseJson(Schema.Unknown),
+    )(text.slice(0, separator)).pipe(
+      Effect.mapError((error) => fail(jsonReason(error))),
+    );
     return Option.some({
       labels,
       running: text.slice(separator + 1) === "true",

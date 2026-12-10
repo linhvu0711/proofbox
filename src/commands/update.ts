@@ -1,13 +1,13 @@
 import { Command, CommandExecutor } from "@effect/platform";
-import { Config, Effect, Option, Stream } from "effect";
+import { Config, Effect, Option, Schema, Stream } from "effect";
 import { CliOutput } from "../cli-output.ts";
 import { commandEvents } from "../command-events.ts";
-import { UpdateError } from "../errors.ts";
+import { causeText, isSystemError, UpdateError } from "../errors.ts";
 import { Progress } from "../progress.ts";
 
 const REPO = "linhvu0711/proofbox";
-const HASH = /^[0-9a-fA-F]{7,40}$/;
-const FULL_HASH = /^[0-9a-f]{40}$/;
+const CommitHash = Schema.String.pipe(Schema.pattern(/^[0-9a-fA-F]{7,40}$/));
+const FullCommit = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{40}$/));
 
 // The GitHub REST API base, overridable for tests.
 const githubApi = Config.string("PROOFBOX_GITHUB_API_URL").pipe(
@@ -18,7 +18,7 @@ const githubApi = Config.string("PROOFBOX_GITHUB_API_URL").pipe(
 // Accept header the commits API answers the bare hash as text.
 const lookUpCommit = Effect.fn("update.lookUpCommit")(function* (ref: string) {
   const base = yield* githubApi.pipe(
-    Effect.mapError((error) => new UpdateError({ reason: error.message })),
+    Effect.mapError((error) => new UpdateError({ reason: causeText(error) })),
   );
   const reply = yield* Effect.tryPromise({
     try: async () => {
@@ -37,7 +37,7 @@ const lookUpCommit = Effect.fn("update.lookUpCommit")(function* (ref: string) {
       reason: `Commit ${ref} is not in ${REPO}. Pick one from https://github.com/${REPO}/commits/main.`,
     });
   }
-  if (reply.status !== 200 || !FULL_HASH.test(reply.body)) {
+  if (reply.status !== 200 || !Schema.is(FullCommit)(reply.body)) {
     return yield* new UpdateError({
       reason: `GitHub answered HTTP ${reply.status} to the lookup of ${ref}. Try again later.`,
     });
@@ -60,7 +60,7 @@ export const updateProofbox = Effect.fn("update.updateProofbox")(
     const progress = yield* Progress;
     const executor = yield* CommandExecutor.CommandExecutor;
     const ref = Option.getOrElse(options.commit, () => "main");
-    if (Option.isSome(options.commit) && !HASH.test(ref)) {
+    if (Option.isSome(options.commit) && !Schema.is(CommitHash)(ref)) {
       return yield* new UpdateError({
         reason:
           "--commit takes a commit hash of 7 to 40 hex characters, for example d527832.",
@@ -80,10 +80,9 @@ export const updateProofbox = Effect.fn("update.updateProofbox")(
       {
         spawn: (error) =>
           new UpdateError({
-            reason:
-              error.reason === "NotFound"
-                ? "pnpm is not on PATH. Install pnpm, then run proofbox update again."
-                : `Could not start pnpm: ${error.message}`,
+            reason: isSystemError(error, "NotFound")
+              ? "pnpm is not on PATH. Install pnpm, then run proofbox update again."
+              : `Could not start pnpm: ${causeText(error)}`,
           }),
         fail: (reason) => new UpdateError({ reason }),
         exit: (code) =>
