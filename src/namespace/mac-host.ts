@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
-import { Clock, Duration, Effect, Option, Stream } from "effect";
+import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 import type { ChecksShell } from "../command-checks.ts";
 import { collectEvents } from "../command-events.ts";
 import { deadlineSeconds, firstDeadline, parseDeadline } from "../deadline.ts";
 import { sandboxInfoFromLabels } from "../docker/docker-provider.ts";
 import { packagePath } from "../entry.ts";
 import {
-  causeText,
+  jsonReason,
   MacPrepareError,
   platformReason,
   SandboxGoneError,
@@ -558,10 +558,9 @@ export const readMac = Effect.fn("macHost.readMac")(function* (
   if (Option.isNone(deadline)) {
     return yield* fail(`could not read the Deadline: ${result.stdout.trim()}`);
   }
-  const labels = yield* Effect.try({
-    try: () => JSON.parse(labelLine) as unknown,
-    catch: (cause) => fail(causeText(cause)),
-  });
+  const labels = yield* Schema.decodeUnknown(Schema.parseJson(Schema.Unknown))(
+    labelLine,
+  ).pipe(Effect.mapError((error) => fail(jsonReason(error))));
   return yield* sandboxInfoFromLabels(
     brandFor(ref),
     ref.name,

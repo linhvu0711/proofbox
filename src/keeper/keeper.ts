@@ -26,8 +26,8 @@ import { programOf, writeKeeperLog } from "./keeper-log.ts";
 import { holdKeeper, keeperAnswers } from "./lifecycle.ts";
 import { keeperPathsOf } from "./paths.ts";
 import {
-  decodeInput,
-  decodeRequest,
+  decodeInputLine,
+  decodeRequestLine,
   encodeReply,
   writeFrame,
 } from "./protocol.ts";
@@ -280,10 +280,9 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
           line: string,
         ) {
           if (input._tag === "Request") {
-            const request = yield* Effect.try({
-              try: () => decodeRequest(JSON.parse(line)),
-              catch: () => new BadRequestError(),
-            });
+            const request = yield* decodeRequestLine(line).pipe(
+              Effect.mapError(() => new BadRequestError()),
+            );
             if ("info" in request) {
               input = { _tag: "Plain" };
               closeSocket = true;
@@ -320,22 +319,21 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
             }
           } else if (input._tag === "Plain") {
             // Only a give-up frame means anything after a plain request.
-            const frame = yield* Effect.option(
-              Effect.try(() => decodeInput(JSON.parse(line))),
-            );
+            const frame = yield* Effect.option(decodeInputLine(line));
             if (frame._tag === "Some" && "giveUp" in frame.value) {
               endExec("gave up");
             }
           } else {
             const { mailbox } = input;
-            const frame = yield* Effect.try({
-              try: () => decodeInput(JSON.parse(line)),
-              catch: () =>
-                new ProviderError({
-                  provider: id.provider.name,
-                  reason: "bad input frame",
-                }),
-            });
+            const frame = yield* decodeInputLine(line).pipe(
+              Effect.mapError(
+                () =>
+                  new ProviderError({
+                    provider: id.provider.name,
+                    reason: "bad input frame",
+                  }),
+              ),
+            );
             // A give-up frame counts even after the input ended: a build
             // sends its whole script, then runs.
             if ("giveUp" in frame) {

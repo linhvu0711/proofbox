@@ -9,6 +9,7 @@ import {
 import {
   causeText,
   isSystemError,
+  jsonReason,
   type LinkDroppedError,
   ProviderError,
   ProviderUnavailableError,
@@ -412,10 +413,11 @@ export const makeDockerClient = <E = never>(
     if (separator === -1) {
       return yield* fail(`bad docker inspect output: ${text}`);
     }
-    const labels = yield* Effect.try({
-      try: () => JSON.parse(text.slice(0, separator)) as unknown,
-      catch: (cause) => fail(causeText(cause)),
-    });
+    const labels = yield* Schema.decodeUnknown(
+      Schema.parseJson(Schema.Unknown),
+    )(text.slice(0, separator)).pipe(
+      Effect.mapError((error) => fail(jsonReason(error))),
+    );
     return Option.some({
       labels,
       running: text.slice(separator + 1) === "true",

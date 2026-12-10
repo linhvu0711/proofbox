@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { Config, Duration, Effect, Schema } from "effect";
-import { BadLoginsFileError, LoginsBusyError } from "../errors.ts";
+import { BadLoginsFileError, LoginsBusyError, notJson } from "../errors.ts";
 import { withFileLock } from "../file-lock.ts";
 import { readOptionalFile } from "../optional-file.ts";
 
@@ -47,12 +47,10 @@ export const readLogins = Effect.gen(function* () {
   if (text === undefined) {
     return {};
   }
-  const json = yield* Effect.try({
-    try: () => JSON.parse(text) as unknown,
-    catch: () => bad("not JSON"),
-  });
-  return yield* Schema.decodeUnknown(LoginsFile)(json).pipe(
-    Effect.mapError(() => bad("not a logins file")),
+  return yield* Schema.decodeUnknown(Schema.parseJson(LoginsFile))(text).pipe(
+    Effect.mapError((error) =>
+      bad(notJson(error) ? "not JSON" : "not a logins file"),
+    ),
   );
 });
 

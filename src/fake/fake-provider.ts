@@ -23,6 +23,7 @@ import {
 import {
   causeText,
   isSystemError,
+  jsonReason,
   ProviderError,
   ProviderUnavailableError,
   SandboxGoneError,
@@ -154,13 +155,9 @@ export const makeFakeProvider = (options: {
           ),
         ),
       );
-    const json = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: (cause) => fail(causeText(cause)),
-    });
-    const file = yield* Schema.decodeUnknown(SandboxFile)(json).pipe(
-      Effect.mapError((error) => fail(error.message)),
-    );
+    const file = yield* Schema.decodeUnknown(Schema.parseJson(SandboxFile))(
+      text,
+    ).pipe(Effect.mapError((error) => fail(jsonReason(error))));
     const seconds = yield* fs
       .readFileString(join(dir, "deadline"))
       .pipe(

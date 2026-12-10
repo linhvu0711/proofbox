@@ -1,6 +1,11 @@
 import { createConnection, type Socket } from "node:net";
-import { Effect, Schema, Stream } from "effect";
-import { causeText, KeeperLostError, ProviderError } from "../errors.ts";
+import { Effect, Either, Schema, Stream } from "effect";
+import {
+  causeText,
+  jsonReason,
+  KeeperLostError,
+  ProviderError,
+} from "../errors.ts";
 import { SandboxInfo } from "../provider.ts";
 
 const Count = Schema.Number.pipe(Schema.int(), Schema.nonNegative());
@@ -44,10 +49,16 @@ export type InputFrame = typeof InputFrame.Type;
 
 export const encodeRequest = Schema.encodeSync(RequestFrame);
 export const encodeReply = Schema.encodeSync(ReplyFrame);
-export const decodeReply = Schema.decodeUnknownSync(ReplyFrame);
-export const decodeRequest = Schema.decodeUnknownSync(RequestFrame);
+export const decodeReplyLine = Schema.decodeUnknownEither(
+  Schema.parseJson(ReplyFrame),
+);
+export const decodeRequestLine = Schema.decodeUnknown(
+  Schema.parseJson(RequestFrame),
+);
 export const encodeInput = Schema.encodeSync(InputFrame);
-export const decodeInput = Schema.decodeUnknownSync(InputFrame);
+export const decodeInputLine = Schema.decodeUnknown(
+  Schema.parseJson(InputFrame),
+);
 
 const codeOf = (cause: unknown) =>
   typeof cause === "object" && cause !== null && "code" in cause
@@ -126,22 +137,21 @@ export const readReplies = (socket: Socket, provider: string) =>
             const line = pending.slice(0, newline);
             pending = pending.slice(newline + 1);
             newline = pending.indexOf("\n");
-            try {
-              const frame = decodeReply(JSON.parse(line));
-              emit.single(frame);
-              if (!("out" in frame) && !("err" in frame)) {
+            Either.match(decodeReplyLine(line), {
+              onLeft: (error) => {
                 done = true;
-                emit.end();
-              }
-            } catch (cause) {
-              done = true;
-              emit.fail(
-                new ProviderError({
-                  provider,
-                  reason: causeText(cause),
-                }),
-              );
-            }
+                emit.fail(
+                  new ProviderError({ provider, reason: jsonReason(error) }),
+                );
+              },
+              onRight: (frame) => {
+                emit.single(frame);
+                if (!("out" in frame) && !("err" in frame)) {
+                  done = true;
+                  emit.end();
+                }
+              },
+            });
             if (done) {
               return;
             }

@@ -1,5 +1,5 @@
 import type { PlatformError, SystemErrorReason } from "@effect/platform/Error";
-import { Data, type Duration } from "effect";
+import { Data, type Duration, ParseResult } from "effect";
 import { formatMb } from "./format-bytes.ts";
 import { formatWait } from "./format-time.ts";
 import type { Os } from "./provider.ts";
@@ -19,6 +19,22 @@ export const isSystemError = (
 // The text of any other failure: an Error's message, else the value as text.
 export const causeText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
+
+// Whether a `Schema.parseJson` failure is text that is not JSON, not a
+// value of the wrong shape.
+export const notJson = (error: ParseResult.ParseError) =>
+  error.issue._tag === "Transformation" && error.issue.kind === "Encoded";
+
+// The text of a `Schema.parseJson` failure: the JSON parser's own text for
+// text that is not JSON, else what is wrong with the value's shape.
+export const jsonReason = (error: ParseResult.ParseError) =>
+  notJson(error)
+    ? ParseResult.ArrayFormatter.formatErrorSync(error)
+        .map((issue) => issue.message)
+        .join("; ")
+    : error.issue._tag === "Transformation"
+      ? ParseResult.TreeFormatter.formatIssueSync(error.issue.issue)
+      : error.message;
 
 const capitalized = (word: string) =>
   `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
