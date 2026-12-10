@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Effect } from "effect";
+import { FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
+import { Effect, Option } from "effect";
+import { parsePidFile, stillRuns } from "../../src/keeper/paths.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -24,6 +27,8 @@ export interface CliEnv {
 }
 
 const made: string[] = [];
+// The runtime folders of made envs, whose Keepers cleanup kills.
+const runtimes: string[] = [];
 
 export const makeEnv = (
   options: { readonly docker?: boolean; readonly namespace?: boolean } = {},
@@ -42,6 +47,7 @@ export const makeEnv = (
     ),
   );
   made.push(root, runtime, ...(home === undefined ? [] : [home]));
+  runtimes.push(runtime);
   return {
     root,
     runtime,
@@ -71,9 +77,9 @@ export const makeEnv = (
   };
 };
 
-// Deletes a test's temp folder. A Keeper still logging a command whose
-// Caller left, or a Deadline push already writing when its call ended, can
-// land a file in it after the test; the retries let that write finish.
+// Deletes a test's temp folder. A write already under way when the test
+// ended, as a Deadline push or a killed Keeper's last log line, can land a
+// file in it; the retries let that write finish.
 const removeTempDir = (dir: string): void => {
   rmSync(dir, {
     recursive: true,
@@ -83,7 +89,35 @@ const removeTempDir = (dir: string): void => {
   });
 };
 
-export const cleanupEnvs = () => {
+// Kills each Keeper whose pid file lies in `runtime`, so none starts a
+// write there while the folder goes; a Keeper ended with SIGTERM would log
+// its stop as the folder goes. The start time in the pid file keeps a
+// reused pid safe.
+const killKeepers = Effect.fn("cli.killKeepers")(function* (runtime: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const names = yield* fs
+    .readDirectory(runtime)
+    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  for (const name of names.filter((entry) => entry.endsWith(".pid"))) {
+    const text = yield* fs
+      .readFileString(join(runtime, name))
+      .pipe(Effect.orElseSucceed(() => ""));
+    for (const { pid, started } of Option.toArray(parsePidFile(text))) {
+      if (yield* stillRuns(pid, started)) {
+        yield* Effect.try(() => process.kill(pid, "SIGKILL")).pipe(
+          Effect.ignore,
+        );
+      }
+    }
+  }
+});
+
+export const cleanupEnvs = async (): Promise<void> => {
+  await Effect.runPromise(
+    Effect.forEach(runtimes.splice(0), killKeepers, { discard: true }).pipe(
+      Effect.provide(NodeContext.layer),
+    ),
+  );
   for (const dir of made.splice(0)) {
     removeTempDir(dir);
   }

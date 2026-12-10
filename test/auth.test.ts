@@ -328,7 +328,7 @@ const clickWhenWaiting = async (
 
 describe("auth", () => {
   afterEach(async () => {
-    cleanupEnvs();
+    await cleanupEnvs();
     for (const server of namespaces.splice(0)) {
       await server.close();
     }

@@ -85,7 +85,7 @@ describe("Namespace macOS Provider", () => {
 
   afterAll(async () => {
     await deleteLiveSandbox(env, id);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   it("create --os macos prints an ns id for a prepared macOS 26 Mac", async () => {
@@ -700,7 +700,7 @@ describe("Namespace macOS Recording on a fresh Mac", () => {
 
   afterAll(async () => {
     await deleteLiveSandbox(env, id);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   it("an 8-mark record stop on a fresh Mac saves every Proof screenshot", async () => {
@@ -740,7 +740,7 @@ describe("Namespace macOS Recording", () => {
 
   afterAll(async () => {
     await deleteLiveSandbox(env, id);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   const ffmpeg = (argv: string[]): Promise<Buffer> =>
@@ -1160,7 +1160,7 @@ describe("Namespace macOS Secrets", () => {
 
   afterAll(async () => {
     await deleteLiveSandbox(env, id);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   it("a command after create --secrets on a Mac sees the Secret", async () => {
@@ -1246,7 +1246,7 @@ describe("Namespace macOS Provider at 6x14", () => {
         await deleteLiveSandbox(env, id);
       }
     } finally {
-      cleanupEnvs();
+      await cleanupEnvs();
     }
   });
 });
@@ -1257,7 +1257,7 @@ describe("Namespace macOS Setup env", () => {
 
   afterAll(async () => {
     await deleteLiveSandbox(env, id);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   it("a Setup env PATH reaches exec on a Mac", async () => {

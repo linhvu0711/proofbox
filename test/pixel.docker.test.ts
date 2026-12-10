@@ -34,7 +34,7 @@ describe("Pixel actions", () => {
 
   afterEach(async () => {
     await removeContainers(containers);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   const create = async (env: CliEnv) => {

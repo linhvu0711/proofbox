@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -9,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
@@ -47,7 +49,13 @@ import {
   writeFrame,
 } from "../src/keeper/protocol.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
-import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
+import {
+  cleanupEnvs,
+  makeEnv,
+  makeSandbox,
+  runCli,
+  trackTempDir,
+} from "./support/cli.ts";
 import { commandOf, withCall } from "./support/connection.ts";
 import { keeperClientLayers, startKeeper } from "./support/keeper.ts";
 import { CapturedOutput } from "./support/output.ts";
@@ -637,6 +645,25 @@ describe("Keeper", () => {
       expect(again.exitCode).toBe(0);
     }),
   );
+
+  it("test cleanup kills a Keeper still running before it removes its runtime folder", async () => {
+    // Given: a Sandbox whose Keeper still runs, with its Sandbox folder
+    // outside the env, so the Keeper cannot see its Sandbox go and only
+    // cleanup can end it
+    const env = makeEnv();
+    const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
+    const keepers = await watchKeepers();
+    const id = await makeSandbox(env, "fake", [], {
+      set: { ...keepers.env, PROOFBOX_FAKE_ROOT: root },
+    });
+    const pid = keeperPid(env, id.slice("fake:".length));
+    // When
+    await cleanupEnvs();
+    trackTempDir(root);
+    await keepers.ended(pid);
+    // Then
+    expect(existsSync(env.runtime)).toBe(false);
+  });
 
   it("the Keeper stops when its Deadline passes", async () => {
     // Given: a Sandbox with the default idle, so its Keeper starts long

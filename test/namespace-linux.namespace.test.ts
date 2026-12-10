@@ -38,7 +38,7 @@ describe("Namespace Linux Provider over sshd", () => {
 
   afterAll(async () => {
     await deleteLiveSandbox(env, id);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   it("cat of a 3.1 MB file ends 25 times in a row", async () => {

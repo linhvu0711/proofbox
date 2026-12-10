@@ -23,7 +23,7 @@ const OLD = "1eafb64200cf09baf0ef068b2465cb950029bdb5";
 const servers: FakeGithub[] = [];
 
 afterEach(async () => {
-  cleanupEnvs();
+  await cleanupEnvs();
   for (const server of servers.splice(0)) await server.close();
 });
 
