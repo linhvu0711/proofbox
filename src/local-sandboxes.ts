@@ -8,11 +8,16 @@ import {
   Either,
   Option,
   Schedule,
-  Schema,
 } from "effect";
 import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
-import { ownStart, runtimeDir, stillRuns } from "./keeper/paths.ts";
+import {
+  ownStart,
+  parsePidFile,
+  pidFileText,
+  runtimeDir,
+  stillRuns,
+} from "./keeper/paths.ts";
 import {
   readLogins,
   rewriteLogins,
@@ -21,8 +26,6 @@ import {
 import { envToken, envTokenName } from "./login/provider-login.ts";
 import type { Provider } from "./provider.ts";
 import { formatSandboxId } from "./sandbox-id.ts";
-
-const PidText = Schema.String.pipe(Schema.pattern(/^\d+$/));
 
 const runtimeEntries = Effect.fn("localSandboxes.runtimeEntries")(function* (
   prefix: string,
@@ -82,7 +85,7 @@ const markCreate = Effect.fn("localSandboxes.markCreate")(function* (
   const started = yield* ownStart;
   const fs = yield* FileSystem.FileSystem;
   yield* fs
-    .writeFileString(path, `${process.pid}\n${started}\n`, { mode: 0o600 })
+    .writeFileString(path, pidFileText(process.pid, started), { mode: 0o600 })
     .pipe(
       Effect.mapError(
         (error) =>
@@ -130,13 +133,13 @@ const liveCreates = Effect.fn("localSandboxes.liveCreates")(function* (
   }
   const live: Array<string> = [];
   for (const mark of marks) {
-    const [pid = "", started = ""] = mark.text.split("\n");
-    if (!Schema.is(PidText)(pid)) {
+    const owner = parsePidFile(mark.text);
+    if (Option.isNone(owner)) {
       continue;
     }
     // With no start time to compare, a process id this user runs counts:
     // logout would rather wait than miss a host.
-    if (yield* stillRuns(Number(pid), started)) {
+    if (yield* stillRuns(owner.value.pid, owner.value.started)) {
       live.push(mark.name);
     }
   }
