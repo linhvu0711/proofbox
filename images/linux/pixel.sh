@@ -24,6 +24,7 @@ glide() {
       if (i % 200 == 0 || i == n) printf "\n"; else printf " "
     }
   }' | while IFS= read -r batch; do
+    # Each batch is many xdotool words, so it must split on spaces.
     # shellcheck disable=SC2086
     xdotool $batch || exit 1
   done

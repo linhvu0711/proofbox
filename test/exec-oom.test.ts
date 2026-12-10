@@ -18,8 +18,9 @@ import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
-// A fake Sandbox of the given OS and size. A command raises its memory-kill
-// count with `echo 1 > ../memory-kills`, from the Sandbox's home folder.
+// A fake Sandbox of the given OS; its size follows from the OS. A command
+// raises its memory-kill count with `echo 1 > ../memory-kills`, from the
+// Sandbox's home folder.
 // Runs the effect on it; its folders go when the effect ends.
 const onFake =
   (os: "linux" | "macos" = "macos") =>

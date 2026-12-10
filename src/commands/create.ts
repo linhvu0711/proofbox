@@ -193,7 +193,7 @@ export const createSandbox = Effect.fn("create.createSandbox")(
         ),
       );
     // A failed upload or Setup script must not leave the made Sandbox
-    // behind: this deletes it for every way the steps fail, and says so
+    // behind: this deletes it when a step fails with an error, and says so
     // when the delete fails too.
     yield* Effect.gen(function* () {
       if (options.work !== undefined && files !== undefined) {

@@ -57,7 +57,6 @@ class X11vncNotUpError extends Data.TaggedError("X11vncNotUpError")<{
   readonly reason: string;
 }> {}
 
-// The container takes the first six characters of the instance id.
 const containerOf = (ref: SandboxRef) => `proofbox-${ref.name.slice(0, 6)}`;
 
 // The host holds Docker itself plus the Sandbox container; keep 1 GB of the
@@ -143,9 +142,10 @@ export const makeLinuxHost = (deps: {
     const container = containerOf(ref);
     // The marker doubles as this session's slot and as the candidate
     // password; the flock'd script reuses an open session's password when
-    // one is set, otherwise stores the candidate it reads from stdin —
-    // never argv — and prints the settled password on stdout. One x11vnc
-    // serves every viewer, so the password is one per sandbox.
+    // one is set, otherwise stores the candidate it reads from stdin, and
+    // prints the settled password on stdout. The same marker also goes on
+    // argv as the session's name. One x11vnc serves every viewer, so the
+    // password is one per sandbox.
     const session = makeSandboxName(8);
     const startX11vnc = collectEvents(
       docker.execStream(
@@ -423,7 +423,6 @@ export const makeLinuxHost = (deps: {
     read,
     writeDeadline,
     checks: LINUX_CHECKS,
-    // The script runs in the Sandbox's container.
     call: (link, ref) => {
       const docker = deps.dockerFor(link);
       const container = containerOf(ref);

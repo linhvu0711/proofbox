@@ -261,8 +261,8 @@ export interface Provider {
     sandbox: SandboxRef,
     deadline: Date,
   ) => Effect.Effect<void, SandboxCallError>;
-  // Scoped: the Live view stays up until the scope closes. `gone` resolves
-  // with a Provider error if the view's link dies while it is open.
+  // Scoped: the Live view stays up until the scope closes. `gone` fails
+  // with the error that ends the view if its link dies while it is open.
   readonly liveView?: (sandbox: SandboxRef) => Effect.Effect<
     {
       readonly address: string;

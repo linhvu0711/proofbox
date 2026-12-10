@@ -110,7 +110,7 @@ const undescribed = <Name extends string, R, E, A>(
       }
     }
   };
-  // @effect/cli types the descriptor as opaque, hiding nested commands.
+  // @effect/cli types the descriptor as opaque, hiding nested commands (ADR 0028).
   visit(root.descriptor as Descriptor, []);
   return missing;
 };
