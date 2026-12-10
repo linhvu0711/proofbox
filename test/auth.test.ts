@@ -213,6 +213,66 @@ const fakeNamespaceSignin = async (
 // The fake's IAM base: its url without the `/{region}` tail.
 const iamUrl = (server: FakeNamespace) => server.url.replace("/{region}", "");
 
+// A token login Namespace refuses as unauthenticated, from its own HOME.
+const refusedNamespaceLogin = async (input: string) => {
+  const env = makeEnv();
+  const home = makeHome();
+  const ns = await fakeNamespace(() => ({
+    error: { code: "unauthenticated", message: "bad token" },
+  }));
+  const result = await runCli(env, ["auth", "login", "namespace", "--token"], {
+    input,
+    set: { HOME: home, PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url },
+  });
+  return { env, home, ns, result };
+};
+
+// A browser login's setup: its own HOME holding `logins`, the fake IAM
+// answering the sign-in with `signin`, and the env that points at them.
+// `open` is the fake browser's script; with none, no opener is installed.
+const browserLogin = async (
+  options: {
+    readonly logins?: string;
+    readonly signin?: FakeSignin;
+    readonly open?: string;
+    readonly extra?: Readonly<Record<string, string>>;
+  } = {},
+) => {
+  const env = makeEnv();
+  const home = makeHome(options.logins);
+  const ns = await fakeNamespaceSignin(options.signin);
+  const set = {
+    HOME: home,
+    PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
+    ...(options.open === undefined
+      ? {}
+      : { PROOFBOX_OPEN: makeFakeOpen(options.open) }),
+    ...options.extra,
+  };
+  return { env, home, ns, set };
+};
+
+// `auth token namespace` on a saved browser login, with Namespace giving
+// `answer` to CreateRevokableToken.
+const tokenLogin = async (answer: FakeNamespaceAnswer) => {
+  const env = makeEnv();
+  const home = makeHome(NS_BROWSER);
+  const ns = await fakeNamespaceSignin(undefined, (call) =>
+    call.method === "CreateRevokableToken" ? answer : { json: {} },
+  );
+  const set = {
+    HOME: home,
+    PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
+    PROOFBOX_NAMESPACE_TOKEN_URL: iamUrl(ns),
+  };
+  const result = await runCli(
+    env,
+    ["auth", "token", "namespace", "--name", "ci", "--expires", "30d"],
+    { set, unset: ["PROOFBOX_NAMESPACE_TOKEN"] },
+  );
+  return { env, home, ns, result };
+};
+
 // Waits for the held CompleteTenantLogin, then clicks the fake login
 // page's button like a person would.
 const clickWhenWaiting = async (
@@ -428,24 +488,9 @@ describe("auth", () => {
   });
 
   it("auth login namespace with a token Namespace rejects saves nothing", async () => {
-    // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespace(() => ({
-      error: { code: "unauthenticated", message: "bad token" },
-    }));
+    // Given: Namespace refuses the token as unauthenticated
     // When
-    const result = await runCli(
-      env,
-      ["auth", "login", "namespace", "--token"],
-      {
-        input: `${TOKEN}\n`,
-        set: {
-          HOME: home,
-          PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url,
-        },
-      },
-    );
+    const { home, result } = await refusedNamespaceLogin(`${TOKEN}\n`);
     // Then
     expect(result.stderr).toBe(
       "Namespace did not accept this token. It may be wrong, revoked, or expired.\n",
@@ -455,23 +500,10 @@ describe("auth", () => {
   });
 
   it("auth login namespace with an opaque token Namespace rejects saves nothing", async () => {
-    // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespace(() => ({
-      error: { code: "unauthenticated", message: "bad token" },
-    }));
+    // Given: Namespace refuses the token as unauthenticated
     // When
-    const result = await runCli(
-      env,
-      ["auth", "login", "namespace", "--token"],
-      {
-        input: "nsrt_opaque0000a1b2\n",
-        set: {
-          HOME: home,
-          PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url,
-        },
-      },
+    const { home, ns, result } = await refusedNamespaceLogin(
+      "nsrt_opaque0000a1b2\n",
     );
     // Then
     expect(result.stderr).toBe(
@@ -1830,16 +1862,12 @@ describe("auth", () => {
 
   it("auth login namespace opens the browser and saves the workspace login", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespaceSignin();
+    const { env, home, ns, set } = await browserLogin({
+      open: 'curl -fsS -X POST "$1" >/dev/null',
+    });
     // When
     const result = await runCli(env, ["auth", "login", "namespace"], {
-      set: {
-        HOME: home,
-        PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-        PROOFBOX_OPEN: makeFakeOpen('curl -fsS -X POST "$1" >/dev/null'),
-      },
+      set,
     });
     // Then
     expect(result.stderr).toBe(
@@ -1877,19 +1905,15 @@ describe("auth", () => {
 
   it("auth login namespace --region eu saves eu", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespaceSignin();
+    const { env, home, set } = await browserLogin({
+      open: 'curl -fsS -X POST "$1" >/dev/null',
+    });
     // When
     const result = await runCli(
       env,
       ["auth", "login", "namespace", "--region", "eu"],
       {
-        set: {
-          HOME: home,
-          PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-          PROOFBOX_OPEN: makeFakeOpen('curl -fsS -X POST "$1" >/dev/null'),
-        },
+        set,
       },
     );
     // Then
@@ -1907,20 +1931,17 @@ describe("auth", () => {
 
   it("a second browser login replaces the first and names the old workspace", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome(
-      `{"namespace":{"way":"browser","session":"${SESSION_1}","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}`,
-    );
-    const ns = await fakeNamespaceSignin(
-      fakeSignin({ workspace: () => "team-2", session: () => SESSION_2 }),
-    );
+    const { env, home, set } = await browserLogin({
+      logins: NS_BROWSER,
+      signin: fakeSignin({
+        workspace: () => "team-2",
+        session: () => SESSION_2,
+      }),
+      open: 'curl -fsS -X POST "$1" >/dev/null',
+    });
     // When
     const result = await runCli(env, ["auth", "login", "namespace"], {
-      set: {
-        HOME: home,
-        PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-        PROOFBOX_OPEN: makeFakeOpen('curl -fsS -X POST "$1" >/dev/null'),
-      },
+      set,
     });
     // Then
     expect(result.stderr).toBe(
@@ -1982,17 +2003,13 @@ describe("auth", () => {
   it("a held browser login outlasts the request limit", async () => {
     // Given: the login page is clicked 2s after CompleteTenantLogin
     // arrives; the request limit is 1s
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespaceSignin();
+    const { env, ns, set } = await browserLogin({
+      open: "true",
+      extra: { PROOFBOX_NS_REQUEST_TIMEOUT: "1s" },
+    });
     // When
     const run = runCli(env, ["auth", "login", "namespace"], {
-      set: {
-        HOME: home,
-        PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-        PROOFBOX_NS_REQUEST_TIMEOUT: "1s",
-        PROOFBOX_OPEN: makeFakeOpen("true"),
-      },
+      set,
     });
     await clickWhenWaiting(ns, "L1", 2_000);
     const result = await run;
@@ -2006,16 +2023,10 @@ describe("auth", () => {
 
   it("a browser login with no browser prints the link and keeps waiting", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespaceSignin();
+    const { env, ns, set } = await browserLogin({ open: "exit 1" });
     // When
     const run = runCli(env, ["auth", "login", "namespace"], {
-      set: {
-        HOME: home,
-        PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-        PROOFBOX_OPEN: makeFakeOpen("exit 1"),
-      },
+      set,
     });
     await clickWhenWaiting(ns);
     const result = await run;
@@ -2028,15 +2039,10 @@ describe("auth", () => {
 
   it("a browser login with no opener installed prints the link", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespaceSignin();
+    const { env, ns, set } = await browserLogin();
     // When
     const run = runCli(env, ["auth", "login", "namespace"], {
-      set: {
-        HOME: home,
-        PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-      },
+      set,
     });
     await clickWhenWaiting(ns);
     const result = await run;
@@ -2049,17 +2055,13 @@ describe("auth", () => {
 
   it("a browser login nobody finishes gives up at the login wait", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const ns = await fakeNamespaceSignin();
+    const { env, home, set } = await browserLogin({
+      open: "true",
+      extra: { PROOFBOX_LOGIN_WAIT: "1s" },
+    });
     // When
     const result = await runCli(env, ["auth", "login", "namespace"], {
-      set: {
-        HOME: home,
-        PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-        PROOFBOX_OPEN: makeFakeOpen("true"),
-        PROOFBOX_LOGIN_WAIT: "1s",
-      },
+      set,
     });
     // Then
     expect(result.stderr).toBe(
@@ -2071,29 +2073,26 @@ describe("auth", () => {
 
   it("a login Namespace ends early is asked again", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
     const signin = fakeSignin();
     let first = true;
-    const ns = await fakeNamespaceSignin({
-      ...signin,
-      answer: (call, base) => {
-        if (call.method === "CompleteTenantLogin" && first) {
-          first = false;
-          return {
-            error: { code: "deadline_exceeded", message: "timed out" },
-          };
-        }
-        return signin.answer(call, base);
+    const { env, ns, set } = await browserLogin({
+      signin: {
+        ...signin,
+        answer: (call, base) => {
+          if (call.method === "CompleteTenantLogin" && first) {
+            first = false;
+            return {
+              error: { code: "deadline_exceeded", message: "timed out" },
+            };
+          }
+          return signin.answer(call, base);
+        },
       },
+      open: 'curl -fsS -X POST "$1" >/dev/null',
     });
     // When
     const result = await runCli(env, ["auth", "login", "namespace"], {
-      set: {
-        HOME: home,
-        PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-        PROOFBOX_OPEN: makeFakeOpen('curl -fsS -X POST "$1" >/dev/null'),
-      },
+      set,
     });
     // Then
     expect(result.stderr).toBe(
@@ -2323,24 +2322,10 @@ describe("auth", () => {
 
   it("auth token namespace prints the token on stdout and a shown-once note on stderr", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome(NS_BROWSER);
-    const ns = await fakeNamespaceSignin(undefined, (call) =>
-      call.method === "CreateRevokableToken"
-        ? { json: { bearerToken: "nsrt_robot_1" } }
-        : { json: {} },
-    );
-    const set = {
-      HOME: home,
-      PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-      PROOFBOX_NAMESPACE_TOKEN_URL: iamUrl(ns),
-    };
     // When
-    const result = await runCli(
-      env,
-      ["auth", "token", "namespace", "--name", "ci", "--expires", "30d"],
-      { set, unset: ["PROOFBOX_NAMESPACE_TOKEN"] },
-    );
+    const { result } = await tokenLogin({
+      json: { bearerToken: "nsrt_robot_1" },
+    });
     // Then
     expect(result.stdout).toBe("nsrt_robot_1\n");
     expect(result.stderr).toBe(
@@ -2351,24 +2336,10 @@ describe("auth", () => {
 
   it("auth token namespace asks Namespace for a workspace token with only the rights proofbox needs", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome(NS_BROWSER);
-    const ns = await fakeNamespaceSignin(undefined, (call) =>
-      call.method === "CreateRevokableToken"
-        ? { json: { bearerToken: "nsrt_robot_1" } }
-        : { json: {} },
-    );
-    const set = {
-      HOME: home,
-      PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-      PROOFBOX_NAMESPACE_TOKEN_URL: iamUrl(ns),
-    };
     // When
-    await runCli(
-      env,
-      ["auth", "token", "namespace", "--name", "ci", "--expires", "30d"],
-      { set, unset: ["PROOFBOX_NAMESPACE_TOKEN"] },
-    );
+    const { ns } = await tokenLogin({
+      json: { bearerToken: "nsrt_robot_1" },
+    });
     // Then
     const created = ns.calls.filter(
       (call) => call.method === "CreateRevokableToken",
@@ -2642,24 +2613,10 @@ describe("auth", () => {
 
   it("auth token namespace without the right to make tokens says to ask an admin", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome(NS_BROWSER);
-    const ns = await fakeNamespaceSignin(undefined, (call) =>
-      call.method === "CreateRevokableToken"
-        ? { error: { code: "permission_denied", message: "denied" } }
-        : { json: {} },
-    );
-    const set = {
-      HOME: home,
-      PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-      PROOFBOX_NAMESPACE_TOKEN_URL: iamUrl(ns),
-    };
     // When
-    const result = await runCli(
-      env,
-      ["auth", "token", "namespace", "--name", "ci", "--expires", "30d"],
-      { set, unset: ["PROOFBOX_NAMESPACE_TOKEN"] },
-    );
+    const { result } = await tokenLogin({
+      error: { code: "permission_denied", message: "denied" },
+    });
     // Then
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(
@@ -2670,24 +2627,10 @@ describe("auth", () => {
 
   it("auth token namespace with a session Namespace refuses says the login expired", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome(NS_BROWSER);
-    const ns = await fakeNamespaceSignin(undefined, (call) =>
-      call.method === "CreateRevokableToken"
-        ? { error: { code: "unauthenticated", message: "bad token" } }
-        : { json: {} },
-    );
-    const set = {
-      HOME: home,
-      PROOFBOX_NAMESPACE_IAM_URL: iamUrl(ns),
-      PROOFBOX_NAMESPACE_TOKEN_URL: iamUrl(ns),
-    };
     // When
-    const result = await runCli(
-      env,
-      ["auth", "token", "namespace", "--name", "ci", "--expires", "30d"],
-      { set, unset: ["PROOFBOX_NAMESPACE_TOKEN"] },
-    );
+    const { result } = await tokenLogin({
+      error: { code: "unauthenticated", message: "bad token" },
+    });
     // Then
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(
