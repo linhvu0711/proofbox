@@ -8,6 +8,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  Queue,
   Ref,
   Stream,
   TestClock,
@@ -30,10 +31,10 @@ import { Progress } from "../src/progress.ts";
 import type { ExecEvent, Providers } from "../src/provider.ts";
 import type { Style } from "../src/style.ts";
 import { scopedTempDir } from "./support/cli.ts";
-import { sleepsNear } from "./support/clock.ts";
 import { fakeMac } from "./support/fake-mac.ts";
 import { noProgress, testLayers } from "./support/layers.ts";
 import { CapturedOutput } from "./support/output.ts";
+import { untilFile } from "./support/wait.ts";
 
 const PNG_HEAD = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -44,12 +45,14 @@ type Answer = (
 ) => Stream.Stream<ExecEvent, LinkDroppedError>;
 
 // A fake Sandbox that reports itself as a Mac with a desktop, whose exec
-// gives each helper call the answer `answer` returns, and counts the calls.
-const stubMac = (root: string, answer: Answer) => {
+// gives each helper call the answer `answer` returns, counts the calls,
+// and offers each call's number to `called` as it starts.
+const stubMac = (root: string, answer: Answer, called: Queue.Queue<number>) => {
   const calls = { exec: 0 };
   const mac = fakeMac(root, (command) =>
     Stream.suspend(() => {
       calls.exec += 1;
+      Queue.unsafeOffer(called, calls.exec);
       return answer(command);
     }),
   );
@@ -64,7 +67,8 @@ const macSandbox = (answer: Answer) =>
   Effect.gen(function* () {
     const root = yield* scopedTempDir("proofbox-fake-");
     const runtime = yield* scopedTempDir("proofbox-runtime-");
-    const { mac, calls } = stubMac(root, answer);
+    const called = yield* Queue.unbounded<number>();
+    const { mac, calls } = stubMac(root, answer, called);
     const info = yield* mac
       .create({
         os: "macos",
@@ -76,6 +80,7 @@ const macSandbox = (answer: Answer) =>
       id: `fake:${info.name}`,
       log: join(runtime, `fake-${info.name}.log`),
       calls,
+      called,
       provide: <A, E>(
         effect: Effect.Effect<
           A,
@@ -125,9 +130,9 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(takeScreenshot(sandbox.id, out)),
           );
-          yield* sleepsNear(120_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("130 seconds");
           return yield* Fiber.join(fiber);
         }),
@@ -150,9 +155,9 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(takeScreenshot(sandbox.id, out)),
           );
-          yield* sleepsNear(120_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("130 seconds");
           return yield* Fiber.join(fiber);
         }),
@@ -175,9 +180,9 @@ describe("Helper call time limits", () => {
             const fiber = yield* Effect.fork(
               Effect.flip(takeScreenshot(sandbox.id, out)),
             );
-            yield* sleepsNear(120_000);
+            yield* Queue.take(sandbox.called);
             yield* TestClock.adjust("121 seconds");
-            yield* sleepsNear(240_000);
+            yield* Queue.take(sandbox.called);
             const beforeSecondEnds = yield* captured("err");
             yield* TestClock.adjust("130 seconds");
             const error = yield* Fiber.join(fiber);
@@ -219,7 +224,7 @@ describe("Helper call time limits", () => {
         const err = yield* sandbox.provide(
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(takeScreenshot(sandbox.id, out));
-            yield* sleepsNear(43_000, 120_000);
+            yield* Queue.take(sandbox.called);
             yield* TestClock.adjust("44 seconds");
             yield* Fiber.join(fiber);
             return yield* captured("err");
@@ -300,7 +305,7 @@ describe("Helper call time limits", () => {
         const error = yield* sandbox.provide(
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(Effect.flip(run(sandbox.id)));
-            yield* sleepsNear(120_000);
+            yield* Queue.take(sandbox.called);
             yield* TestClock.adjust("121 seconds");
             yield* TestClock.adjust("200 seconds");
             return yield* Fiber.join(fiber);
@@ -373,7 +378,7 @@ describe("Helper call time limits", () => {
               }),
             ),
           );
-          yield* sleepsNear(120_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("122 seconds");
           return yield* Fiber.join(fiber);
         }),
@@ -408,7 +413,7 @@ describe("Helper call time limits", () => {
               }),
             ),
           );
-          yield* sleepsNear(145_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("146 seconds");
           return yield* Fiber.join(fiber);
         }),
@@ -439,7 +444,7 @@ describe("Helper call time limits", () => {
               }),
             ),
           );
-          yield* sleepsNear(125_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("126 seconds");
           return yield* Fiber.join(fiber);
         }),
@@ -474,7 +479,7 @@ describe("Helper call time limits", () => {
                 }),
               ),
             );
-            yield* sleepsNear(140_000);
+            yield* Queue.take(sandbox.called);
             yield* TestClock.adjust("141 seconds");
             return yield* Fiber.join(fiber);
           }),
@@ -506,7 +511,7 @@ describe("Helper call time limits", () => {
                 }),
               ),
             );
-            yield* sleepsNear(120_000);
+            yield* Queue.take(sandbox.called);
             yield* TestClock.adjust("128 seconds");
             return yield* Fiber.join(fiber);
           }),
@@ -538,7 +543,7 @@ describe("Helper call time limits", () => {
               typeMax: "200s",
             }),
           );
-          yield* sleepsNear(150_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("151 seconds");
           yield* Fiber.join(fiber);
           return yield* captured("err");
@@ -577,8 +582,14 @@ describe("Helper call time limits", () => {
         const err = yield* sandbox.provide(
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(fetchVideo(sandbox.id, dest));
+            yield* Queue.take(sandbox.called);
             for (let k = 1; k <= 5; k++) {
-              yield* sleepsNear(k * 100_000);
+              // The bytes so far have reached the Caller, so its idle limit
+              // counts from the last chunk when the clock moves.
+              yield* untilFile(
+                `${dest}.part`,
+                (text) => (text?.length ?? 0) >= (k - 1) * PNG_HEAD.length,
+              );
               yield* TestClock.adjust("100 seconds");
             }
             yield* Fiber.join(fiber);
@@ -601,9 +612,9 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(fetchVideo(sandbox.id, dest)),
           );
-          yield* sleepsNear(120_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("130 seconds");
           return yield* Fiber.join(fiber);
         }),
@@ -645,9 +656,9 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(fetchVideo(sandbox.id, dest)),
           );
-          yield* sleepsNear(120_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
+          yield* Queue.take(sandbox.called);
           yield* TestClock.adjust("130 seconds");
           return yield* Fiber.join(fiber);
         }),

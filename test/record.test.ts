@@ -4,6 +4,7 @@ import { it as effectIt } from "@effect/vitest";
 import {
   Chunk,
   ConfigProvider,
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -35,7 +36,6 @@ import {
   runCli,
   scopedTempDir,
 } from "./support/cli.ts";
-import { sleepsNear } from "./support/clock.ts";
 import { fakeMac } from "./support/fake-mac.ts";
 import { testLayers } from "./support/layers.ts";
 import {
@@ -950,9 +950,15 @@ describe("Recording and the Proof video", () => {
         Effect.all([
           scopedTempDir("proofbox-fake-"),
           scopedTempDir("proofbox-runtime-"),
+          Deferred.make<void>(),
         ]),
-        ([root, runtime]) => {
-          const mac = stoppingMac(root, Stream.never);
+        ([root, runtime, probing]) => {
+          const mac = stoppingMac(
+            root,
+            Stream.never.pipe(
+              Stream.onStart(Deferred.succeed(probing, undefined)),
+            ),
+          );
           return Effect.gen(function* () {
             // Given: a 300 s Recording whose check never answers, on a Sandbox
             // that outlasts the test
@@ -967,7 +973,7 @@ describe("Recording and the Proof video", () => {
             const fiber = yield* Effect.fork(
               Effect.flip(stopRecording({ id, out: join(dir, "proof.mp4") })),
             );
-            yield* sleepsNear(420_000);
+            yield* Deferred.await(probing);
             yield* TestClock.adjust("421 seconds");
             const error = yield* Fiber.join(fiber);
             // Then
@@ -995,8 +1001,9 @@ describe("Recording and the Proof video", () => {
         Effect.all([
           scopedTempDir("proofbox-fake-"),
           scopedTempDir("proofbox-runtime-"),
+          Deferred.make<void>(),
         ]),
-        ([root, runtime]) => {
+        ([root, runtime, probing]) => {
           const mac = stoppingMac(
             root,
             Stream.concat(
@@ -1009,7 +1016,7 @@ describe("Recording and the Proof video", () => {
                 }),
               ),
               Stream.make({ _tag: "Exit" as const, code: 0 }),
-            ),
+            ).pipe(Stream.onStart(Deferred.succeed(probing, undefined))),
           );
           return Effect.gen(function* () {
             // Given: a 300 s Recording whose check answers after 400 s, on a
@@ -1025,7 +1032,7 @@ describe("Recording and the Proof video", () => {
             const fiber = yield* Effect.fork(
               Effect.flip(stopRecording({ id, out: join(dir, "proof.mp4") })),
             );
-            yield* sleepsNear(400_000);
+            yield* Deferred.await(probing);
             yield* TestClock.adjust("401 seconds");
             const error = yield* Fiber.join(fiber);
             // Then

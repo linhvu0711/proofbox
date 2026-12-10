@@ -49,7 +49,6 @@ import {
 } from "../src/keeper/protocol.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
-import { sleepsNear } from "./support/clock.ts";
 import { commandOf, withCall } from "./support/connection.ts";
 import { keeperClientLayers, startKeeper } from "./support/keeper.ts";
 import { CapturedOutput } from "./support/output.ts";
@@ -334,7 +333,6 @@ const stalledDesktopCall = Effect.fn("keeperTest.stalledDesktopCall")(
       ).pipe(Effect.provide(keeper.layers), Effect.flip),
     );
     yield* Deferred.await(keeper.napStarted);
-    yield* sleepsNear(720_000);
     return { keeper, caller };
   },
 );
@@ -1593,7 +1591,8 @@ describe("Keeper", () => {
   });
 
   // The Keeper log of one exec whose events the Provider scripts;
-  // "pause" stands for 5 s of the command running.
+  // "pause" stands for 5 s of the command running, and says when it
+  // starts.
   const scriptedExecLog = (
     env: ReturnType<typeof makeEnv>,
     events: ReadonlyArray<ExecEvent | "pause">,
@@ -1604,6 +1603,7 @@ describe("Keeper", () => {
         Duration.minutes(15),
         Duration.hours(3),
       );
+      const paused = yield* Deferred.make<void>();
       const scripted: Provider = {
         ...fake,
         connect: (ref) =>
@@ -1612,7 +1612,13 @@ describe("Keeper", () => {
               Stream.fromIterable(events).pipe(
                 Stream.flatMap((event) =>
                   event === "pause"
-                    ? Stream.drain(Stream.fromEffect(Effect.sleep("5 seconds")))
+                    ? Stream.drain(
+                        Stream.fromEffect(
+                          Deferred.succeed(paused, undefined).pipe(
+                            Effect.zipRight(Effect.sleep("5 seconds")),
+                          ),
+                        ),
+                      )
                     : Stream.make(event),
                 ),
               ),
@@ -1624,7 +1630,7 @@ describe("Keeper", () => {
       const caller = yield* Effect.fork(
         execInSandbox(id, ["sh"]).pipe(Effect.provide(layers)),
       );
-      yield* sleepsNear(5_000);
+      yield* Deferred.await(paused);
       yield* TestClock.adjust("5 seconds");
       yield* Fiber.join(caller);
       return readFileSync(join(env.runtime, `fake-${info.name}.log`), "utf8");
