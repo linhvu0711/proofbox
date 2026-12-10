@@ -27,6 +27,25 @@ import { readXev, startXev } from "./support/xev.ts";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
+// The desktop menu shows as one more override-redirect window at the top
+// level; fluxbox keeps two there, its toolbar and a 10x10 window off
+// screen (P1). X has no event a shell can block on for it, so the
+// Sandbox checks every 50 ms and the exec's exit is the signal.
+const MENU_WINDOWS =
+  "n=0; for w in $(xdotool search --onlyvisible --maxdepth 1 --name ''); do xwininfo -id \"$w\" | grep -q 'Override Redirect State: yes' && n=$((n+1)); done; echo \"$n\"";
+
+const untilMenu = async (env: CliEnv, id: string, state: "open" | "closed") => {
+  const result = await runCli(env, [
+    "exec",
+    id,
+    "--",
+    "sh",
+    "-c",
+    `until [ "$(${MENU_WINDOWS})" -eq ${state === "open" ? 3 : 2} ]; do sleep 0.05; done`,
+  ]);
+  expect(result.exitCode, result.stderr).toBe(0);
+};
+
 describe("Recording and the Proof video", () => {
   const containers: string[] = [];
 
@@ -68,7 +87,7 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id);
-    await wait(3000);
+    await untilMenu(env, id, "open");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -92,10 +111,10 @@ describe("Recording and the Proof video", () => {
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await rightClickCentre(env, id);
-    await wait(2000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await wait(2000);
+    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -113,10 +132,10 @@ describe("Recording and the Proof video", () => {
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await rightClickCentre(env, id);
-    await wait(2000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await wait(2000);
+    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -140,10 +159,10 @@ describe("Recording and the Proof video", () => {
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await rightClickCentre(env, id);
-    await wait(2000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await wait(2000);
+    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
@@ -164,11 +183,10 @@ describe("Recording and the Proof video", () => {
       id,
       "step 1: open the settings page, then check that the new title shows the date",
     ]);
-    // A Proof video needs the screen to change.
     await rightClickCentre(env, id);
-    await wait(2000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await wait(2000);
+    await untilMenu(env, id, "closed");
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
@@ -189,7 +207,7 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id);
-    await wait(3000);
+    await untilMenu(env, id, "open");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
@@ -206,6 +224,7 @@ describe("Recording and the Proof video", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
+    trackTempDir(dir);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
@@ -218,6 +237,8 @@ describe("Recording and the Proof video", () => {
     expect(result.exitCode).toBe(125);
   });
 
+  // Needs up to 7 min: a 3-minute Recording, then a build whose limit grows
+  // by the Recording length (src/commands/record.ts:208-210).
   it("a 3-minute Recording with long pauses comes out under 30 s", {
     timeout: 420_000,
   }, async () => {
@@ -231,6 +252,8 @@ describe("Recording and the Proof video", () => {
     for (const [index, action] of actions.entries()) {
       await runCli(env, ["mark", id, `step ${index + 1}`]);
       await runCli(env, action);
+      // Real time: three 55 s stretches make the 3-minute Recording whose
+      // length the test checks.
       await wait(55_000);
     }
     // When
@@ -251,6 +274,8 @@ describe("Recording and the Proof video", () => {
     expect(seconds).toBeGreaterThanOrEqual(9);
   });
 
+  // Needs up to 5 min: 10 s of noise, then two encodes at lower quality to
+  // fit --max-size.
   it("a Proof video over --max-size exits with its size and keeps the raw Recording", {
     timeout: 300_000,
   }, async () => {
@@ -260,6 +285,7 @@ describe("Recording and the Proof video", () => {
     const noise = await startNoise(env, id);
     expect(noise.exitCode).toBe(0);
     const dir = await recordOn(env, id);
+    // Real time: 10 s of noise fills the Recording past the 1 MB --max-size.
     await wait(10_000);
     // When
     const result = await recordStop(env, id, join(dir, "big.mp4"), [
@@ -288,7 +314,7 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id);
-    await wait(2000);
+    await untilMenu(env, id, "open");
     // When
     const result = await runCli(env, ["record", "stop", id, "--discard"]);
     // Then
@@ -321,7 +347,7 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id } = await recordingSandbox();
     await rightClickCentre(env, id);
-    await wait(2000);
+    await untilMenu(env, id, "open");
     // When
     const result = await runCli(env, [
       "record",
@@ -344,11 +370,13 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "step 1: open the menu"]);
+    // Real time: a Still part of 4 s or more before the next action
+    // (src/proof/edit-plan.ts:225-226).
     await wait(6000);
     await rightClickCentre(env, id);
-    await wait(1000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await wait(1000);
+    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -368,13 +396,19 @@ describe("Recording and the Proof video", () => {
     // the click at 100,100 moves only the pointer
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "step 1: open the menu"]);
+    // Real time: a Still part of 4 s or more before the next action
+    // (src/proof/edit-plan.ts:225-226).
     await wait(6000);
     await rightClickCentre(env, id);
-    await wait(1000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
+    // Real time: a still desktop before the click, so the click is the only
+    // change in it (3 s freeze, images/linux/record.sh:134).
     await wait(6000);
     await runCli(env, ["mark", id, "step 2: click the bare desktop"]);
     await runCli(env, ["click", id, "100", "100"]);
+    // Real time: the 0.8 s ring plays in full before the stop (src/proof/edit-
+    // plan.ts:381).
     await wait(6000);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
@@ -395,6 +429,8 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "step 1: open the menu"]);
+    // Real time: a Still part of 4 s or more before the next action
+    // (src/proof/edit-plan.ts:225-226).
     await wait(6000);
     // DISPLAY=:99 comes from images/linux/Dockerfile.
     await runCli(env, [
@@ -408,9 +444,9 @@ describe("Recording and the Proof video", () => {
       "click",
       "3",
     ]);
-    await wait(1000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["exec", id, "--", "xdotool", "key", "Escape"]);
-    await wait(1000);
+    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -429,12 +465,14 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "step 1: open the menu"]);
+    // Real time: a Still part of 4 s or more before the next action
+    // (src/proof/edit-plan.ts:225-226).
     await wait(6000);
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
     await rightClickCentre(env, id);
-    await wait(1000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await wait(1000);
+    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -459,7 +497,6 @@ describe("Recording and the Proof video", () => {
     expect(flicker.exitCode).toBe(0);
     const dir = await recordOn(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
-    await wait(1000);
     const marked = await runCli(env, [
       "mark",
       id,
@@ -470,7 +507,6 @@ describe("Recording and the Proof video", () => {
     // The flicker page changes the screen every frame, so step 1 has no
     // Still part, however slow the calls are.
     await runCli(env, ["mark", id, "step 2: done"]);
-    await wait(1000);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -484,7 +520,7 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id);
-    await wait(1000);
+    await untilMenu(env, id, "open");
     const marked = await runCli(env, [
       "mark",
       id,
@@ -496,7 +532,7 @@ describe("Recording and the Proof video", () => {
     // When Step marks follow, step 0 keeps no tail Still part, so the
     // still after the click cannot take the Wait mark.
     await runCli(env, ["mark", id, "step 1: done"]);
-    await wait(1000);
+    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -548,6 +584,7 @@ describe("Recording and the Proof video", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
+    trackTempDir(dir);
     // When
     const result = await recordStop(env, id, join(dir, "p.mp4"));
     // Then
@@ -563,8 +600,10 @@ describe("Recording and the Proof video", () => {
     // with each Step mark set by the fast click that starts its step
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id, ["--mark", "step 1: open the menu"]);
-    await wait(1000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
+    // Real time: a Still part of 3 s or more in the tail of step 1
+    // (images/linux/record.sh:134).
     await wait(6000);
     await runCli(env, [
       "click",
@@ -576,6 +615,8 @@ describe("Recording and the Proof video", () => {
       "--mark",
       "step 2: click the bare desktop",
     ]);
+    // Real time: the 0.8 s ring plays in full before the stop (src/proof/edit-
+    // plan.ts:381).
     await wait(6000);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
@@ -621,11 +662,10 @@ describe("Recording and the Proof video", () => {
       "--mark",
       "step 1: off the screen",
     ]);
-    // A Proof video needs the screen to change.
     await rightClickCentre(env, id);
-    await wait(2000);
+    await untilMenu(env, id, "open");
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await wait(2000);
+    await untilMenu(env, id, "closed");
     const stopped = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
@@ -694,7 +734,6 @@ describe("Recording and the Proof video", () => {
     for (const step of steps) {
       const done = await runCli(env, [...step, "--pace", "fast"]);
       codes.push(done.exitCode);
-      await wait(2000);
     }
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [
@@ -786,9 +825,8 @@ describe("Recording and the Proof video", () => {
     const out = join(dir, "proof.mp4");
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await rightClickCentre(env, id);
-    await wait(500);
+    await untilMenu(env, id, "open");
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
-    await wait(2000);
     // When
     const result = await recordStop(env, id, out);
     // Then
@@ -799,9 +837,7 @@ describe("Recording and the Proof video", () => {
   it("a Recording where typing changed nothing on screen makes a video", async () => {
     // Given: no window shows the letters
     const { env, id, dir } = await recordingSandbox();
-    await wait(1000);
     await runCli(env, ["type", id, "abcdefghijklmnopqrstuvwxyzabcdefghijklmn"]);
-    await wait(1000);
     // When
     const result = await recordStop(env, id, join(dir, "typing.mp4"));
     // Then
@@ -811,8 +847,9 @@ describe("Recording and the Proof video", () => {
   it("a still Recording with only a Step mark makes a video and its Proof screenshot", async () => {
     // Given: nothing moves on screen, and one Step mark inside the Recording
     const { env, id, dir } = await recordingSandbox();
-    await wait(1000);
     await runCli(env, ["mark", id, "step 1: read the page"]);
+    // Real time: the screen stays still for 5 s, over the 3 s freeze check
+    // (images/linux/record.sh:134).
     await wait(5000);
     const out = join(dir, "still.mp4");
     // When
@@ -840,8 +877,9 @@ describe("Recording and the Proof video", () => {
   it("a still Recording with only a Wait mark makes a video", async () => {
     // Given: nothing moves on screen, and one Wait mark inside the Recording
     const { env, id, dir } = await recordingSandbox();
-    await wait(1000);
     await runCli(env, ["mark", id, "Wait for the page", "--wait"]);
+    // Real time: the screen stays still for 5 s, over the 3 s freeze check
+    // (images/linux/record.sh:134).
     await wait(5000);
     const out = join(dir, "still.mp4");
     // When
@@ -866,6 +904,8 @@ describe("Recording and the Proof video", () => {
   it("a Recording where nothing changed on screen makes no video", async () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
+    // Real time: a Recording over 3 s where nothing changes
+    // (src/commands/record.ts:224).
     await wait(6000);
     // When
     const result = await recordStop(env, id, join(dir, "still.mp4"));
@@ -881,6 +921,8 @@ describe("Recording and the Proof video", () => {
   it("a Recording under 3 s where nothing changed is still refused", async () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
+    // Real time: a Recording of about 2 s, under the 3 s check
+    // (src/commands/record.ts:224).
     await wait(2000);
     // When
     const result = await recordStop(env, id, join(dir, "still.mp4"));
@@ -897,7 +939,7 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id);
-    await wait(3000);
+    await untilMenu(env, id, "open");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
@@ -913,7 +955,7 @@ describe("Recording and the Proof video", () => {
     const { env, id, dir } = await recordingSandbox();
     await runCli(env, ["mark", id, "login done"]);
     await rightClickCentre(env, id);
-    await wait(3000);
+    await untilMenu(env, id, "open");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [], {
       set: { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" },
@@ -934,7 +976,7 @@ describe("Recording and the Proof video", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id);
-    await wait(3000);
+    await untilMenu(env, id, "open");
     // When
     const out = join(dir, "missing", "proof.mp4");
     const result = await recordStop(env, id, out);
