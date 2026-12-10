@@ -108,21 +108,31 @@ describe("Progress", () => {
     }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
   });
 
-  it.effect("a live line wider than the terminal is cut with …", () => {
-    const terminal = testTerminalOutput(20);
-    return Effect.gen(function* () {
-      const progress = yield* Progress;
-      const fiber = yield* Effect.fork(
-        progress.step("creating fake Sandbox", Effect.sleep("1 second")),
-      );
-      yield* TestClock.adjust("1 second");
-      yield* Fiber.join(fiber);
-      const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err))[0]).toBe(
-        "\r\u001b[2K⠋ creating fak…  0s",
-      );
-    }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
-  });
+  it.effect.each([
+    {
+      label: "creating fake Sandbox",
+      line: "\r\u001b[2K⠋ creating fak…  0s",
+    },
+    {
+      label: "creating fa👍🏽 Sandbox",
+      line: "\r\u001b[2K⠋ creating fa…  0s",
+    },
+  ])(
+    "a live line wider than the terminal is cut with …: $label",
+    ({ label, line }) => {
+      const terminal = testTerminalOutput(20);
+      return Effect.gen(function* () {
+        const progress = yield* Progress;
+        const fiber = yield* Effect.fork(
+          progress.step(label, Effect.sleep("1 second")),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(fiber);
+        const output = yield* CapturedOutput;
+        expect(Chunk.toReadonlyArray(yield* Ref.get(output.err))[0]).toBe(line);
+      }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
+    },
+  );
 
   it.effect("a live line uses the current terminal width after a resize", () =>
     Effect.gen(function* () {

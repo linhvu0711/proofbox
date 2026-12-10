@@ -1,5 +1,6 @@
 import { Config, Effect, Option } from "effect";
 import { CliOutput } from "./cli-output.ts";
+import { cutText } from "./cut-text.ts";
 
 const tones = {
   ok: "\u001b[32m",
@@ -29,11 +30,8 @@ export class Style extends Effect.Service<Style>()("proofbox/Style", {
       columns: output.terminal.columns,
       paint,
       mark: (tone: keyof typeof marks) => paint(tone, marks[tone]),
-      cut: (text: string, room: number) => {
-        const points = Array.from(text);
-        if (points.length <= room) return text;
-        return `${points.slice(0, Math.max(0, room - 1)).join("")}…`;
-      },
+      cut: (text: string, room: number) =>
+        Array.from(text).length <= room ? text : `${cutText(text, room - 1)}…`,
     };
   }),
 }) {}
