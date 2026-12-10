@@ -33,24 +33,10 @@ import {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const waitUntil = async (
-  check: () => Promise<boolean>,
-  timeoutMs: number,
-): Promise<boolean> => {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (await check()) {
-      return true;
-    }
-    await sleep(500);
-  }
-  return false;
-};
-
 // Sleep until `ms` after `start`, so a step lands on its mark even when the
 // previous step ran long.
 const sleepUntil = async (start: number, ms: number) => {
-  const left = start + ms - Date.now();
+  const left = start + ms - performance.now();
   if (left > 0) {
     await sleep(left);
   }
@@ -69,7 +55,7 @@ const liveIds = async (): Promise<ReadonlyArray<string>> =>
   (await liveInstances()).map((entry) => entry.id);
 
 describe("Namespace Provider", () => {
-  const hosts: Array<{ env: CliEnv; id: string }> = [];
+  const hosts: Array<{ readonly env: CliEnv; readonly id: string }> = [];
 
   afterEach(async () => {
     for (const { env, id } of hosts.splice(0)) {
@@ -302,9 +288,9 @@ describe("Namespace Provider", () => {
     const created = await create(env, ["--idle", "2m"]);
     const id = created.stdout.trim();
     const host = id.split(":").at(-1) ?? "";
-    const start = Date.now();
+    const start = performance.now();
     const pidPath = join(env.runtime, `ns-${id.slice("ns:".length)}.pid`);
-    expect(await waitUntil(async () => existsSync(pidPath), 30_000)).toBe(true);
+    expect(existsSync(pidPath)).toBe(true);
     const { pid } = Option.getOrThrow(
       parsePidFile(readFileSync(pidPath, "utf8")),
     );
@@ -325,7 +311,7 @@ describe("Namespace Provider", () => {
     // (the host starts with idle + 60 s = 120 s to live); Max life counts
     // from the create call, so the marks do too
     const env = makeEnv({ docker: true, namespace: true });
-    const start = Date.now();
+    const start = performance.now();
     const created = await create(env, ["--idle", "1m", "--max-life", "3m"]);
     const id = created.stdout.trim();
     const host = id.split(":").at(-1) ?? "";
@@ -347,6 +333,8 @@ describe("Namespace Provider", () => {
     expect(late.stderr).toBe(
       `Sandbox ${id} is gone. Make a new one: proofbox create\n`,
     );
+    // Real time: 70 s past the 3 min Max life, so the destroy and its
+    // retries have ended (src/namespace/expire-main.ts:48-53).
     await sleepUntil(start, 250_000);
     expect(await liveIds()).not.toContain(host);
     expect(at150.exitCode).toBe(0);
@@ -396,7 +384,7 @@ describe("Namespace Provider", () => {
       const entry = (await liveInstances()).find((item) => item.id === host);
       const ctl = join(env.runtime, `ns-${stem}.ctl`);
       const key = join(env.runtime, `ns-${stem}.sshkey`);
-      expect(await waitUntil(async () => existsSync(ctl), 30_000)).toBe(true);
+      expect(existsSync(ctl)).toBe(true);
       const ip = await new Promise<string>((resolve, reject) => {
         execFile(
           "ssh",
