@@ -8,6 +8,7 @@ import {
   parseDeadline,
 } from "../deadline.ts";
 import {
+  causeText,
   ProviderError,
   SandboxGoneError,
   ToolBundleHashError,
@@ -90,14 +91,14 @@ export const sandboxInfoFromLabels = Effect.fn(
     return yield* gone;
   }
   const labels = yield* Schema.decodeUnknown(Labels)(rawLabels).pipe(
-    Effect.mapError((error) => fail(error.message)),
+    Effect.mapError((error) => fail(causeText(error))),
   );
   const sizeLabel = labels["proofbox.size"];
   const size =
     sizeLabel === undefined
       ? undefined
       : yield* parseSize(sizeLabel).pipe(
-          Effect.mapError((error) => fail(error.message)),
+          Effect.mapError((error) => fail(causeText(error))),
         );
   return new SandboxInfo({
     name,

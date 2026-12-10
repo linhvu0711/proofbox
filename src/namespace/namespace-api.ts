@@ -12,6 +12,7 @@ import { LabelFilterEntry_LabelFilterOp } from "@namespacelabs/sdk/proto/namespa
 import { Config, Effect, Option, Redacted } from "effect";
 import {
   type BadLoginsFileError,
+  causeText,
   LoginExpiredError,
   type NotLoggedInError,
   ProviderError,
@@ -229,7 +230,10 @@ export const makeNamespaceApi = (deps: {
       const url = yield* computeUrlTemplate.pipe(
         Effect.mapError(
           (error) =>
-            new ProviderError({ provider: "namespace", reason: error.message }),
+            new ProviderError({
+              provider: "namespace",
+              reason: causeText(error),
+            }),
         ),
       );
       const transport = createRegionTransport(region, {
@@ -253,7 +257,10 @@ export const makeNamespaceApi = (deps: {
       const baseUrl = yield* registryUrlTemplate.pipe(
         Effect.mapError(
           (error) =>
-            new ProviderError({ provider: "namespace", reason: error.message }),
+            new ProviderError({
+              provider: "namespace",
+              reason: causeText(error),
+            }),
         ),
       );
       return createRegistryClient({
@@ -504,7 +511,10 @@ export const makeNamespaceApi = (deps: {
     const baseUrl = yield* tokenUrl.pipe(
       Effect.mapError(
         (error) =>
-          new ProviderError({ provider: "namespace", reason: error.message }),
+          new ProviderError({
+            provider: "namespace",
+            reason: causeText(error),
+          }),
       ),
     );
     const client = createIAMClient({

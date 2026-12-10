@@ -1,5 +1,6 @@
 import { Clock, Effect } from "effect";
 import { CliOutput } from "../cli-output.ts";
+import { causeText } from "../errors.ts";
 import { formatTime } from "../format-time.ts";
 import { Progress } from "../progress.ts";
 import { Providers } from "../provider.ts";
@@ -45,7 +46,7 @@ export const listSandboxes = Effect.fn("list.listSandboxes")(
           // file) still fails the command.
           Effect.catchTag("ProviderUnavailableError", (error) =>
             Effect.succeed({
-              unreached: [{ where: provider.name, reason: error.message }],
+              unreached: [{ where: provider.name, reason: causeText(error) }],
               unfinished: [],
               sandboxes: [],
             }),

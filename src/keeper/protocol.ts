@@ -70,7 +70,7 @@ export const connectKeeper = Effect.fn("protocol.connectKeeper")(function* (
         Effect.fail(
           new ProviderError({
             provider,
-            reason: codeOf(error) || error.message,
+            reason: codeOf(error) || causeText(error),
           }),
         ),
       );
@@ -96,7 +96,7 @@ export const writeFrame = Effect.fn("protocol.writeFrame")(function* (
           ? Effect.fail(
               new ProviderError({
                 provider,
-                reason: codeOf(error) || error.message,
+                reason: codeOf(error) || causeText(error),
               }),
             )
           : Effect.void,
@@ -156,7 +156,7 @@ export const readReplies = (socket: Socket, provider: string) =>
         socket.once("error", (error) => {
           if (!done) {
             done = true;
-            emit.fail(new KeeperLostError({ reason: error.message }));
+            emit.fail(new KeeperLostError({ reason: causeText(error) }));
           }
         });
       }),

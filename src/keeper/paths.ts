@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { Command, FileSystem } from "@effect/platform";
 import { Config, Effect } from "effect";
 import { captureCommand } from "../command-events.ts";
-import { isSystemError, ProviderError, platformReason } from "../errors.ts";
+import {
+  causeText,
+  isSystemError,
+  ProviderError,
+  platformReason,
+} from "../errors.ts";
 import { fileStem } from "../sandbox-id.ts";
 
 export interface KeeperPaths {
@@ -40,7 +45,7 @@ export const runtimeDir = Effect.fn("paths.runtimeDir")(function* (
       (cause) =>
         new ProviderError({
           provider,
-          reason: String(cause),
+          reason: causeText(cause),
         }),
     ),
   );

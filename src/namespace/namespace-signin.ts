@@ -1,6 +1,7 @@
 import { extractClaims } from "@namespacelabs/sdk/auth";
 import { Config, Data, Effect, Option, Redacted, Schema } from "effect";
 import {
+  causeText,
   LoginExpiredError,
   ProviderError,
   type ProviderUnavailableError,
@@ -39,7 +40,7 @@ const signinPost = Effect.fn("namespaceSignin.post")(function* <E = never>(
   const base = yield* iamUrl.pipe(
     Effect.mapError(
       (error) =>
-        new ProviderError({ provider: "namespace", reason: error.message }),
+        new ProviderError({ provider: "namespace", reason: causeText(error) }),
     ),
   );
   return yield* postJson({

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import { Clock, Effect, Either, Fiber, Option, Ref } from "effect";
 import {
+  causeText,
   type ProviderError,
   ProviderUnavailableError,
   platformReason,
@@ -243,7 +244,7 @@ export const makeNamespaceProvider = (deps: {
         failures.push(entry.left);
         unreached.push({
           where: `Namespace region ${KNOWN_REGIONS[index] ?? ""}`,
-          reason: entry.left.message,
+          reason: causeText(entry.left),
         });
         return [];
       }
@@ -343,7 +344,7 @@ export const makeNamespaceProvider = (deps: {
           if (Either.isLeft(reached)) {
             unreached.push({
               where: `Namespace region ${region}`,
-              reason: reached.left.message,
+              reason: causeText(reached.left),
             });
             return undefined;
           }

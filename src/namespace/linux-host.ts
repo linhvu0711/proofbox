@@ -21,6 +21,7 @@ import {
   readDockerSandbox,
 } from "../docker/docker-provider.ts";
 import {
+  causeText,
   type ProviderError,
   type ProviderUnavailableError,
   type SandboxGoneError,
@@ -165,7 +166,7 @@ export const makeLinuxHost = (deps: {
       Effect.catchTag("ProviderError", (error) =>
         Effect.fail(
           new X11vncNotUpError({
-            reason: `docker exec failed: ${error.message}`,
+            reason: `docker exec failed: ${causeText(error)}`,
           }),
         ),
       ),
@@ -230,7 +231,9 @@ export const makeLinuxHost = (deps: {
           }),
         ),
         Effect.catchAll((error) =>
-          progress.warn(`could not set the Snapshot expiry (${error.message})`),
+          progress.warn(
+            `could not set the Snapshot expiry (${causeText(error)})`,
+          ),
         ),
       );
 
@@ -254,7 +257,7 @@ export const makeLinuxHost = (deps: {
         ),
         Effect.catchAll((error) =>
           progress.warn(
-            `could not set the Base image expiry (${error.message})`,
+            `could not set the Base image expiry (${causeText(error)})`,
           ),
         ),
       );
@@ -274,7 +277,7 @@ export const makeLinuxHost = (deps: {
         Effect.catchAll((error) =>
           progress
             .warn(
-              `could not pull the Snapshot (${error.message}); running the Setup script`,
+              `could not pull the Snapshot (${causeText(error)}); running the Setup script`,
             )
             .pipe(Effect.as("failed" as const)),
         ),

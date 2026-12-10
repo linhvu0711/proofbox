@@ -232,7 +232,7 @@ export const makeOpenLink = (
           provider: "namespace",
           reason: "ssh is not installed; install an OpenSSH client",
         })
-      : new ProviderError({ provider: "namespace", reason: error.message });
+      : new ProviderError({ provider: "namespace", reason: causeText(error) });
 
   // Every independent CLI link gets its own control socket; two opens racing
   // on the same pid-named socket would unlink each other's live master. The
@@ -518,7 +518,7 @@ export const makeOpenLink = (
             (error) =>
               new ProviderError({
                 provider: "namespace",
-                reason: error.message,
+                reason: causeText(error),
               }),
           ),
         ),
@@ -530,7 +530,10 @@ export const makeOpenLink = (
       ).pipe(
         Effect.mapError(
           (error) =>
-            new ProviderError({ provider: "namespace", reason: error.message }),
+            new ProviderError({
+              provider: "namespace",
+              reason: causeText(error),
+            }),
         ),
       );
       const open = (wait: Duration.Duration) =>
@@ -674,7 +677,7 @@ export const makeSshForward = (
                   provider: "namespace",
                   reason: "ssh is not installed; install an OpenSSH client",
                 })
-              : fail(error.message),
+              : fail(causeText(error)),
           ),
         ),
         (proc) => Effect.orElseSucceed(proc.kill("SIGKILL"), () => undefined),

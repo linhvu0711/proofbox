@@ -2,7 +2,7 @@ import { Command, CommandExecutor } from "@effect/platform";
 import { Config, Effect, Option, Stream } from "effect";
 import { CliOutput } from "../cli-output.ts";
 import { commandEvents } from "../command-events.ts";
-import { isSystemError, UpdateError } from "../errors.ts";
+import { causeText, isSystemError, UpdateError } from "../errors.ts";
 import { Progress } from "../progress.ts";
 
 const REPO = "linhvu0711/proofbox";
@@ -18,7 +18,7 @@ const githubApi = Config.string("PROOFBOX_GITHUB_API_URL").pipe(
 // Accept header the commits API answers the bare hash as text.
 const lookUpCommit = Effect.fn("update.lookUpCommit")(function* (ref: string) {
   const base = yield* githubApi.pipe(
-    Effect.mapError((error) => new UpdateError({ reason: error.message })),
+    Effect.mapError((error) => new UpdateError({ reason: causeText(error) })),
   );
   const reply = yield* Effect.tryPromise({
     try: async () => {
@@ -82,7 +82,7 @@ export const updateProofbox = Effect.fn("update.updateProofbox")(
           new UpdateError({
             reason: isSystemError(error, "NotFound")
               ? "pnpm is not on PATH. Install pnpm, then run proofbox update again."
-              : `Could not start pnpm: ${error.message}`,
+              : `Could not start pnpm: ${causeText(error)}`,
           }),
         fail: (reason) => new UpdateError({ reason }),
         exit: (code) =>

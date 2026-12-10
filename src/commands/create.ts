@@ -236,7 +236,7 @@ export const createSandbox = Effect.fn("create.createSandbox")(
             Effect.zipRight(progress.note(`Snapshot saved, Fingerprint ${fp}`)),
             Effect.catchAll((error) =>
               progress.warn(
-                `could not save the Snapshot (${error.message}); the next create runs the Setup script again`,
+                `could not save the Snapshot (${causeText(error)}); the next create runs the Setup script again`,
               ),
             ),
           );

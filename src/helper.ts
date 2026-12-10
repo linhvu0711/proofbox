@@ -4,6 +4,7 @@ import { parseSpan } from "./deadline.ts";
 import {
   ActCutOffError,
   type AnswerTimeoutError,
+  causeText,
   LinkDroppedError,
   MissingCapabilityError,
   NoAnswerError,
@@ -97,7 +98,7 @@ const withHelperLimit = Effect.fn("helper.withHelperLimit")(function* <A, E, R>(
         (error) =>
           new ProviderError({
             provider: id.provider.name,
-            reason: error.message,
+            reason: causeText(error),
           }),
       ),
     ),

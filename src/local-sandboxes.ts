@@ -9,7 +9,7 @@ import {
   Option,
   Schedule,
 } from "effect";
-import { ProviderError, platformReason } from "./errors.ts";
+import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
 import { ownStart, runtimeDir, stillRuns } from "./keeper/paths.ts";
 import {
@@ -293,7 +293,7 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
         failures.push({
           _tag: "DeleteFailed",
           id,
-          reason: result.left.message,
+          reason: causeText(result.left),
         });
       }
     }
@@ -369,7 +369,7 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
     : [];
   const unchecked = Either.isRight(listed)
     ? listed.right.unreached
-    : [{ where: provider.name, reason: listed.left.message }];
+    : [{ where: provider.name, reason: causeText(listed.left) }];
   for (const miss of unchecked) {
     failures.push({
       _tag: "Unchecked",

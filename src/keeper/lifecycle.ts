@@ -7,7 +7,7 @@ import {
 } from "node:net";
 import { FileSystem } from "@effect/platform";
 import { Effect } from "effect";
-import { ProviderError, platformReason } from "../errors.ts";
+import { causeText, ProviderError, platformReason } from "../errors.ts";
 import type { ResolvedSandboxId } from "../sandbox-id.ts";
 import { type KeeperPaths, keeperPathsOf } from "./paths.ts";
 import { withStartLock } from "./start-lock.ts";
@@ -87,7 +87,7 @@ export const holdKeeper = Effect.fn("lifecycle.holdKeeper")(function* (
               Effect.fail(
                 new ProviderError({
                   provider: id.provider.name,
-                  reason: error.message,
+                  reason: causeText(error),
                 }),
               ),
             ),

@@ -534,7 +534,7 @@ export const makeFakeProvider = (options: {
               // No Sandbox folder means the Sandbox is gone, as Docker's
               // "No such container" is.
               spawn: (error) =>
-                existsSync(dir) ? fail(error.message) : gone(sandbox.name),
+                existsSync(dir) ? fail(causeText(error)) : gone(sandbox.name),
               fail: (reason) => fail(reason),
             },
           ),

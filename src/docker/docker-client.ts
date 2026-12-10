@@ -137,7 +137,7 @@ export const localDockerHost = (
   // A missing `docker` binary is a spawn ENOENT (SystemError "NotFound"); a
   // stopped daemon answers every call with DOCKER_DOWN.
   const spawnError = (error: PlatformError) =>
-    isSystemError(error, "NotFound") ? unavailable : fail(error.message);
+    isSystemError(error, "NotFound") ? unavailable : fail(causeText(error));
   return {
     provider: "docker",
     run: Effect.fn("DockerHost.run")((argv: ReadonlyArray<string>) =>
@@ -183,7 +183,7 @@ export const makeDockerClient = <E = never>(
           Command.make("tar", "-C", dir, "-c", "-f", "-", "."),
         ).pipe(
           Effect.provideService(CommandExecutor.CommandExecutor, executor),
-          Effect.mapError((error) => fail(error.message)),
+          Effect.mapError((error) => fail(causeText(error))),
         );
         const exited = Stream.fromEffect(process.exitCode).pipe(
           Stream.mapError((error) => fail(causeText(error))),
@@ -350,7 +350,7 @@ export const makeDockerClient = <E = never>(
         ),
       ),
       Effect.catchTag("SandboxGoneError", (error) =>
-        Effect.fail(fail(error.message)),
+        Effect.fail(fail(causeText(error))),
       ),
     );
     if (result.exitCode !== 0) {
