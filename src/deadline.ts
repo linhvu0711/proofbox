@@ -162,7 +162,7 @@ export const firstDeadline = (options: {
   });
 
 export const pushInterval = (idle: Duration.Duration): Duration.Duration =>
-  Duration.millis(Duration.toMillis(idle) / 3);
+  Duration.unsafeDivide(idle, 3);
 
 // The Deadline one push sets now: idle from now, capped at max life.
 export const pushedDeadline = Effect.fn("deadline.pushedDeadline")(

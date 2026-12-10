@@ -474,7 +474,9 @@ export const makeOpenLink = (
           yield* Effect.raceFirst(
             Effect.retry(
               up,
-              Schedule.spaced("100 millis").pipe(Schedule.upTo("15 seconds")),
+              Schedule.spaced(Duration.millis(100)).pipe(
+                Schedule.upTo(Duration.seconds(15)),
+              ),
             ),
             master.exitCode.pipe(
               Effect.orElseSucceed(() => 255),
@@ -539,7 +541,9 @@ export const makeOpenLink = (
       const open = (wait: Duration.Duration) =>
         Effect.retry(attempt, {
           while: (error) => error instanceof LinkDownError,
-          schedule: Schedule.spaced("1 second").pipe(Schedule.upTo(wait)),
+          schedule: Schedule.spaced(Duration.seconds(1)).pipe(
+            Schedule.upTo(wait),
+          ),
         }).pipe(
           Effect.catchTag("LinkDownError", (error) =>
             Effect.fail(linkLost(ref, error.detail)),
@@ -717,7 +721,7 @@ export const makeSshForward = (
           // the exit line still lands in the reported reason.
           Effect.zipRight(
             Deferred.await(stderrDone).pipe(
-              Effect.timeout("2 seconds"),
+              Effect.timeout(Duration.seconds(2)),
               Effect.ignore,
             ),
           ),

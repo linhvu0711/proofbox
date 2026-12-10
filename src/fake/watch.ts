@@ -50,7 +50,7 @@ export const watchSandbox = Effect.fn("watch.watchSandbox")(function* (
     if (deadline._tag === "None") {
       // A Deadline file not yet written whole reads as no Deadline; retry
       // instead of stopping the watcher.
-      yield* Effect.sleep("1 seconds");
+      yield* Effect.sleep(Duration.seconds(1));
       continue;
     }
     const remaining = deadline.value.getTime() - Date.now();
@@ -59,7 +59,9 @@ export const watchSandbox = Effect.fn("watch.watchSandbox")(function* (
       return;
     }
     yield* Effect.sleep(
-      Duration.millis(Math.min(remaining, Duration.toMillis("1 seconds"))),
+      Duration.millis(
+        Math.min(remaining, Duration.toMillis(Duration.seconds(1))),
+      ),
     );
   }
 });

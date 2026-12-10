@@ -210,7 +210,7 @@ export const makeRobotToken = Effect.fn("auth.makeRobotToken")(
       ),
     );
     // Namespace caps a token's life at one year (365 days).
-    if (Duration.toMillis(span) > 31_536_000_000) {
+    if (Duration.greaterThan(span, Duration.days(365))) {
       return yield* new BadTokenFlagError({ flag: "expires" });
     }
     const logins = yield* readLogins.pipe(

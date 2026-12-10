@@ -235,8 +235,8 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
               error.reason === "ENOENT" ||
               error.reason === "ECONNREFUSED" ||
               error.reason === stale,
-            schedule: Schedule.spaced("50 millis").pipe(
-              Schedule.upTo("10 seconds"),
+            schedule: Schedule.spaced(Duration.millis(50)).pipe(
+              Schedule.upTo(Duration.seconds(10)),
             ),
           }),
           Effect.tap((socket) => Effect.sync(() => socket.destroy())),

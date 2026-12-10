@@ -6,7 +6,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 
 ## One way for each job
 
-- Write a duration: a `Duration` value. Old way: duration strings such as `"100 millis"`, raw millisecond numbers (#312, #313).
+- Write a duration: a `Duration` value. Old way: duration strings such as `"100 millis"`, raw millisecond numbers (#313).
 - Retry or repeat a step: `Effect.retry` or `Effect.repeat` with a `Schedule`.
 - Put a time limit on a call: `Effect.timeout` on an Effect, `withAnswerLimit` on a Keeper exec stream.
 - Show a duration as text: `formatSpan` for a flag value, `formatElapsed` for a time a person reads, tenths of a second in the Keeper log.

@@ -3,6 +3,7 @@ import { type CommandExecutor, FileSystem } from "@effect/platform";
 import {
   Clock,
   Data,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -116,7 +117,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
       ? undefined
       : madeOrLate(giveUpAt).pipe(
           Effect.repeat({
-            schedule: Schedule.spaced("100 millis"),
+            schedule: Schedule.spaced(Duration.millis(100)),
             until: (made) => made,
           }),
           Effect.asVoid,
@@ -431,7 +432,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
             () => Effect.void,
           ),
         ),
-        Schedule.spaced("2 seconds"),
+        Schedule.spaced(Duration.seconds(2)),
       );
     }),
   );

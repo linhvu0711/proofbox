@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
-import { Clock, Effect, Either, Fiber, Option, Ref } from "effect";
+import { Clock, Duration, Effect, Either, Fiber, Option, Ref } from "effect";
 import {
   causeText,
   type ProviderError,
@@ -37,6 +37,8 @@ import { NAMESPACE_LOGIN_FILES, tenantTokenFor } from "./namespace-login.ts";
 import { completeLogin, startLogin } from "./namespace-signin.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
 import type { Link, OpenLink, SshForward } from "./ssh-link.ts";
+
+const PRUNE_AGE = Duration.minutes(10);
 
 export const makeNamespaceProvider = (deps: {
   readonly api: NamespaceApi;
@@ -118,7 +120,7 @@ export const makeNamespaceProvider = (deps: {
     yield* reachSshd(ref, hostPaths);
     if (owner === "keeper") {
       yield* Effect.forkScoped(
-        pushHostLife(api, ref, 120).pipe(
+        pushHostLife(api, ref, Duration.seconds(120)).pipe(
           Effect.provideService(FileSystem.FileSystem, deps.fs),
         ),
       );
@@ -301,7 +303,7 @@ export const makeNamespaceProvider = (deps: {
         const info = yield* deps.fs.stat(join(dir, file));
         return (
           Option.isSome(info.mtime) &&
-          now - info.mtime.value.getTime() > 600_000
+          now - info.mtime.value.getTime() > Duration.toMillis(PRUNE_AGE)
         );
       }).pipe(Effect.orElseSucceed(() => false));
     yield* Effect.forEach(
@@ -429,7 +431,7 @@ export const makeNamespaceProvider = (deps: {
       yield* recordDeadline(deadlineFile, deadline);
       if (seconds > 0) {
         const pushing = yield* Effect.forkIn(
-          pushHostLife(api, ref, seconds).pipe(
+          pushHostLife(api, ref, Duration.seconds(seconds)).pipe(
             Effect.provideService(FileSystem.FileSystem, deps.fs),
           ),
           scope,

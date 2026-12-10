@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { extractClaims } from "@namespacelabs/sdk/auth";
-import { Clock, Effect, Option, Redacted, Schema } from "effect";
+import { Clock, Duration, Effect, Option, Redacted, Schema } from "effect";
 import { ProviderError, platformReason } from "../errors.ts";
 import { runtimeDir } from "../keeper/paths.ts";
 import { loginFor } from "../login/provider-login.ts";
@@ -27,6 +27,10 @@ const lockFor = (path: string) => {
   locks.set(path, made);
   return made;
 };
+
+// A token another process left counts while its `exp` claim is further out
+// than this.
+const STORED_MARGIN = Duration.minutes(5);
 
 // A token counts while its `exp` claim is further out than `margin`: five
 // minutes for the copy another process left, the claim itself for the one
@@ -65,7 +69,10 @@ export const tenantTokenFor = Effect.fn("namespaceLogin.tenantTokenFor")(
           Effect.map((file) => file.trim()),
           Effect.orElseSucceed(() => undefined),
         );
-        if (stored !== undefined && alive(stored, now, 5 * 60 * 1000)) {
+        if (
+          stored !== undefined &&
+          alive(stored, now, Duration.toMillis(STORED_MARGIN))
+        ) {
           issued.set(path, stored);
           return Redacted.make(stored);
         }
