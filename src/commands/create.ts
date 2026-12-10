@@ -9,6 +9,7 @@ import {
 } from "../deadline.ts";
 import {
   causeText,
+  isSystemError,
   keptSandbox,
   localFailure,
   MissingCapabilityError,
@@ -92,7 +93,7 @@ export const createSandbox = Effect.fn("create.createSandbox")(
             .pipe(
               Effect.catchAll((error) =>
                 Effect.fail(
-                  error._tag === "SystemError" && error.reason === "NotFound"
+                  isSystemError(error, "NotFound")
                     ? new SetupScriptMissingError({ path: setupPath })
                     : localFailure(platformReason(error)),
                 ),

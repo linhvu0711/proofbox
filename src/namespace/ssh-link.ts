@@ -1,6 +1,7 @@
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { Command, CommandExecutor, FileSystem } from "@effect/platform";
+import type { PlatformError } from "@effect/platform/Error";
 import {
   Clock,
   Config,
@@ -19,6 +20,7 @@ import { captureCommand, commandEvents } from "../command-events.ts";
 import { parseSpan } from "../deadline.ts";
 import {
   causeText,
+  isSystemError,
   LinkDroppedError,
   ProviderError,
   ProviderUnavailableError,
@@ -224,12 +226,8 @@ export const makeOpenLink = (
   fs: FileSystem.FileSystem,
   sshBin = "ssh",
 ): OpenLink => {
-  const sshError = (error: {
-    readonly _tag: string;
-    readonly reason?: unknown;
-    readonly message: string;
-  }) =>
-    error._tag === "SystemError" && error.reason === "NotFound"
+  const sshError = (error: PlatformError) =>
+    isSystemError(error, "NotFound")
       ? new ProviderUnavailableError({
           provider: "namespace",
           reason: "ssh is not installed; install an OpenSSH client",
@@ -671,7 +669,7 @@ export const makeSshForward = (
         ).pipe(
           Effect.provideService(CommandExecutor.CommandExecutor, executor),
           Effect.mapError((error) =>
-            error._tag === "SystemError" && error.reason === "NotFound"
+            isSystemError(error, "NotFound")
               ? new ProviderUnavailableError({
                   provider: "namespace",
                   reason: "ssh is not installed; install an OpenSSH client",

@@ -2,6 +2,7 @@ import { FileSystem, type Error as PlatformError } from "@effect/platform";
 import { Effect, Redacted, Schema } from "effect";
 import { withDeadlinePush } from "./deadline.ts";
 import {
+  isSystemError,
   localFailure,
   platformReason,
   SecretsFileLineError,
@@ -76,17 +77,16 @@ export const parseEnvLines = Effect.fn("secrets.parseEnvLines")(function* (
 
 const secretsFileError =
   (path: string) => (error: PlatformError.PlatformError) => {
-    switch (error._tag === "SystemError" ? error.reason : undefined) {
-      case "NotFound":
-        return new SecretsFileUnreadableError({ path, reason: "not found" });
-      case "PermissionDenied":
-        return new SecretsFileUnreadableError({
-          path,
-          reason: "is not readable",
-        });
-      default:
-        return localFailure(platformReason(error));
+    if (isSystemError(error, "NotFound")) {
+      return new SecretsFileUnreadableError({ path, reason: "not found" });
     }
+    if (isSystemError(error, "PermissionDenied")) {
+      return new SecretsFileUnreadableError({
+        path,
+        reason: "is not readable",
+      });
+    }
+    return localFailure(platformReason(error));
   };
 
 export const readSecretsFile = Effect.fn("secrets.readSecretsFile")(function* (

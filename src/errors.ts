@@ -1,4 +1,4 @@
-import type { PlatformError } from "@effect/platform/Error";
+import type { PlatformError, SystemErrorReason } from "@effect/platform/Error";
 import { Data, type Duration } from "effect";
 import { formatMb } from "./format-bytes.ts";
 import { formatWait } from "./format-time.ts";
@@ -9,6 +9,12 @@ import type { Os } from "./provider.ts";
 // message puts the reason, module, method, and path in front of it.
 export const platformReason = (error: PlatformError) =>
   error.description ?? error.message;
+
+// Whether a platform failure is a system error with this reason.
+export const isSystemError = (
+  error: PlatformError,
+  reason: SystemErrorReason,
+) => error._tag === "SystemError" && error.reason === reason;
 
 // The text of any other failure: an Error's message, else the value as text.
 export const causeText = (cause: unknown) =>

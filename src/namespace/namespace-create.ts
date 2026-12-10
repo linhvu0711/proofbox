@@ -13,6 +13,7 @@ import {
 import { captureCommand } from "../command-events.ts";
 import { deadlineText, firstDeadline, parseSpan } from "../deadline.ts";
 import {
+  isSystemError,
   type ProviderError,
   ProviderLimitError,
   ProviderUnavailableError,
@@ -232,7 +233,7 @@ export const makeNamespaceCreate = (deps: {
         ).pipe(
           Effect.provideService(CommandExecutor.CommandExecutor, deps.executor),
           Effect.mapError((error) =>
-            error._tag === "SystemError" && error.reason === "NotFound"
+            isSystemError(error, "NotFound")
               ? fail("ssh-keygen failed: spawn ssh-keygen ENOENT")
               : fail(`ssh-keygen failed: ${error.message}`),
           ),

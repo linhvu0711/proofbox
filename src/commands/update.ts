@@ -2,7 +2,7 @@ import { Command, CommandExecutor } from "@effect/platform";
 import { Config, Effect, Option, Stream } from "effect";
 import { CliOutput } from "../cli-output.ts";
 import { commandEvents } from "../command-events.ts";
-import { UpdateError } from "../errors.ts";
+import { isSystemError, UpdateError } from "../errors.ts";
 import { Progress } from "../progress.ts";
 
 const REPO = "linhvu0711/proofbox";
@@ -80,10 +80,9 @@ export const updateProofbox = Effect.fn("update.updateProofbox")(
       {
         spawn: (error) =>
           new UpdateError({
-            reason:
-              error.reason === "NotFound"
-                ? "pnpm is not on PATH. Install pnpm, then run proofbox update again."
-                : `Could not start pnpm: ${error.message}`,
+            reason: isSystemError(error, "NotFound")
+              ? "pnpm is not on PATH. Install pnpm, then run proofbox update again."
+              : `Could not start pnpm: ${error.message}`,
           }),
         fail: (reason) => new UpdateError({ reason }),
         exit: (code) =>

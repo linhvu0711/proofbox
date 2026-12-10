@@ -1,4 +1,5 @@
 import { Command, CommandExecutor } from "@effect/platform";
+import type { PlatformError } from "@effect/platform/Error";
 import { Chunk, Effect, Stream } from "effect";
 import { causeText } from "./errors.ts";
 import type { ExecEvent, ExecOptions } from "./provider.ts";
@@ -13,11 +14,7 @@ export const commandEvents = <E>(
   command: Command.Command,
   options: ExecOptions | undefined,
   errors: {
-    readonly spawn: (error: {
-      readonly _tag: string;
-      readonly reason?: unknown;
-      readonly message: string;
-    }) => E;
+    readonly spawn: (error: PlatformError) => E;
     readonly fail: (reason: string) => E;
     readonly exit?: (code: number) => Effect.Effect<number, E>;
   },

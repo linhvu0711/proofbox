@@ -22,6 +22,7 @@ import {
 } from "../deadline.ts";
 import {
   causeText,
+  isSystemError,
   ProviderError,
   ProviderUnavailableError,
   SandboxGoneError,
@@ -146,7 +147,7 @@ export const makeFakeProvider = (options: {
             Effect.fail(
               !here
                 ? gone(name)
-                : error._tag === "SystemError" && error.reason === "NotFound"
+                : isSystemError(error, "NotFound")
                   ? gone(name, true)
                   : fail(causeText(error)),
             ),
@@ -247,7 +248,7 @@ export const makeFakeProvider = (options: {
       const made = yield* fs.makeDirectory(join(root, candidate)).pipe(
         Effect.as(true),
         Effect.catchAll((error) =>
-          error._tag === "SystemError" && error.reason === "AlreadyExists"
+          isSystemError(error, "AlreadyExists")
             ? Effect.succeed(false)
             : Effect.fail(fail(causeText(error))),
         ),
@@ -378,7 +379,7 @@ export const makeFakeProvider = (options: {
       .readDirectory(root)
       .pipe(
         Effect.catchAll((error) =>
-          error._tag === "SystemError" && error.reason === "NotFound"
+          isSystemError(error, "NotFound")
             ? Effect.succeed([])
             : Effect.fail(fail(causeText(error))),
         ),

@@ -1,4 +1,5 @@
 import { Command, CommandExecutor } from "@effect/platform";
+import type { PlatformError } from "@effect/platform/Error";
 import { Effect, Option, Schema, Stream } from "effect";
 import {
   captureCommand,
@@ -7,6 +8,7 @@ import {
 } from "../command-events.ts";
 import {
   causeText,
+  isSystemError,
   type LinkDroppedError,
   ProviderError,
   ProviderUnavailableError,
@@ -134,14 +136,8 @@ export const localDockerHost = (
     new ProviderError({ provider: "docker", reason });
   // A missing `docker` binary is a spawn ENOENT (SystemError "NotFound"); a
   // stopped daemon answers every call with DOCKER_DOWN.
-  const spawnError = (error: {
-    readonly _tag: string;
-    readonly reason?: unknown;
-    readonly message: string;
-  }) =>
-    error._tag === "SystemError" && error.reason === "NotFound"
-      ? unavailable
-      : fail(error.message);
+  const spawnError = (error: PlatformError) =>
+    isSystemError(error, "NotFound") ? unavailable : fail(error.message);
   return {
     provider: "docker",
     run: Effect.fn("DockerHost.run")((argv: ReadonlyArray<string>) =>

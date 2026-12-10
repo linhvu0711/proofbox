@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Command, FileSystem } from "@effect/platform";
 import { Config, Effect } from "effect";
 import { captureCommand } from "../command-events.ts";
-import { ProviderError, platformReason } from "../errors.ts";
+import { isSystemError, ProviderError, platformReason } from "../errors.ts";
 import { fileStem } from "../sandbox-id.ts";
 
 export interface KeeperPaths {
@@ -112,7 +112,7 @@ const startOf = Effect.fn("paths.startOf")(function* (pid: number) {
       }),
       Effect.catchAll((error) =>
         Effect.succeed<ProcessStart>(
-          error._tag === "SystemError" && error.reason === "NotFound"
+          isSystemError(error, "NotFound")
             ? { _tag: "Gone" }
             : { _tag: "Unknown" },
         ),
