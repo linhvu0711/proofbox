@@ -133,7 +133,11 @@ export const ProvidersLive = Layer.effect(
               unreached: Option.getOrUndefined(unreached),
               listDown: Option.getOrUndefined(listDown),
               deleteDown: Option.getOrUndefined(deleteDown),
-              createHold: Option.getOrUndefined(createHold),
+              createHold: Option.getOrUndefined(
+                Option.map(createHold, (path) =>
+                  module.holdUntilFile(fs, path),
+                ),
+              ),
               snapshots: Option.isSome(snapshotsRoot)
                 ? {
                     root: snapshotsRoot.value,

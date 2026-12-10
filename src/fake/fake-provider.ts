@@ -68,6 +68,17 @@ const fakeChecks = (dir: string): ChecksShell => ({
   run: '"$@"',
 });
 
+// Holds until the file exists; the CLI's create hold.
+export const holdUntilFile = (fs: FileSystem.FileSystem, path: string) =>
+  fs.exists(path).pipe(
+    Effect.orElseSucceed(() => false),
+    Effect.repeat({
+      schedule: Schedule.spaced(Duration.millis(50)),
+      until: (released) => released,
+    }),
+    Effect.asVoid,
+  );
+
 export const makeFakeProvider = (options: {
   // File access, handed in when the Provider is built.
   readonly fs: FileSystem.FileSystem;
@@ -92,10 +103,9 @@ export const makeFakeProvider = (options: {
   // When set, delete of the Sandbox with this name, or of every Sandbox
   // when it is `*`, fails unreachable.
   readonly deleteDown?: string | undefined;
-  // When set, create stops after the Sandbox exists and before its Max
-  // life file, until a file at this path exists: a create still running,
-  // as a slow Namespace host makes one.
-  readonly createHold?: string | undefined;
+  // When set, create runs it after the Sandbox exists and before its Max
+  // life file: a create still running, as a slow Namespace host makes one.
+  readonly createHold?: Effect.Effect<void> | undefined;
 }): Provider => {
   const fs = options.fs;
   const root = options.root;
@@ -293,14 +303,8 @@ export const makeFakeProvider = (options: {
       firstDeadline({ now: createdAt, idle: req.idle, maxLifeAt }),
     );
     yield* writeFileInfo(name, file);
-    const hold = options.createHold;
-    if (hold !== undefined) {
-      yield* exists(hold).pipe(
-        Effect.repeat({
-          schedule: Schedule.spaced(Duration.millis(50)),
-          until: (released) => released,
-        }),
-      );
+    if (options.createHold !== undefined) {
+      yield* options.createHold;
     }
     if (options.marksLocal === true) {
       const maxLife = (yield* keeperPaths({ provider: "fake", name }).pipe(

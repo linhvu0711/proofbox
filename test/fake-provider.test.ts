@@ -161,9 +161,10 @@ describe("fake Provider", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.live("a command on the fake pushes the Deadline that get reads", () =>
+  it.effect("a command on the fake pushes the Deadline that get reads", () =>
     Effect.gen(function* () {
-      // Given: a fake Sandbox whose Deadline is one minute away
+      // Given: a fake Sandbox idle 15 min, made at TestClock second 0, so
+      // its Deadline is second 900
       const root = makeRoot();
       const { fake, info: sandbox } = yield* fakeSandbox(
         root,
@@ -171,24 +172,25 @@ describe("fake Provider", () => {
         Duration.hours(3),
       );
       const ref = { name: sandbox.name, region: undefined };
-      yield* fake.extend(ref, new Date(Date.now() + 60_000));
-      // When
-      const before = Math.floor(Date.now() / 1000);
-      yield* fake.connect(ref).pipe(
+      // When: a command prints the Sandbox's clock as its last act
+      const events = yield* fake.connect(ref).pipe(
         Effect.flatMap((connection) =>
-          Stream.runDrain(runCommand(connection, ["true"])),
+          Stream.runCollect(runCommand(connection, ["date", "+%s"])),
         ),
         Effect.scoped,
       );
-      const after = Math.floor(Date.now() / 1000);
       const info = yield* fake.get(ref);
-      // Then: the Deadline is the idle time from when the command ran
-      const seconds = info.deadline.getTime() / 1000;
-      expect(
-        seconds >= before + 900 && seconds <= after + 900
-          ? "pushed"
-          : `Deadline ${seconds} not in ${before + 900}..${after + 900}`,
-      ).toBe("pushed");
+      // Then: the push after the command set the Deadline 15 min from the
+      // Sandbox's clock, read in the same second or the next
+      const printed = Number(
+        Chunk.toReadonlyArray(events)
+          .filter((event) => event._tag === "Stdout")
+          .map((event) => new TextDecoder().decode(event.bytes))
+          .join(""),
+      );
+      expect([printed + 900, printed + 901]).toContain(
+        info.deadline.getTime() / 1000,
+      );
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
@@ -211,10 +213,6 @@ describe("fake Provider", () => {
             ),
           ),
           Effect.scoped,
-          Effect.timeoutFail({
-            duration: "5 seconds",
-            onTimeout: () => "no end of input within 5 s",
-          }),
         );
       // Then: `read` sees end of input at once and the exit is clean
       const events = Chunk.toReadonlyArray(collected);

@@ -65,6 +65,7 @@ import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 import { providerEntry } from "./support/providers.ts";
+import { folderHolds } from "./support/wait.ts";
 
 // A Namespace JWT the fake Compute API sees (tenant tnt_test, exp
 // 3000-01-01T00:00:00Z).
@@ -92,12 +93,6 @@ const readSaved = (home: string) =>
   JSON.parse(readFileSync(loginsFile(home), "utf8")) as unknown;
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const until = async (done: () => boolean) => {
-  while (!done()) {
-    await pause(50);
-  }
-};
 
 // A fake Sandbox id is `fake:<name>`; its files are named by the name.
 const nameOf = (id: string) => id.slice("fake:".length);
@@ -160,7 +155,9 @@ const startHeldCreate = async (
       ...(onStderr === undefined ? {} : { onStderr }),
     },
   );
-  await until(() => readdirSync(env.root).some((f) => f !== "release-create"));
+  await folderHolds(env.root, (names) =>
+    names.some((f) => f !== "release-create"),
+  );
   return { hold, creating };
 };
 
