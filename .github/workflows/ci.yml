@@ -52,6 +52,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: ShellCheck
+        run: |
+          shopt -s globstar
+          shellcheck images/**/*.sh scripts/*.sh
       - uses: ./.github/actions/setup
       - run: pnpm lint
       - run: pnpm typecheck
@@ -60,8 +64,25 @@ jobs:
       - run: node dist/main.js --help
       - run: test "$(node dist/main.js --version)" = "proofbox 0.0.0 ($(git rev-parse --short=7 HEAD))"
 
+  docker:
+    name: docker (${{ matrix.file }})
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - test/record.docker.test.ts
+          - test/pixel.docker.test.ts
+          - test/docker-provider.docker.test.ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - run: pnpm test:docker ${{ matrix.file }}
+
   ci-ok:
-    needs: [changes, check]
+    needs: [changes, check, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
