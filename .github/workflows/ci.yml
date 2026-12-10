@@ -4,6 +4,8 @@ name: ci
 # reports. The changes job reads which files changed; check, the two test
 # shards, and the Docker jobs run or skip on its answer, so a docs-only
 # change skips them all. ci-ok fails when any job failed or was cancelled.
+# Each job's timeout-minutes is 1.5x its slowest run measured in #332,
+# rounded up to the next minute; a matrix job's comes from its slowest entry.
 on:
   pull_request:
   push:
@@ -22,6 +24,7 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 1
     permissions:
       contents: read
       pull-requests: read
@@ -57,6 +60,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.check == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: ShellCheck
@@ -75,6 +79,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.check == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +99,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +118,7 @@ jobs:
     needs: [changes, check, test, docker]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 1
     steps:
       - name: Every job passed or skipped
         env:
