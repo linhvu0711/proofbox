@@ -319,7 +319,7 @@ const settle = Options.text("settle").pipe(
 );
 
 // @effect/cli gives unknown flags to optional [steps]; use its unknown-argument line.
-// The schema is the one Args.integer uses.
+// The schema is the one Args.integer uses. See ADR 0028.
 const scrollSteps = Args.text({ name: "steps" }).pipe(
   Args.withDescription(
     `how many wheel steps, a whole number, for example 5; default ${SCROLL_STEPS_DEFAULT}`,
@@ -754,7 +754,7 @@ export const commandList = <Name extends string, R, E, A>(
       visit(child, depth + 1);
     }
   };
-  // @effect/cli types the descriptor as opaque, hiding nested commands.
+  // @effect/cli types the descriptor as opaque, hiding nested commands (ADR 0028).
   const tree = root.descriptor as Descriptor;
   visit(tree, 0);
   const name = standard(tree).name;

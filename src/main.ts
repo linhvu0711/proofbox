@@ -13,7 +13,7 @@ import { Style } from "./style.ts";
 import { versionText } from "./version.ts";
 
 // @effect/cli matches its built-in `--help` anywhere in argv, even after
-// `--`, so `exec` with a passthrough argv is dispatched by hand.
+// `--`, so `exec` with a passthrough argv is dispatched by hand (ADR 0028).
 const dispatch = Effect.fn("main.dispatch")(function* (
   argv: ReadonlyArray<string>,
 ) {
@@ -26,7 +26,7 @@ const dispatch = Effect.fn("main.dispatch")(function* (
   }
   const providers = yield* Providers;
   // @effect/cli has no hook for the top help page or the --version line, so
-  // proofbox prints its own.
+  // proofbox prints its own (ADR 0028).
   const args = argv.slice(2);
   if (
     args.length === 0 ||
