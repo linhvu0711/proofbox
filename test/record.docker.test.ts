@@ -17,7 +17,11 @@ import {
   sandboxUptime,
 } from "./support/docker.ts";
 import { startFlicker, startNoise } from "./support/noise.ts";
-import { probeVideo, recordStop } from "./support/recording.ts";
+import {
+  probeVideo,
+  recordStop,
+  rightClickCentre,
+} from "./support/recording.ts";
 import { readXev, startXev } from "./support/xev.ts";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -43,16 +47,7 @@ describe("Recording and the Proof video", () => {
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     const started = await runCli(env, ["record", "start", id]);
     expect(started.exitCode).toBe(0);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(3000);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
@@ -79,16 +74,7 @@ describe("Recording and the Proof video", () => {
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(2000);
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
@@ -112,16 +98,7 @@ describe("Recording and the Proof video", () => {
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(2000);
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
@@ -151,16 +128,7 @@ describe("Recording and the Proof video", () => {
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(2000);
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
@@ -189,16 +157,7 @@ describe("Recording and the Proof video", () => {
       "step 1: open the settings page, then check that the new title shows the date",
     ]);
     // A Proof video needs the screen to change.
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(2000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(2000);
@@ -224,16 +183,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(3000);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [
@@ -339,16 +289,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(2000);
     // When
     const result = await runCli(env, ["record", "stop", id, "--discard"]);
@@ -383,16 +324,7 @@ describe("Recording and the Proof video", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     await runCli(env, ["record", "start", id]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(2000);
     // When
     const result = await runCli(env, [
@@ -420,16 +352,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await wait(6000);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(1000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(1000);
@@ -456,16 +379,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await wait(6000);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(1000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(6000);
@@ -533,16 +447,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await wait(6000);
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(1000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(1000);
@@ -598,16 +503,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(1000);
     const marked = await runCli(env, [
       "mark",
@@ -689,18 +585,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-      "--mark",
-      "step 1: open the menu",
-    ]);
+    await rightClickCentre(env, id, ["--mark", "step 1: open the menu"]);
     await wait(1000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(6000);
@@ -763,16 +648,7 @@ describe("Recording and the Proof video", () => {
       "step 1: off the screen",
     ]);
     // A Proof video needs the screen to change.
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(2000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(2000);
@@ -945,16 +821,7 @@ describe("Recording and the Proof video", () => {
     const out = join(dir, "proof.mp4");
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(500);
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
     await wait(2000);
@@ -1083,16 +950,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(3000);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
@@ -1111,16 +969,7 @@ describe("Recording and the Proof video", () => {
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
     await runCli(env, ["mark", id, "login done"]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(3000);
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"), [], {
@@ -1144,16 +993,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     await runCli(env, ["record", "start", id]);
-    await runCli(env, [
-      "click",
-      id,
-      "720",
-      "450",
-      "--button",
-      "right",
-      "--pace",
-      "fast",
-    ]);
+    await rightClickCentre(env, id);
     await wait(3000);
     // When
     const out = join(dir, "missing", "proof.mp4");

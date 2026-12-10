@@ -22,3 +22,22 @@ export const probeVideo = (env: CliEnv, id: string, path: string) =>
     "-i",
     path,
   ]);
+
+// A fast right click at the centre of the 1440x900 Linux screen, which opens
+// the desktop menu. extra goes after --pace fast.
+export const rightClickCentre = (
+  env: CliEnv,
+  id: string,
+  extra: ReadonlyArray<string> = [],
+) =>
+  runCli(env, [
+    "click",
+    id,
+    "720",
+    "450",
+    "--button",
+    "right",
+    "--pace",
+    "fast",
+    ...extra,
+  ]);

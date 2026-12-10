@@ -14,7 +14,7 @@ import {
   expectCatsUnder10s,
   expectQuietExec,
 } from "./support/namespace-live.ts";
-import { recordStop } from "./support/recording.ts";
+import { recordStop, rightClickCentre } from "./support/recording.ts";
 
 // Real Namespace hosts cost money, so the describe makes one Linux host,
 // shares it, and deletes it.
@@ -64,16 +64,7 @@ describe("Namespace Linux Provider over sshd", () => {
         `step ${n}: open the menu`,
       ]);
       expect(marked.exitCode, marked.stderr).toBe(0);
-      await runCli(env, [
-        "click",
-        id,
-        "720",
-        "450",
-        "--button",
-        "right",
-        "--pace",
-        "fast",
-      ]);
+      await rightClickCentre(env, id);
       await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     }
     // When
