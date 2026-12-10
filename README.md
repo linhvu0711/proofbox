@@ -152,6 +152,7 @@ Windows, mobile, the accessibility tree, and an MCP server.
 pnpm test             # fake Provider, no cloud
 pnpm test:docker      # needs Docker
 pnpm test:namespace   # needs PROOFBOX_NAMESPACE_TOKEN (make one with `proofbox auth token namespace --name dev --expires 1d`); uses real Namespace minutes
+pnpm test:times <run id>  # refresh test/times.json from a CI run's shard reports
 pnpm lint && pnpm typecheck
 ```
 
