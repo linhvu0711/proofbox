@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { FileSystem } from "@effect/platform";
-import { Config, Duration, Effect, Schema } from "effect";
+import { Config, Duration, Effect, Option, Schema } from "effect";
+import { CliOutput } from "../cli-output.ts";
 import { BadLoginsFileError, LoginsBusyError, notJson } from "../errors.ts";
 import { withFileLock } from "../file-lock.ts";
 import { readOptionalFile } from "../optional-file.ts";
@@ -104,6 +105,18 @@ export const withLoginsLock = Effect.fn("loginsFile.withLoginsLock")(function* <
     busy: () => new LoginsBusyError({ lockDir }),
     failed: () =>
       new BadLoginsFileError({ path, reason: "could not be written" }),
+    // A command run in-process with no CLI output says nothing.
+    onBusy: Effect.serviceOption(CliOutput).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (output) =>
+            output.err(
+              "Waiting for another proofbox command to finish with your logins…\n",
+            ),
+        }),
+      ),
+    ),
   })(effect);
 });
 

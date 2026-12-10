@@ -86,6 +86,10 @@ const makeHome = (logins?: string): string => {
 const lockDir = (home: string) =>
   join(home, ".config", "proofbox", "logins.lock");
 
+// What a command prints once it finds the logins lock held.
+const LOCK_WAIT =
+  "Waiting for another proofbox command to finish with your logins…\n";
+
 const loginsFile = (home: string) =>
   join(home, ".config", "proofbox", "logins.json");
 
@@ -1709,18 +1713,21 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome("{}");
     mkdirSync(lockDir(home));
-    // When
-    const run = runCli(env, ["auth", "login", "fake", "--token"], {
+    // When: another command saves a slot, then lets go, once the login
+    // waits
+    const result = await runCli(env, ["auth", "login", "fake", "--token"], {
       input: "t0k\n",
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          writeFileSync(loginsFile(home), EVE);
+          rmSync(lockDir(home), { recursive: true });
+        }
+      },
     });
-    await pause(1500);
-    writeFileSync(loginsFile(home), EVE);
-    rmSync(lockDir(home), { recursive: true });
-    const result = await run;
     // Then
-    expect(result.stderr).toBe("Logged in to fake as ada.\n");
+    expect(result.stderr).toBe(`${LOCK_WAIT}Logged in to fake as ada.\n`);
     expect(result.exitCode).toBe(0);
     expect(readSaved(home)).toEqual(JSON.parse(BOTH));
     expect(existsSync(lockDir(home))).toBe(false);
@@ -1731,18 +1738,23 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome("{}");
     mkdirSync(lockDir(home));
-    // When
-    const run = runCli(env, ["auth", "login", "fake", "--token"], {
+    // When: another command saves a slot, then lets go, once the login
+    // waits
+    const result = await runCli(env, ["auth", "login", "fake", "--token"], {
       input: "t1k\n",
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          writeFileSync(loginsFile(home), ADA);
+          rmSync(lockDir(home), { recursive: true });
+        }
+      },
     });
-    await pause(1500);
-    writeFileSync(loginsFile(home), ADA);
-    rmSync(lockDir(home), { recursive: true });
-    const result = await run;
     // Then
-    expect(result.stderr).toBe("Logged in to fake as bob (replaced ada).\n");
+    expect(result.stderr).toBe(
+      `${LOCK_WAIT}Logged in to fake as bob (replaced ada).\n`,
+    );
     expect(result.exitCode).toBe(0);
     expect(readSaved(home)).toEqual({
       fake: {
@@ -1767,7 +1779,7 @@ describe("auth", () => {
     });
     // Then
     expect(result.stderr).toBe(
-      `Another proofbox command holds ${lockDir(home)}. Try again, or delete it if no other proofbox runs.\n`,
+      `${LOCK_WAIT}Another proofbox command holds ${lockDir(home)}. Try again, or delete it if no other proofbox runs.\n`,
     );
     expect(result.exitCode).toBe(125);
     expect(readFileSync(loginsFile(home), "utf8")).toBe(ADA);
@@ -1798,17 +1810,20 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome(ADA);
     mkdirSync(lockDir(home));
-    // When
-    const run = runCli(env, ["auth", "logout", "fake"], {
+    // When: another command saves a slot, then lets go, once the logout
+    // waits
+    const result = await runCli(env, ["auth", "logout", "fake"], {
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          writeFileSync(loginsFile(home), BOTH);
+          rmSync(lockDir(home), { recursive: true });
+        }
+      },
     });
-    await pause(1500);
-    writeFileSync(loginsFile(home), BOTH);
-    rmSync(lockDir(home), { recursive: true });
-    const result = await run;
     // Then
-    expect(result.stderr).toBe("Logged out of fake.\n");
+    expect(result.stderr).toBe(`${LOCK_WAIT}Logged out of fake.\n`);
     expect(result.exitCode).toBe(0);
     expect(readSaved(home)).toEqual(JSON.parse(EVE));
   });
@@ -1818,20 +1833,29 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome(ADA);
     mkdirSync(lockDir(home));
-    // When
+    // When: the lock goes once both logouts wait, so neither takes it
+    // before the other waits
+    let waiting = 0;
     const options = {
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk: string) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          waiting += 1;
+          if (waiting === 2) {
+            rmSync(lockDir(home), { recursive: true });
+          }
+        }
+      },
     };
-    const one = runCli(env, ["auth", "logout", "fake"], options);
-    const two = runCli(env, ["auth", "logout", "fake"], options);
-    await pause(1500);
-    rmSync(lockDir(home), { recursive: true });
-    const [first, second] = await Promise.all([one, two]);
+    const [first, second] = await Promise.all([
+      runCli(env, ["auth", "logout", "fake"], options),
+      runCli(env, ["auth", "logout", "fake"], options),
+    ]);
     // Then
     expect([first.stderr, second.stderr].sort()).toEqual([
-      "Logged out of fake.\n",
-      "No saved login for fake.\n",
+      `${LOCK_WAIT}Logged out of fake.\n`,
+      `${LOCK_WAIT}No saved login for fake.\n`,
     ]);
     expect(first.exitCode).toBe(0);
     expect(second.exitCode).toBe(0);
