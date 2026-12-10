@@ -7,13 +7,7 @@ import { keeperPaths } from "../keeper/paths.ts";
 import { fileStem } from "../sandbox-id.ts";
 import { hostJob } from "./host-job.ts";
 
-// The host's own Deadline drifts ahead of the Sandbox's: the gateway counts
-// every ssh session as use and pushes the host's Deadline minutes out, so
-// the recorded Sandbox Deadline — not the host's — is what this destroys
-// at. `extend` can only push a Deadline later, never earlier, so there is
-// no way to shorten a lifetime — destroy is the only floor, and the
-// recorded deadline file is re-read right before destroying in case a push
-// landed while this process was waking.
+// Why: see docs/adr/0027-expire-destroys-at-the-recorded-deadline.md
 const SLACK_SECONDS = 15;
 
 hostJob(({ region, instanceId, value: at, api }) =>
