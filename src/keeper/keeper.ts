@@ -44,7 +44,7 @@ class SocketWriteError extends Data.TaggedError("SocketWriteError")<{
 }
 
 // What the Caller's next line is: "Request", the request line; "Plain", no
-// stdin, the exec runs inside the line handler; "Stdin", the Mailbox feeds
+// stdin, the exec is forked off the line handler; "Stdin", the Mailbox feeds
 // the exec's stdin from the lines that follow.
 type KeeperInput =
   | { readonly _tag: "Request" }

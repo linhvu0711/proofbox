@@ -32,7 +32,8 @@ export const keeperClientLayers = (provider: Provider) =>
 
 // Runs the Keeper of Sandbox `id` in this process, in the test's scope,
 // and waits until its socket listens. Gives the layers of
-// `keeperClientLayers`. Needs PROOFBOX_RUNTIME_DIR in the config.
+// `keeperClientLayers`. Set PROOFBOX_RUNTIME_DIR in the config to keep its
+// files in the test's own folder.
 export const startKeeper = Effect.fn("keeper.startKeeper")(function* (
   id: string,
   provider: Provider,

@@ -30,8 +30,8 @@ const askedSshConfig = Effect.fn("sshLink.askedSshConfig")(
     ),
 );
 
-// An `ssh` on PATH that answers every ctl probe with exit 0, so the link
-// comes back without a real handshake.
+// An `ssh` that exits 0 on every call, so the link comes back without a
+// real handshake.
 const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");

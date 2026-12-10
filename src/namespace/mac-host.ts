@@ -600,7 +600,8 @@ export const makeMacHost = (deps: {
     link: Link,
     _ref: SandboxRef,
   ) {
-    // The candidate goes on stdin, never the command line. As on
+    // The candidate goes on stdin; the same string also goes on the
+    // command line as the session marker ($0). As on
     // Linux, a lock serializes live-view starts, the stored password
     // is reused when set — one password per Mac — and each viewer
     // drops a session marker the finalizer counts. The printed line

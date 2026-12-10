@@ -16,8 +16,7 @@ const iamUrl = Config.string("PROOFBOX_NAMESPACE_IAM_URL").pipe(
 );
 
 // The held CompleteTenantLogin ends early on a Namespace-side
-// deadline; the Caller asks again with the same login id when it sees
-// one.
+// deadline; completeLogin asks again with the same login id.
 class EndedEarlyError extends Data.TaggedError("EndedEarlyError") {}
 
 // A sign-in call answered oddly (a body that is not the expected JSON)

@@ -69,8 +69,8 @@ const localSandboxes = Effect.fn("localSandboxes.localSandboxes")(function* (
 
 // A create still running leaves a create mark,
 // `<prefix>-creating-<pid>-<random>`, in the runtime dir from its login
-// check until its Max life file is written: its host can exist before that
-// file does, so logout waits for it (ADR 0016). The random part keeps two
+// check until its Provider create ends: its host can exist before its Max
+// life file does, so logout waits for it (ADR 0016). The random part keeps two
 // creates in one process apart. The mark holds the process id and the
 // process's start time, so a crashed create's id, reused by some other
 // process, does not pass for it.

@@ -366,7 +366,6 @@ describe("Namespace Provider", () => {
     } finally {
       child.kill("SIGINT");
     }
-    // And after SIGINT the child exits and the address refuses a connection
     expect(await refusesAfterExit(child, port)).toBe(true);
   });
 

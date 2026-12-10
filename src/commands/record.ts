@@ -36,9 +36,9 @@ const CAPTION_FONTS: Readonly<Record<Os, string>> = {
 
 const PROOF_WIDTH = 1440;
 
-// Every call `record stop` makes, from the stop to the build, is one
-// `record stop` to the Caller: it changes something, so it is never
-// tried again (ADR 0019).
+// The Act calls `record stop` makes, from the stop to the build, change
+// something, so they are never tried again (ADR 0019). Its Download
+// fetches are tried once more.
 const STOP_LIMIT: HelperLimit = {
   _tag: "Act",
   name: "record stop",

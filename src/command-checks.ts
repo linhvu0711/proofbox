@@ -95,7 +95,7 @@ const checksArgv = (
   ];
 };
 
-// What Docker prints when the container is not there, as `getWith` reads it.
+// What Docker prints when the container is not there; `splitChecks` matches it.
 const GONE = /no such container|no such object|is not running/i;
 const TRAILER_HEAD = "\n\x1fproofbox-checks ";
 const FAIL_HEAD = "\n\x1fproofbox-fail ";
