@@ -173,10 +173,7 @@ export const withFileLock =
             Schedule.upTo(options.wait),
           ),
         }),
-        Effect.catchIf(
-          (error): error is LockHeldError => error instanceof LockHeldError,
-          () => Effect.fail(options.busy()),
-        ),
+        Effect.catchTag("LockHeldError", () => Effect.fail(options.busy())),
       );
       return Effect.acquireUseRelease(
         acquire,

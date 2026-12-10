@@ -13,7 +13,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Turn a failure into reason text: `causeText` for an unknown cause, `platformReason` for a `PlatformError`. Old way: `error.message`, `String(cause)` (#311).
 - Parse JSON in `src/`: `Schema.parseJson`. Old way: `JSON.parse` then a decode or a cast (#311).
 - Check data that crosses an edge (JSON on disk, a Keeper frame, CLI input): a `Schema`. Old way: own checks and regexes (#311).
-- Handle one error type in a pipeline: `Effect.catchTag`. `Effect.catchIf` with `instanceof` only where the error type is open, with a comment that says so. Old way: `Effect.catchIf` with `instanceof` on a closed error type (#311).
+- Handle one error type in a pipeline: `Effect.catchTag`. `Effect.catchIf` with `instanceof` only where the error type is open, with a comment that says so.
 - Test an error's type in a yes or no check, such as the `while` of a retry: `instanceof`.
 - Test a platform error's reason: `isSystemError` from `src/errors.ts`.
 - Build a file path: `node:path`, with `path.posix` for a path on the Sandbox. Old way: string templates (#312).

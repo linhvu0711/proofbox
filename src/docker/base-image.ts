@@ -105,14 +105,12 @@ export const ensureBaseImage = Effect.fn("baseImage.ensureBaseImage")(
       const pulled = yield* progress
         .step("pulling the Base image", client.pull(image.tag))
         .pipe(
-          Effect.catchIf(
-            (error): error is ProviderError => error instanceof ProviderError,
-            (error) =>
-              progress
-                .warn(
-                  `could not pull the Base image (${error.message}); building it`,
-                )
-                .pipe(Effect.as("failed" as const)),
+          Effect.catchTag("ProviderError", (error) =>
+            progress
+              .warn(
+                `could not pull the Base image (${causeText(error)}); building it`,
+              )
+              .pipe(Effect.as("failed" as const)),
           ),
         );
       if (pulled === "pulled") {
