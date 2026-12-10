@@ -9,7 +9,9 @@ import {
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Option } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+import { parsePidFile } from "../src/keeper/paths.ts";
 import {
   type CliEnv,
   cleanupEnvs,
@@ -303,7 +305,9 @@ describe("Namespace Provider", () => {
     const start = Date.now();
     const pidPath = join(env.runtime, `ns-${id.slice("ns:".length)}.pid`);
     expect(await waitUntil(async () => existsSync(pidPath), 30_000)).toBe(true);
-    const pid = Number(readFileSync(pidPath, "utf8").trim());
+    const { pid } = Option.getOrThrow(
+      parsePidFile(readFileSync(pidPath, "utf8")),
+    );
     process.kill(pid, "SIGKILL");
     // When: 100 s and 240 s after create returned
     // (the host duration is idle + 60 s, so 180 s here)
