@@ -51,7 +51,7 @@ pnpm add -g --allow-build=proofbox@https://codeload.github.com/linhvu0711/proofb
 
 After that, `proofbox update` installs the newest commit on main, and `proofbox update --commit <hash>` the commit you name (a short hash works).
 
-To work on proofbox itself, link a clone instead. `pnpm install` builds `dist/`, fetches the source in `repos/`, and turns on git hooks that build `dist/` again after each `git pull`, rebase, and branch switch in this checkout (Git 2.54 or later):
+To work on proofbox itself, link a clone instead. `pnpm install` builds `dist/`, fetches the source in `repos/`, and turns on git hooks that build `dist/` again after each `git pull`, rebase, and branch switch in this checkout, and run `pnpm lint` and `pnpm typecheck` before each `git push`, which stops if either fails (Git 2.54 or later):
 
 ```sh
 git clone https://github.com/linhvu0711/proofbox.git
