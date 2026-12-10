@@ -1,5 +1,5 @@
-import { symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
@@ -31,7 +31,10 @@ describe("work-files", () => {
     Effect.gen(function* () {
       // Given: a new symlink link -> target.txt
       const folder = makeGitFolder({ committed: { "target.txt": "t\n" } });
-      symlinkSync("target.txt", join(folder, "link"));
+      yield* (yield* FileSystem.FileSystem).symlink(
+        "target.txt",
+        join(folder, "link"),
+      );
       // When
       const files = yield* listWorkFiles(folder);
       // Then

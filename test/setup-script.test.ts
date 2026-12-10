@@ -1,60 +1,53 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
+import { Chunk, ConfigProvider, Effect, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import type { Provider } from "../src/provider.ts";
-import { cleanupEnvs, makeGitFolder } from "./support/cli.ts";
+import { cleanupEnvs, makeGitFolder, scopedTempDir } from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
-const tempRoots: string[] = [];
-
-const tempDir = (prefix: string) => {
-  const dir = mkdtempSync(
-    join(process.platform === "darwin" ? "/tmp" : tmpdir(), prefix),
-  );
-  tempRoots.push(dir);
-  return dir;
-};
-
-// A fake Provider whose delete adds one to `deletes` each time it runs.
-const layers = (deletes: Ref.Ref<number>) => {
-  const base = makeFakeProvider({
-    fs: nodeFs,
-    root: tempDir("proofbox-fake-"),
-    watch: "none",
-  });
-  const provider: Provider = {
-    ...base,
-    delete: (sandbox) =>
-      Ref.update(deletes, (count) => count + 1).pipe(
-        Effect.zipRight(base.delete(sandbox)),
-      ),
-  };
-  // Its own runtime dir and no HOME: create marks itself nowhere real.
-  const runtime = tempDir("proofbox-runtime-");
-  return Layer.mergeAll(
-    Layer.setConfigProvider(
-      ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-    ),
-    testLayers(provider),
-  );
-};
+// Runs the effect on a fake Provider whose delete adds one to `deletes`
+// each time it runs. Its folders go when the effect ends.
+const onCountedFake =
+  (deletes: Ref.Ref<number>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const base = makeFakeProvider({
+        fs: nodeFs,
+        root: yield* scopedTempDir("proofbox-fake-"),
+        watch: "none",
+      });
+      const provider: Provider = {
+        ...base,
+        delete: (sandbox) =>
+          Ref.update(deletes, (count) => count + 1).pipe(
+            Effect.zipRight(base.delete(sandbox)),
+          ),
+      };
+      // Its own runtime dir and no HOME: create marks itself nowhere real.
+      const runtime = yield* scopedTempDir(
+        "proofbox-runtime-",
+        process.platform === "darwin" ? "/tmp" : tmpdir(),
+      );
+      return yield* effect.pipe(
+        Effect.withConfigProvider(
+          ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
+        ),
+        Effect.provide(testLayers(provider)),
+      );
+    }).pipe(Effect.scoped);
 
 describe("Setup script", () => {
-  afterEach(() => {
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
-    cleanupEnvs();
-  });
+  afterEach(cleanupEnvs);
 
-  it.effect(
+  it.scoped(
     "a failed Setup script prints its lines and deletes the Sandbox once",
     () =>
       Effect.gen(function* () {
@@ -62,8 +55,14 @@ describe("Setup script", () => {
         // Setup script that prints two lines, then exits 3
         const deletes = yield* Ref.make(0);
         const work = makeGitFolder({ committed: { "a.txt": "a\n" } });
-        const script = join(tempDir("proofbox-setup-"), "setup.sh");
-        writeFileSync(script, "#!/bin/sh\necho one\necho two\nexit 3\n");
+        const script = join(
+          yield* scopedTempDir("proofbox-setup-"),
+          "setup.sh",
+        );
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          script,
+          "#!/bin/sh\necho one\necho two\nexit 3\n",
+        );
         // When
         const result = yield* Effect.gen(function* () {
           const error = yield* createSandbox({
@@ -75,19 +74,19 @@ describe("Setup script", () => {
           const output = yield* CapturedOutput;
           return {
             error: { tag: error._tag, code: "code" in error ? error.code : -1 },
-            stderr: Chunk.toReadonlyArray(yield* Ref.get(output.err)).join(""),
+            stderr: Chunk.join(yield* Ref.get(output.err), ""),
           };
-        }).pipe(Effect.provide(layers(deletes)));
+        }).pipe(onCountedFake(deletes));
         // Then
         expect({ ...result, deletes: yield* Ref.get(deletes) }).toEqual({
           error: { tag: "SetupScriptFailedError", code: 3 },
           stderr: "one\ntwo\n",
           deletes: 1,
         });
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect(
+  it.scoped(
     "a Setup script line with no line end keeps its first 65,536 characters",
     () =>
       Effect.gen(function* () {
@@ -95,8 +94,11 @@ describe("Setup script", () => {
         // end, then exits 3
         const deletes = yield* Ref.make(0);
         const work = makeGitFolder({ committed: { "a.txt": "a\n" } });
-        const script = join(tempDir("proofbox-setup-"), "setup.sh");
-        writeFileSync(
+        const script = join(
+          yield* scopedTempDir("proofbox-setup-"),
+          "setup.sh",
+        );
+        yield* (yield* FileSystem.FileSystem).writeFileString(
           script,
           "#!/bin/sh\nprintf b\nhead -c 70000 /dev/zero | tr '\\0' a\nexit 3\n",
         );
@@ -109,10 +111,10 @@ describe("Setup script", () => {
             setup: script,
           }).pipe(Effect.flip);
           const output = yield* CapturedOutput;
-          return Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
-        }).pipe(Effect.provide(layers(deletes)));
+          return Chunk.join(yield* Ref.get(output.err), "");
+        }).pipe(onCountedFake(deletes));
         // Then
         expect(stderr).toBe(`b${"a".repeat(65_535)}\n`);
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 });

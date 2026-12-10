@@ -1,15 +1,15 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, Effect, Fiber, Layer, Ref, TestClock } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { Chunk, Duration, Effect, Fiber, Layer, Ref, TestClock } from "effect";
+import { describe, expect } from "vitest";
 import { baseImageVersion, ensureBaseImage } from "../src/docker/base-image.ts";
 import type { DockerClient, DockerError } from "../src/docker/docker-client.ts";
 import { ProviderError } from "../src/errors.ts";
 import { Progress } from "../src/progress.ts";
 import { LINUX_TOOL_BUNDLE } from "../src/tool-bundle.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import { unusedDockerClient } from "./support/docker-clients.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 
@@ -25,23 +25,16 @@ const stubClient = (
 });
 
 describe("Base image", () => {
-  const dirs: string[] = [];
-  afterEach(() => {
-    for (const dir of dirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it.effect("baseImageVersion hashes the image files and the Tool bundle", () =>
+  it.scoped("baseImageVersion hashes the image files and the Tool bundle", () =>
     Effect.gen(function* () {
       // Given: an image dir, and the same dir with one file changed
-      const dir = mkdtempSync(join(tmpdir(), "proofbox-image-"));
-      dirs.push(dir);
-      writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
-      writeFileSync(join(dir, "init.sh"), "#!/bin/sh\n");
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* scopedTempDir("proofbox-image-");
+      yield* fs.writeFileString(join(dir, "Dockerfile"), "FROM scratch\n");
+      yield* fs.writeFileString(join(dir, "init.sh"), "#!/bin/sh\n");
       // When
       const first = yield* baseImageVersion(dir, []);
-      writeFileSync(join(dir, "Dockerfile"), "FROM debian\n");
+      yield* fs.writeFileString(join(dir, "Dockerfile"), "FROM debian\n");
       const second = yield* baseImageVersion(dir, []);
       // Then
       expect(first).toBe("8c858f0d6b7a");
@@ -49,12 +42,12 @@ describe("Base image", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("macOS tools leave the Linux Base image version unchanged", () =>
+  it.scoped("macOS tools leave the Linux Base image version unchanged", () =>
     Effect.gen(function* () {
       // Given: an image dir, and the ffmpeg entry as it was before macOS
-      const dir = mkdtempSync(join(tmpdir(), "proofbox-image-"));
-      dirs.push(dir);
-      writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* scopedTempDir("proofbox-image-");
+      yield* fs.writeFileString(join(dir, "Dockerfile"), "FROM scratch\n");
       const linuxOnly = [
         {
           name: "ffmpeg",
@@ -85,18 +78,18 @@ describe("Base image", () => {
     Effect.gen(function* () {
       // Given: no cached image and a build that takes 40 seconds
       const fiber = yield* Effect.fork(
-        ensureBaseImage(stubClient(false, Effect.sleep("40 seconds")), {
+        ensureBaseImage(stubClient(false, Effect.sleep(Duration.seconds(40))), {
           dir: "/unused",
           tag: "proofbox-base-linux:test",
           buildArgs: {},
         }),
       );
       // When
-      yield* TestClock.adjust("40 seconds");
+      yield* TestClock.adjust(Duration.seconds(40));
       yield* Fiber.join(fiber);
       // Then
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       expect(err).toBe(
         "proofbox: building the Base image\nproofbox: still building the Base image (15 s)\nproofbox: still building the Base image (30 s)\n",
       );
@@ -116,7 +109,7 @@ describe("Base image", () => {
       const client: DockerClient = {
         ...stubClient(false, Effect.void),
         pull: () =>
-          Effect.sleep("20 seconds").pipe(Effect.as("pulled" as const)),
+          Effect.sleep(Duration.seconds(20)).pipe(Effect.as("pulled" as const)),
       };
       const fiber = yield* Effect.fork(
         ensureBaseImage(
@@ -126,11 +119,11 @@ describe("Base image", () => {
         ),
       );
       // When
-      yield* TestClock.adjust("20 seconds");
+      yield* TestClock.adjust(Duration.seconds(20));
       yield* Fiber.join(fiber);
       // Then
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       expect(err).toBe(
         "proofbox: pulling the Base image\nproofbox: still pulling the Base image (15 s)\n",
       );
@@ -147,13 +140,11 @@ describe("Base image", () => {
   it.effect("a failed Base image pull from the registry warns and builds", () =>
     Effect.gen(function* () {
       // Given: no cached image, and a registry pull that fails
-      const builds: Array<string> = [];
+      const builds = yield* Ref.make(0);
       const client: DockerClient = {
         ...stubClient(
           false,
-          Effect.sync(() => {
-            builds.push("proofbox-base-linux:test");
-          }),
+          Ref.update(builds, (count) => count + 1),
         ),
         pull: () =>
           Effect.fail(
@@ -171,8 +162,8 @@ describe("Base image", () => {
       );
       // Then
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
-      expect({ err, builds: builds.length }).toEqual({
+      const err = Chunk.join(yield* Ref.get(output.err), "");
+      expect({ err, builds: yield* Ref.get(builds) }).toEqual({
         err: "proofbox: pulling the Base image\nproofbox: could not pull the Base image (Provider namespace failed: docker pull failed: dial tcp: i/o timeout); building it\nproofbox: building the Base image\n",
         builds: 1,
       });
@@ -198,7 +189,7 @@ describe("Base image", () => {
       });
       // Then: nothing printed
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       expect(err).toBe("");
     }).pipe(
       Effect.provide(

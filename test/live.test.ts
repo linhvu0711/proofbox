@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it as effectIt } from "@effect/vitest";
-import { Chunk, Duration, Effect, Fiber, Ref, Schedule } from "effect";
+import { Chunk, Duration, Effect, Fiber, Ref, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { openLive } from "../src/commands/live.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
@@ -53,11 +53,9 @@ const liveOutput = (provider: Provider, json: boolean) =>
     });
     const output = yield* CapturedOutput;
     const fiber = yield* Effect.fork(openLive(`fake:${info.name}`, { json }));
-    yield* Ref.get(output.out).pipe(
-      Effect.repeat({
-        schedule: Schedule.spaced(Duration.millis(10)),
-        until: (chunks) => Chunk.size(chunks) > 0,
-      }),
+    yield* output.out.changes.pipe(
+      Stream.takeUntil((chunks) => Chunk.size(chunks) > 0),
+      Stream.runDrain,
     );
     yield* Fiber.interrupt(fiber);
     return Chunk.join(yield* Ref.get(output.out), "");

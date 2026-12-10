@@ -124,7 +124,7 @@ describe("Namespace errors", () => {
   };
 
   afterEach(async () => {
-    cleanupEnvs();
+    await cleanupEnvs();
     await Promise.all(servers.splice(0).map((server) => server.close()));
   });
 

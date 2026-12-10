@@ -8,6 +8,7 @@ import {
   Duration,
   Effect,
   Option,
+  Ref,
   Schedule,
   Schema,
 } from "effect";
@@ -149,13 +150,15 @@ const tryTake = Effect.fn("fileLock.tryTake")(function* (
 
 // The lock names its owner, so the loser retries until `wait` is up, then
 // fails with `busy`, while a lock whose owner is gone is taken over at
-// once. Release removes the lock only while this call still owns it.
+// once. `onBusy` runs once, on the first lost try, so the caller can say
+// it waits. Release removes the lock only while this call still owns it.
 export const withFileLock =
   <LockError>(options: {
     readonly dir: string;
     readonly wait: Duration.DurationInput;
     readonly busy: () => LockError;
     readonly failed: (cause: PlatformError) => LockError;
+    readonly onBusy?: Effect.Effect<void> | undefined;
   }) =>
   <A, E, R>(
     effect: Effect.Effect<A, E, R>,
@@ -167,21 +170,31 @@ export const withFileLock =
     // A token per run: one built effect can run twice at once.
     Effect.suspend(() => {
       const token = randomUUID();
-      const acquire = Effect.flatMap(ownStart, (started) =>
-        tryTake(options.dir, token, started),
-      ).pipe(
-        Effect.mapError((error) => options.failed(error)),
-        Effect.filterOrFail(
-          (held) => held,
-          () => new LockHeldError(),
-        ),
-        Effect.retry({
-          while: (error) => error instanceof LockHeldError,
-          schedule: Schedule.spaced(Duration.millis(100)).pipe(
-            Schedule.upTo(options.wait),
+      const acquire = Effect.flatMap(Ref.make(false), (told) =>
+        Effect.flatMap(ownStart, (started) =>
+          tryTake(options.dir, token, started),
+        ).pipe(
+          Effect.mapError((error) => options.failed(error)),
+          Effect.filterOrFail(
+            (held) => held,
+            () => new LockHeldError(),
           ),
-        }),
-        Effect.catchTag("LockHeldError", () => Effect.fail(options.busy())),
+          Effect.retry({
+            while: (error) =>
+              error instanceof LockHeldError
+                ? Ref.getAndSet(told, true).pipe(
+                    Effect.flatMap((already) =>
+                      already ? Effect.void : (options.onBusy ?? Effect.void),
+                    ),
+                    Effect.as(true),
+                  )
+                : Effect.succeed(false),
+            schedule: Schedule.spaced(Duration.millis(100)).pipe(
+              Schedule.upTo(options.wait),
+            ),
+          }),
+          Effect.catchTag("LockHeldError", () => Effect.fail(options.busy())),
+        ),
       );
       return Effect.acquireUseRelease(
         acquire,

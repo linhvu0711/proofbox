@@ -10,7 +10,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it as effectIt } from "@effect/vitest";
-import { ConfigProvider, Effect, Layer } from "effect";
+import {
+  ConfigProvider,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Ref,
+  TestClock,
+} from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
@@ -23,18 +31,12 @@ import {
   makeEnv,
   makeGitFolder,
   runCli,
+  scopedTempDir,
+  setupScript,
   trackTempDir,
 } from "./support/cli.ts";
-import { testLayers } from "./support/layers.ts";
+import { noProgress, testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const until = async (done: () => boolean) => {
-  while (!done()) {
-    await pause(50);
-  }
-};
 
 const workFixture = () =>
   makeGitFolder({
@@ -45,13 +47,6 @@ const workFixture = () =>
     },
     untracked: { "new.txt": "n\n", "dist/out.js": "x\n" },
   });
-
-const setupScript = (content: string) => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
-  const path = join(dir, "setup.sh");
-  writeFileSync(path, content);
-  return path;
-};
 
 const secretsFile = (content: string, mode = 0o600) => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-env-"));
@@ -281,41 +276,44 @@ describe("create", () => {
     );
   });
 
-  it("a fake create held past its idle time leaves a live Sandbox idle from the end of create", async () => {
-    // Given: a create held until the idle time has passed
-    const env = makeEnv();
-    const hold = join(env.root, "release-create");
-    const creating = runCli(
-      env,
-      ["create", "--os", "linux", "--provider", "fake", "--idle", "5s"],
-      { set: { PROOFBOX_FAKE_CREATE_HOLD: hold } },
-    );
-    await until(() =>
-      readdirSync(env.root).some((f) => f !== "release-create"),
-    );
-    const [name = ""] = readdirSync(env.root).filter(
-      (f) => f !== "release-create",
-    );
-    await pause(6000);
-    const released = Math.floor(Date.now() / 1000);
-    writeFileSync(hold, "");
-    // When: the Deadline the create leaves, read before the watcher can
-    // delete the Sandbox at it
-    const file = join(env.root, name, "deadline");
-    const read = () => Number(readFileSync(file, "utf8").trim());
-    let polled = read();
-    for (let tries = 0; tries < 100 && polled > released + 12; tries++) {
-      await pause(20);
-      polled = read();
-    }
-    const result = await creating;
-    // Then
-    expect({
-      exitCode: result.exitCode,
-      stdout: result.stdout,
-      inWindow: released + 5 <= polled && polled <= released + 12,
-    }).toEqual({ exitCode: 0, stdout: `fake:${name}\n`, inWindow: true });
-  });
+  effectIt.scoped(
+    "a fake create held past its idle time leaves a live Sandbox idle from the end of create",
+    () =>
+      Effect.gen(function* () {
+        // Given: a fake whose create holds until released, idle 5 s
+        const root = yield* scopedTempDir("proofbox-fake-");
+        const held = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const fake = makeFakeProvider({
+          fs: nodeFs,
+          root,
+          watch: "none",
+          createHold: Deferred.succeed(held, undefined).pipe(
+            Effect.zipRight(Deferred.await(release)),
+          ),
+        });
+        const creating = yield* Effect.fork(
+          fake
+            .create({
+              os: "linux",
+              idle: Duration.seconds(5),
+              maxLife: Duration.hours(3),
+            })
+            .pipe(Effect.provideService(Progress, noProgress)),
+        );
+        // When: the create is held 6 s, past its idle time, then ends
+        yield* Deferred.await(held);
+        yield* TestClock.adjust(Duration.seconds(6));
+        yield* Deferred.succeed(release, undefined);
+        const created = yield* Fiber.join(creating);
+        const info = yield* fake.get({
+          name: created.name,
+          region: undefined,
+        });
+        // Then: the Deadline is 5 s from the end of create
+        expect(info.deadline.getTime() / 1000).toBe(11);
+      }),
+  );
 
   it("create --setup without --work makes nothing", async () => {
     // Given: a Setup script but no --work folder
@@ -497,10 +495,9 @@ describe("create", () => {
     // Given: a git folder and a Setup script path that does not exist
     const env = makeEnv();
     const folder = workFixture();
-    const missing = join(
-      mkdtempSync(join(tmpdir(), "proofbox-setup-")),
-      "none.sh",
-    );
+    const dir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
+    trackTempDir(dir);
+    const missing = join(dir, "none.sh");
     // When
     const result = await runCli(env, [
       "create",
@@ -843,48 +840,48 @@ describe("create", () => {
 });
 
 describe("create hints", () => {
-  // A fake Provider that counts its `get` calls, the call the end-time hint
-  // makes; its own temp root and runtime dir, and no FORCE_COLOR.
-  const countedLayers = () => {
-    const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-    const runtime = mkdtempSync(
-      join(
-        process.platform === "darwin" ? "/tmp" : tmpdir(),
-        "proofbox-runtime-",
-      ),
-    );
-    trackTempDir(root);
-    trackTempDir(runtime);
-    const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-    const calls = { get: 0 };
-    const counted: Provider = {
-      ...fake,
-      get: (ref) =>
-        Effect.suspend(() => {
-          calls.get += 1;
-          return fake.get(ref);
-        }),
-    };
-    const layers = Layer.mergeAll(
-      Layer.setConfigProvider(
-        ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-      ),
-      testLayers(counted, { progress: Progress.Default }),
-    );
-    return { calls, layers };
-  };
+  // Runs the effect on a fake Provider that counts its `get` calls, the
+  // call the end-time hint makes, in `calls`; its own temp root and runtime
+  // dir, gone with the effect, and no FORCE_COLOR.
+  const onCountedFake =
+    (calls: Ref.Ref<number>) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        const root = yield* scopedTempDir("proofbox-fake-");
+        const runtime = yield* scopedTempDir(
+          "proofbox-runtime-",
+          process.platform === "darwin" ? "/tmp" : tmpdir(),
+        );
+        const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
+        const counted: Provider = {
+          ...fake,
+          get: (ref) =>
+            Ref.update(calls, (count) => count + 1).pipe(
+              Effect.zipRight(fake.get(ref)),
+            ),
+        };
+        return yield* effect.pipe(
+          Effect.withConfigProvider(
+            ConfigProvider.fromMap(
+              new Map([["PROOFBOX_RUNTIME_DIR", runtime]]),
+            ),
+          ),
+          Effect.provide(testLayers(counted, { progress: Progress.Default })),
+        );
+      }).pipe(Effect.scoped);
 
-  effectIt.effect(
+  effectIt.scoped(
     "without a terminal create asks the Provider nothing for its hints",
-    () => {
-      // Given: a fake Provider that counts its get calls; no terminal
-      const { calls, layers } = countedLayers();
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
+        // Given: a fake Provider that counts its get calls; no terminal
+        const calls = yield* Ref.make(0);
         // When
-        yield* createSandbox({ os: "linux", provider: "fake" });
+        yield* createSandbox({ os: "linux", provider: "fake" }).pipe(
+          onCountedFake(calls),
+        );
         // Then
-        expect(calls.get).toBe(0);
-      }).pipe(Effect.provide(layers));
-    },
+        expect(yield* Ref.get(calls)).toBe(0);
+      }),
   );
 });

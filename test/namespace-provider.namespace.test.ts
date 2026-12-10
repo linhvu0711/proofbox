@@ -61,7 +61,7 @@ describe("Namespace Provider", () => {
     for (const { env, id } of hosts.splice(0)) {
       await deleteLiveSandbox(env, id);
     }
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   const create = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {

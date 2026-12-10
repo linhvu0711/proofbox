@@ -10,6 +10,6 @@ export const makeFakeOpen = (script: string): string => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-open-"));
   trackTempDir(dir);
   const path = join(dir, "open");
-  writeFileSync(path, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  writeFileSync(path, `#!/bin/sh\nset -eu\n${script}\n`, { mode: 0o755 });
   return path;
 };

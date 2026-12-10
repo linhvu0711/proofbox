@@ -7,7 +7,7 @@ import { describe, expect } from "vitest";
 import { ownStart, stillRuns } from "../src/keeper/paths.ts";
 import { nodeFs } from "./support/node-fs.ts";
 
-// Linux reads a start time from /proc and never runs ps.
+// #170: Linux reads a start time from /proc and never runs ps.
 const onLinux = process.platform === "linux";
 
 describe("Keeper start times", () => {

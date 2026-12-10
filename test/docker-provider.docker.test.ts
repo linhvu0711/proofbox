@@ -103,7 +103,7 @@ describe("Docker Provider", () => {
 
   afterEach(async () => {
     await removeContainers(containers);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   const create = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {

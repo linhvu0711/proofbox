@@ -14,6 +14,7 @@ import {
   makeEnv,
   makeSandbox,
   runCli,
+  scopedTempDir,
 } from "./support/cli.ts";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -159,28 +160,29 @@ describe("Provider registry", () => {
     expect(readFileSync(loads, "utf8")).toContain("/node_modules/effect/");
   });
 
-  it.effect("each Provider entry names the id prefix its Provider uses", () =>
-    Effect.gen(function* () {
-      // Given
-      const providers = yield* Providers;
-      // When
-      const pairs: Array<[string, string]> = [];
-      for (const entry of providers.values()) {
-        const provider = yield* entry.load;
-        pairs.push([entry.idPrefix, provider.idPrefix]);
-      }
-      // Then
-      expect(pairs).toEqual([
-        ["docker", "docker"],
-        ["ns", "ns"],
-        ["fake", "fake"],
-      ]);
-    }).pipe(
-      Effect.provide(ProvidersLive),
-      Effect.provide(NodeContext.layer),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(
-          new Map([["PROOFBOX_FAKE_ROOT", makeEnv().root]]),
+  it.scoped("each Provider entry names the id prefix its Provider uses", () =>
+    Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) =>
+      Effect.gen(function* () {
+        // Given
+        const providers = yield* Providers;
+        // When
+        const pairs = yield* Effect.forEach(providers.values(), (entry) =>
+          Effect.map(entry.load, (provider) => [
+            entry.idPrefix,
+            provider.idPrefix,
+          ]),
+        );
+        // Then
+        expect(pairs).toEqual([
+          ["docker", "docker"],
+          ["ns", "ns"],
+          ["fake", "fake"],
+        ]);
+      }).pipe(
+        Effect.provide(ProvidersLive),
+        Effect.provide(NodeContext.layer),
+        Effect.withConfigProvider(
+          ConfigProvider.fromMap(new Map([["PROOFBOX_FAKE_ROOT", root]])),
         ),
       ),
     ),

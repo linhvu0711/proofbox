@@ -51,7 +51,7 @@ describe("Recording and the Proof video", () => {
 
   afterEach(async () => {
     await removeContainers(containers);
-    cleanupEnvs();
+    await cleanupEnvs();
   });
 
   const create = async (env: CliEnv) => {

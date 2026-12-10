@@ -1,12 +1,19 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { ConfigProvider, Effect, Option, Redacted, TestClock } from "effect";
+import {
+  ConfigProvider,
+  Duration,
+  Effect,
+  Option,
+  Redacted,
+  TestClock,
+} from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { makeNamespaceApi } from "../src/namespace/namespace-api.ts";
 import { makeNamespaceLogin } from "../src/namespace/namespace-login.ts";
-import { cleanupEnvs, trackTempDir } from "./support/cli.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import {
   EXPIRED_TENANT_1,
   type FakeNamespace,
@@ -20,18 +27,17 @@ import {
 } from "./support/fake-namespace-api.ts";
 import { nodeFs } from "./support/node-fs.ts";
 
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-login-"));
-  trackTempDir(dir);
-  return dir;
-};
+const tempDir = scopedTempDir("proofbox-login-");
 
 // A HOME whose logins.json holds the slice's browser slot.
-const homeWithLogin = (region?: string): string => {
-  const home = tempDir();
+const homeWithLogin = Effect.fn("namespaceLoginTest.homeWithLogin")(function* (
+  region?: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* tempDir;
   const dir = join(home, ".config", "proofbox");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
+  yield* fs.makeDirectory(dir, { recursive: true });
+  yield* fs.writeFileString(
     join(dir, "logins.json"),
     `${JSON.stringify({
       namespace: {
@@ -45,7 +51,7 @@ const homeWithLogin = (region?: string): string => {
     { mode: 0o600 },
   );
   return home;
-};
+}, Effect.provide(NodeContext.layer));
 
 const servers: FakeNamespace[] = [];
 
@@ -75,19 +81,18 @@ const config = (home: string, runtime: string, server: FakeNamespace) =>
 
 describe("Namespace login", () => {
   afterEach(async () => {
-    cleanupEnvs();
     for (const server of servers.splice(0)) {
       await server.close();
     }
   });
 
-  it.effect(
+  it.scoped(
     "a saved browser login creates with a tenant token, never the session",
     () =>
       Effect.gen(function* () {
         // Given
-        const home = homeWithLogin();
-        const runtime = tempDir();
+        const home = yield* homeWithLogin();
+        const runtime = yield* tempDir;
         const ns = yield* Effect.promise(() =>
           fakeNamespace(fakeSignin(), (call) =>
             call.method === "CreateInstance"
@@ -134,11 +139,11 @@ describe("Namespace login", () => {
       }),
   );
 
-  it.effect("a saved browser login in eu hands over region eu", () =>
+  it.scoped("a saved browser login in eu hands over region eu", () =>
     Effect.gen(function* () {
       // Given
-      const home = homeWithLogin("eu");
-      const runtime = tempDir();
+      const home = yield* homeWithLogin("eu");
+      const runtime = yield* tempDir;
       const ns = yield* Effect.promise(() => fakeNamespace(fakeSignin()));
       // When
       const hand = yield* makeNamespaceLogin(nodeFs).pipe(
@@ -150,11 +155,11 @@ describe("Namespace login", () => {
     }),
   );
 
-  it.effect("a tenant token past its expiry is traded again, not reused", () =>
+  it.scoped("a tenant token past its expiry is traded again, not reused", () =>
     Effect.gen(function* () {
       // Given
-      const home = homeWithLogin();
-      const runtime = tempDir();
+      const home = yield* homeWithLogin();
+      const runtime = yield* tempDir;
       const signin = fakeSignin();
       const tokens = [EXPIRED_TENANT_1, TENANT_2];
       const ns = yield* Effect.promise(() =>
@@ -174,7 +179,7 @@ describe("Namespace login", () => {
       const first = yield* makeNamespaceLogin(nodeFs).pipe(
         config(home, runtime, ns),
       );
-      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust(Duration.minutes(2));
       const second = yield* makeNamespaceLogin(nodeFs).pipe(
         config(home, runtime, ns),
       );
@@ -188,11 +193,11 @@ describe("Namespace login", () => {
     }),
   );
 
-  it.effect("a session Namespace refuses reads as an expired login", () =>
+  it.scoped("a session Namespace refuses reads as an expired login", () =>
     Effect.gen(function* () {
       // Given
-      const home = homeWithLogin();
-      const runtime = tempDir();
+      const home = yield* homeWithLogin();
+      const runtime = yield* tempDir;
       const signin = fakeSignin();
       const ns = yield* Effect.promise(() =>
         fakeNamespace({

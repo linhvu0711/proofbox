@@ -177,12 +177,9 @@ export const postJson = Effect.fn("namespaceRequest.postJson")(function* <
   readonly limited?: boolean;
 }) {
   const call = `${request.service.slice(request.service.lastIndexOf(".") + 1)}.${request.method}`;
-  const signal =
-    request.limited === false
-      ? undefined
-      : AbortSignal.timeout(yield* requestMillis);
-  return yield* Effect.tryPromise({
-    try: async () => {
+  // The time limit interrupts the call, which aborts its fetch.
+  const post = Effect.tryPromise({
+    try: async (signal) => {
       const res = await fetch(
         `${request.base}/${request.service}/${request.method}`,
         {
@@ -194,7 +191,7 @@ export const postJson = Effect.fn("namespaceRequest.postJson")(function* <
             "content-type": "application/json",
           },
           body: JSON.stringify(request.body),
-          ...(signal === undefined ? {} : { signal }),
+          signal,
         },
       );
       const body: unknown = await res.json().catch(() => undefined);
@@ -205,4 +202,13 @@ export const postJson = Effect.fn("namespaceRequest.postJson")(function* <
     },
     catch: namespaceError(call, request.meanings),
   });
+  if (request.limited === false) {
+    return yield* post;
+  }
+  return yield* post.pipe(
+    Effect.timeoutFail({
+      duration: Duration.millis(yield* requestMillis),
+      onTimeout: unreachable,
+    }),
+  );
 });

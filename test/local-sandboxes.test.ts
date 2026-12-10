@@ -1,57 +1,36 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CommandExecutor, FileSystem } from "@effect/platform";
+import { type CommandExecutor, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import {
-  ConfigProvider,
-  Deferred,
-  Duration,
-  Effect,
-  Fiber,
-  Layer,
-  Ref,
-} from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { ConfigProvider, Deferred, Effect, Fiber, Layer, Ref } from "effect";
+import { describe, expect } from "vitest";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { logOut, withCreateMark } from "../src/local-sandboxes.ts";
 import { readLogins } from "../src/login/logins-file.ts";
 import { type Provider, Providers } from "../src/provider.ts";
-import { cleanupEnvs, trackTempDir } from "./support/cli.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { providerEntry } from "./support/providers.ts";
 
-afterEach(() => {
-  cleanupEnvs();
-});
+// macOS's per-user tmpdir is long; the runtime dir stays short, as in
+// `test/support/cli.ts`.
+const tempDir = (prefix: string) =>
+  scopedTempDir(prefix, process.platform === "darwin" ? "/tmp" : tmpdir());
 
-const tempDir = (prefix: string) => {
-  // macOS's per-user tmpdir is long; the runtime dir stays short, as in
-  // `test/support/cli.ts`.
-  const dir = mkdtempSync(
-    join(process.platform === "darwin" ? "/tmp" : tmpdir(), prefix),
-  );
-  trackTempDir(dir);
-  return dir;
-};
-
-const saveFakeLogin = (home: string) =>
-  writeFileSync(
+const saveFakeLogin = Effect.fn("localSandboxes.saveFakeLogin")(function* (
+  home: string,
+) {
+  yield* (yield* FileSystem.FileSystem).writeFileString(
     join(home, ".config", "proofbox", "logins.json"),
     '{"fake":{"way":"token","token":"t0k"}}',
   );
+});
 
 // A machine with a saved fake login: its HOME, its runtime dir, and the
-// fake Provider.
-const makeMachine = (
+// fake Provider. Its folders go with the test's scope.
+const makeMachine = Effect.fn("localSandboxes.makeMachine")(function* (
   options: {
     readonly envToken?: boolean;
     readonly noLogin?: boolean;
@@ -59,18 +38,21 @@ const makeMachine = (
     // The runtime dir is a regular file, so nothing in it can be read.
     readonly runtimeIsFile?: boolean;
   } = {},
-) => {
-  const home = tempDir("proofbox-home-");
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* tempDir("proofbox-home-");
   const runtime =
     options.runtimeIsFile === true
-      ? join(tempDir("proofbox-file-"), "f")
-      : tempDir("proofbox-runtime-");
+      ? join(yield* tempDir("proofbox-file-"), "f")
+      : yield* tempDir("proofbox-runtime-");
   if (options.runtimeIsFile === true) {
-    writeFileSync(runtime, "x");
+    yield* fs.writeFileString(runtime, "x");
   }
-  const root = tempDir("proofbox-fake-");
-  mkdirSync(join(home, ".config", "proofbox"), { recursive: true });
-  saveFakeLogin(home);
+  const root = yield* tempDir("proofbox-fake-");
+  yield* fs.makeDirectory(join(home, ".config", "proofbox"), {
+    recursive: true,
+  });
+  yield* saveFakeLogin(home);
   const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const provider: Provider = {
     ...fake,
@@ -112,18 +94,29 @@ const makeMachine = (
         Effect.withConfigProvider(ConfigProvider.fromMap(config)),
       ),
   };
-};
+}, Effect.provide(NodeContext.layer));
 
-const savedLogins = (home: string): unknown =>
-  JSON.parse(
-    readFileSync(join(home, ".config", "proofbox", "logins.json"), "utf8"),
+const savedLogins = Effect.fn("localSandboxes.savedLogins")(function* (
+  home: string,
+) {
+  const text = yield* (yield* FileSystem.FileSystem).readFileString(
+    join(home, ".config", "proofbox", "logins.json"),
   );
+  return JSON.parse(text) as unknown;
+});
 
 // Each create mark in the runtime dir, as its lines.
-const marks = (runtime: string) =>
-  readdirSync(runtime)
-    .filter((name) => name.startsWith("fake-creating-"))
-    .map((name) => readFileSync(join(runtime, name), "utf8").split("\n"));
+const marks = Effect.fn("localSandboxes.marks")(function* (runtime: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const names = (yield* fs.readDirectory(runtime)).filter((name) =>
+    name.startsWith("fake-creating-"),
+  );
+  return yield* Effect.forEach(names, (name) =>
+    Effect.map(fs.readFileString(join(runtime, name)), (text) =>
+      text.split("\n"),
+    ),
+  );
+});
 
 const ownsPid1 = () => {
   try {
@@ -135,149 +128,182 @@ const ownsPid1 = () => {
 };
 
 describe("Create marks", () => {
-  it.live(
+  it.scopedLive(
     "a create mark holds its process id and start time while the create runs, and goes when it ends",
-    () => {
+    () =>
       // Given
-      const machine = makeMachine();
-      return Effect.gen(function* () {
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          // When
+          const during = yield* withCreateMark(
+            machine.provider,
+            marks(machine.runtime),
+          );
+          // Then
+          expect(during).toHaveLength(1);
+          expect(during[0]?.[0]).toBe(String(process.pid));
+          expect(during[0]?.[1]).not.toBe("");
+          expect(yield* marks(machine.runtime)).toEqual([]);
+        }).pipe(machine.configured),
+      ),
+  );
+
+  it.scopedLive("a create with the env token set leaves no mark", () =>
+    // Given
+    Effect.flatMap(makeMachine({ envToken: true }), (machine) =>
+      Effect.gen(function* () {
         // When
         const during = yield* withCreateMark(
           machine.provider,
-          Effect.sync(() => marks(machine.runtime)),
+          marks(machine.runtime),
         );
         // Then
-        expect(during).toHaveLength(1);
-        expect(during[0]?.[0]).toBe(String(process.pid));
-        expect(during[0]?.[1]).not.toBe("");
-        expect(marks(machine.runtime)).toEqual([]);
-      }).pipe(machine.configured);
-    },
+        expect(during).toEqual([]);
+      }).pipe(machine.configured),
+    ),
   );
 
-  it.live("a create with the env token set leaves no mark", () => {
+  it.scopedLive("a create on a Provider with no login leaves no mark", () =>
     // Given
-    const machine = makeMachine({ envToken: true });
-    return Effect.gen(function* () {
-      // When
-      const during = yield* withCreateMark(
-        machine.provider,
-        Effect.sync(() => marks(machine.runtime)),
-      );
-      // Then
-      expect(during).toEqual([]);
-    }).pipe(machine.configured);
-  });
-
-  it.live("a create on a Provider with no login leaves no mark", () => {
-    // Given
-    const machine = makeMachine({ noLogin: true });
-    return Effect.gen(function* () {
-      // When
-      const during = yield* withCreateMark(
-        machine.provider,
-        Effect.sync(() => marks(machine.runtime)),
-      );
-      // Then
-      expect(during).toEqual([]);
-    }).pipe(machine.configured);
-  });
+    Effect.flatMap(makeMachine({ noLogin: true }), (machine) =>
+      Effect.gen(function* () {
+        // When
+        const during = yield* withCreateMark(
+          machine.provider,
+          marks(machine.runtime),
+        );
+        // Then
+        expect(during).toEqual([]);
+      }).pipe(machine.configured),
+    ),
+  );
 });
 
 describe("Logout and creates", () => {
-  it.live(
+  it.scopedLive(
     "a create marked before logout's last look holds logout until it ends",
-    () => {
+    () =>
       // Given
-      const machine = makeMachine();
-      return Effect.gen(function* () {
-        const marked = yield* Deferred.make<void>();
-        const release = yield* Deferred.make<void>();
-        const waiting = yield* Deferred.make<number>();
-        // When
-        const create = yield* Effect.fork(
-          withCreateMark(
-            machine.provider,
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          const marked = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const waiting = yield* Deferred.make<number>();
+          // When
+          const create = yield* Effect.fork(
+            withCreateMark(
+              machine.provider,
+              Deferred.succeed(marked, undefined).pipe(
+                Effect.zipRight(Deferred.await(release)),
+                Effect.zipRight(readLogins),
+              ),
+            ),
+          );
+          yield* Deferred.await(marked);
+          const logout = yield* Effect.fork(
+            logOut(machine.provider, (creates) =>
+              Deferred.succeed(waiting, creates),
+            ),
+          );
+          const waited = yield* Deferred.await(waiting);
+          yield* Deferred.succeed(release, undefined);
+          const seen = yield* Fiber.join(create);
+          const result = yield* Fiber.join(logout);
+          // Then
+          expect(waited).toBe(1);
+          expect(Object.keys(seen)).toEqual(["fake"]);
+          expect(result).toEqual({
+            _tag: "LoggedOut",
+            deleted: [],
+            elsewhere: [],
+            unfinishedElsewhere: [],
+            failures: [],
+          });
+          expect(yield* savedLogins(machine.home)).toEqual({});
+        }).pipe(machine.configured),
+      ),
+  );
+
+  it.scopedLive(
+    "a create that starts after logout removed the login finds no login",
+    () =>
+      // Given
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          // When
+          const result = yield* logOut(machine.provider, () => Effect.void);
+          const seen = yield* withCreateMark(machine.provider, readLogins);
+          // Then
+          expect(result._tag).toBe("LoggedOut");
+          expect(seen).toEqual({});
+          expect(yield* marks(machine.runtime)).toEqual([]);
+        }).pipe(machine.configured),
+      ),
+  );
+
+  it.scopedLive(
+    "creates that start while logout runs either hold it or find no login",
+    () =>
+      // Given
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          const listing = yield* Deferred.make<void>();
+          const listed = yield* Deferred.make<void>();
+          const waiting = yield* Deferred.make<void>();
+          const provider: Provider = {
+            ...machine.provider,
+            list: Deferred.succeed(listing, undefined).pipe(
+              Effect.zipRight(Deferred.await(listed)),
+              Effect.zipRight(machine.provider.list),
+            ),
+          };
+          // A create that reads its login once it is marked, runs `hold`,
+          // and reads it again.
+          const create = (hold: Effect.Effect<void>) =>
+            withCreateMark(
+              provider,
+              Effect.gen(function* () {
+                const first = Object.keys(yield* readLogins);
+                yield* hold;
+                const second = Object.keys(yield* readLogins);
+                return { first, second };
+              }),
+            );
+          const held = (
+            marked: Deferred.Deferred<void>,
+            release: Deferred.Deferred<void>,
+          ) =>
             Deferred.succeed(marked, undefined).pipe(
               Effect.zipRight(Deferred.await(release)),
-              Effect.zipRight(readLogins),
-            ),
-          ),
-        );
-        yield* Deferred.await(marked);
-        const logout = yield* Effect.fork(
-          logOut(machine.provider, (creates) =>
-            Deferred.succeed(waiting, creates),
-          ),
-        );
-        const waited = yield* Deferred.await(waiting);
-        yield* Deferred.succeed(release, undefined);
-        const seen = yield* Fiber.join(create);
-        const result = yield* Fiber.join(logout);
-        // Then
-        expect(waited).toBe(1);
-        expect(Object.keys(seen)).toEqual(["fake"]);
-        expect(result).toEqual({
-          _tag: "LoggedOut",
-          deleted: [],
-          elsewhere: [],
-          unfinishedElsewhere: [],
-          failures: [],
-        });
-        expect(savedLogins(machine.home)).toEqual({});
-      }).pipe(machine.configured);
-    },
-  );
-
-  it.live(
-    "a create that starts after logout removed the login finds no login",
-    () => {
-      // Given
-      const machine = makeMachine();
-      return Effect.gen(function* () {
-        // When
-        const result = yield* logOut(machine.provider, () => Effect.void);
-        const seen = yield* withCreateMark(machine.provider, readLogins);
-        // Then
-        expect(result._tag).toBe("LoggedOut");
-        expect(seen).toEqual({});
-        expect(marks(machine.runtime)).toEqual([]);
-      }).pipe(machine.configured);
-    },
-  );
-
-  it.live(
-    "creates that start while logout runs either hold it or find no login",
-    () => {
-      // Given
-      const machine = makeMachine();
-      return Effect.gen(function* () {
-        for (let round = 0; round < 8; round++) {
-          saveFakeLogin(machine.home);
-          // When: a create's login reads, 20 ms apart, while it is marked
-          const create = (i: number) =>
-            Effect.sleep(Duration.millis((round * 7 + i * 5) % 40)).pipe(
-              Effect.zipRight(
-                withCreateMark(
-                  machine.provider,
-                  Effect.gen(function* () {
-                    const first = Object.keys(yield* readLogins);
-                    yield* Effect.sleep(Duration.millis(20));
-                    const second = Object.keys(yield* readLogins);
-                    return { first, second };
-                  }),
-                ),
-              ),
             );
-          const [, reads] = yield* Effect.all(
-            [
-              logOut(machine.provider, () => Effect.void),
-              Effect.all([create(0), create(1), create(2)], {
-                concurrency: "unbounded",
-              }),
-            ],
-            { concurrency: "unbounded" },
+          const listMarked = yield* Deferred.make<void>();
+          const listRelease = yield* Deferred.make<void>();
+          const waitMarked = yield* Deferred.make<void>();
+          const waitRelease = yield* Deferred.make<void>();
+          // When: one create marks while logout lists, one once logout
+          // waits, and one starts after logout ends
+          const logout = yield* Effect.fork(
+            logOut(provider, () => Deferred.succeed(waiting, undefined)),
           );
+          yield* Deferred.await(listing);
+          const duringList = yield* Effect.fork(
+            create(held(listMarked, listRelease)),
+          );
+          yield* Deferred.await(listMarked);
+          yield* Deferred.succeed(listed, undefined);
+          yield* Deferred.await(waiting);
+          const duringWait = yield* Effect.fork(
+            create(held(waitMarked, waitRelease)),
+          );
+          yield* Deferred.await(waitMarked);
+          yield* Deferred.succeed(listRelease, undefined);
+          yield* Deferred.succeed(waitRelease, undefined);
+          yield* Fiber.join(logout);
+          const reads = [
+            yield* Fiber.join(duringList),
+            yield* Fiber.join(duringWait),
+            yield* create(Effect.void),
+          ];
           // Then: no create saw its login go while it was marked
           expect(
             reads.filter(
@@ -285,60 +311,62 @@ describe("Logout and creates", () => {
                 read.first.includes("fake") && !read.second.includes("fake"),
             ),
           ).toEqual([]);
-          expect(savedLogins(machine.home)).toEqual({});
-        }
-      }).pipe(machine.configured);
-    },
-    30_000,
+          expect(reads[2]).toEqual({ first: [], second: [] });
+          expect(yield* savedLogins(machine.home)).toEqual({});
+        }).pipe(machine.configured),
+      ),
   );
 
-  it.live(
+  it.scopedLive(
     "a create mark with no start time holds logout while its process runs",
-    () => {
+    () =>
       // Given
-      const machine = makeMachine();
-      writeFileSync(
-        join(machine.runtime, `fake-creating-${process.pid}-0123abcd`),
-        `${process.pid}\n\n`,
-      );
-      return Effect.gen(function* () {
-        const waiting = yield* Deferred.make<number>();
-        // When
-        const logout = yield* Effect.fork(
-          logOut(machine.provider, (creates) =>
-            Deferred.succeed(waiting, creates),
-          ),
-        );
-        const waited = yield* Deferred.await(waiting);
-        yield* Fiber.interrupt(logout);
-        // Then
-        expect(waited).toBe(1);
-        expect(savedLogins(machine.home)).toEqual({
-          fake: expect.anything(),
-        });
-      }).pipe(machine.configured);
-    },
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          yield* (yield* FileSystem.FileSystem).writeFileString(
+            join(machine.runtime, `fake-creating-${process.pid}-0123abcd`),
+            `${process.pid}\n\n`,
+          );
+          const waiting = yield* Deferred.make<number>();
+          // When
+          const logout = yield* Effect.fork(
+            logOut(machine.provider, (creates) =>
+              Deferred.succeed(waiting, creates),
+            ),
+          );
+          const waited = yield* Deferred.await(waiting);
+          yield* Fiber.interrupt(logout);
+          // Then
+          expect(waited).toBe(1);
+          expect(yield* savedLogins(machine.home)).toEqual({
+            fake: expect.anything(),
+          });
+        }).pipe(machine.configured),
+      ),
   );
 
-  // Where process 1 is this user's (root, or some containers), the case
+  // #75: where process 1 is this user's (root, or some containers), the case
   // cannot happen.
-  it.live.skipIf(ownsPid1())(
+  it.scopedLive.skipIf(ownsPid1())(
     "a create mark whose process id belongs to another user does not hold logout",
-    () => {
+    () =>
       // Given
-      const machine = makeMachine();
-      writeFileSync(join(machine.runtime, "fake-creating-1-0123abcd"), "1\n\n");
-      return Effect.gen(function* () {
-        const calls = yield* Ref.make(0);
-        // When
-        const result = yield* logOut(machine.provider, () =>
-          Ref.update(calls, (n) => n + 1),
-        );
-        // Then
-        expect(result._tag).toBe("LoggedOut");
-        expect(yield* Ref.get(calls)).toBe(0);
-      }).pipe(machine.configured);
-    },
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          yield* (yield* FileSystem.FileSystem).writeFileString(
+            join(machine.runtime, "fake-creating-1-0123abcd"),
+            "1\n\n",
+          );
+          const calls = yield* Ref.make(0);
+          // When
+          const result = yield* logOut(machine.provider, () =>
+            Ref.update(calls, (n) => n + 1),
+          );
+          // Then
+          expect(result._tag).toBe("LoggedOut");
+          expect(yield* Ref.get(calls)).toBe(0);
+        }).pipe(machine.configured),
+      ),
   );
 });
 
@@ -348,48 +376,55 @@ describe("Login files", () => {
     names: /^fake-token-[0-9]+\.json$/,
   };
 
-  it.live(
+  it.scopedLive(
     "logout removes the files the Provider names as login files and keeps the rest",
-    () => {
+    () =>
       // Given
-      const machine = makeMachine({ loginFiles: [fakeTokens] });
-      for (const name of [
-        "fake-token-1.json",
-        "fake-token-2.json",
-        "fake-keep.json",
-      ]) {
-        writeFileSync(join(machine.runtime, name), "{}");
-      }
-      return Effect.gen(function* () {
-        // When
-        const result = yield* logOut(machine.provider, () => Effect.void);
-        // Then
-        expect(result).toMatchObject({ _tag: "LoggedOut", failures: [] });
-        expect(readdirSync(machine.runtime).sort()).toEqual(["fake-keep.json"]);
-      }).pipe(machine.configured);
-    },
+      Effect.flatMap(makeMachine({ loginFiles: [fakeTokens] }), (machine) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          for (const name of [
+            "fake-token-1.json",
+            "fake-token-2.json",
+            "fake-keep.json",
+          ]) {
+            yield* fs.writeFileString(join(machine.runtime, name), "{}");
+          }
+          // When
+          const result = yield* logOut(machine.provider, () => Effect.void);
+          // Then
+          expect(result).toMatchObject({ _tag: "LoggedOut", failures: [] });
+          expect((yield* fs.readDirectory(machine.runtime)).sort()).toEqual([
+            "fake-keep.json",
+          ]);
+        }).pipe(machine.configured),
+      ),
   );
 
-  it.live(
+  it.scopedLive(
     "logout names the login files it could not remove and still removes the login",
-    () => {
+    () =>
       // Given
-      const machine = makeMachine({
-        loginFiles: [fakeTokens],
-        runtimeIsFile: true,
-      });
-      return Effect.gen(function* () {
-        // When
-        const result = yield* logOut(machine.provider, () => Effect.void);
-        // Then
-        const failures = result._tag === "LoggedOut" ? result.failures : [];
-        expect(failures.map((failure) => failure._tag)).toEqual([
-          "ScanFailed",
-          "LoginFilesKept",
-        ]);
-        expect(failures[1]).toMatchObject({ what: "the cached fake tokens" });
-        expect(savedLogins(machine.home)).toEqual({});
-      }).pipe(machine.configured);
-    },
+      Effect.flatMap(
+        makeMachine({
+          loginFiles: [fakeTokens],
+          runtimeIsFile: true,
+        }),
+        (machine) =>
+          Effect.gen(function* () {
+            // When
+            const result = yield* logOut(machine.provider, () => Effect.void);
+            // Then
+            const failures = result._tag === "LoggedOut" ? result.failures : [];
+            expect(failures.map((failure) => failure._tag)).toEqual([
+              "ScanFailed",
+              "LoginFilesKept",
+            ]);
+            expect(failures[1]).toMatchObject({
+              what: "the cached fake tokens",
+            });
+            expect(yield* savedLogins(machine.home)).toEqual({});
+          }).pipe(machine.configured),
+      ),
   );
 });

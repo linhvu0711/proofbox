@@ -17,6 +17,7 @@ import {
   Chunk,
   ConfigProvider,
   Deferred,
+  Duration,
   Effect,
   Fiber,
   Layer,
@@ -26,6 +27,7 @@ import {
   TestClock,
 } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+import { CliOutput } from "../src/cli-output.ts";
 import {
   loginToProvider,
   logoutOfProvider,
@@ -38,6 +40,7 @@ import {
   Providers,
   type TokenRequest,
 } from "../src/provider.ts";
+import { ProvidersLive } from "../src/provider-registry.ts";
 import {
   type CliEnv,
   cleanupEnvs,
@@ -46,6 +49,7 @@ import {
   makeSandbox,
   type RunCliOptions,
   runCli,
+  scopedTempDir,
   trackTempDir,
 } from "./support/cli.ts";
 import {
@@ -65,6 +69,7 @@ import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 import { providerEntry } from "./support/providers.ts";
+import { folderHolds } from "./support/wait.ts";
 
 // A Namespace JWT the fake Compute API sees (tenant tnt_test, exp
 // 3000-01-01T00:00:00Z).
@@ -85,19 +90,15 @@ const makeHome = (logins?: string): string => {
 const lockDir = (home: string) =>
   join(home, ".config", "proofbox", "logins.lock");
 
+// What a command prints once it finds the logins lock held.
+const LOCK_WAIT =
+  "Waiting for another proofbox command to finish with your logins…\n";
+
 const loginsFile = (home: string) =>
   join(home, ".config", "proofbox", "logins.json");
 
 const readSaved = (home: string) =>
   JSON.parse(readFileSync(loginsFile(home), "utf8")) as unknown;
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const until = async (done: () => boolean) => {
-  while (!done()) {
-    await pause(50);
-  }
-};
 
 // A fake Sandbox id is `fake:<name>`; its files are named by the name.
 const nameOf = (id: string) => id.slice("fake:".length);
@@ -160,7 +161,9 @@ const startHeldCreate = async (
       ...(onStderr === undefined ? {} : { onStderr }),
     },
   );
-  await until(() => readdirSync(env.root).some((f) => f !== "release-create"));
+  await folderHolds(env.root, (names) =>
+    names.some((f) => f !== "release-create"),
+  );
   return { hold, creating };
 };
 
@@ -315,16 +318,8 @@ const tokenLogin = async (answer: FakeNamespaceAnswer) => {
 const clickWhenWaiting = async (
   server: FakeNamespace,
   loginId = "L1",
-  heldFor = 0,
 ): Promise<void> => {
-  const deadline = Date.now() + 30_000;
-  while (!server.calls.some((call) => call.method === "CompleteTenantLogin")) {
-    if (Date.now() > deadline) {
-      throw new Error("CompleteTenantLogin never arrived");
-    }
-    await pause(50);
-  }
-  await pause(heldFor);
+  await server.called("CompleteTenantLogin");
   const res = await fetch(`${iamUrl(server)}/login/${loginId}`, {
     method: "POST",
   });
@@ -333,7 +328,7 @@ const clickWhenWaiting = async (
 
 describe("auth", () => {
   afterEach(async () => {
-    cleanupEnvs();
+    await cleanupEnvs();
     for (const server of namespaces.splice(0)) {
       await server.close();
     }
@@ -1482,9 +1477,9 @@ describe("auth", () => {
     expect(
       readdirSync(env.runtime).filter((f) => f.includes("creating")),
     ).toEqual([]);
-    // The create goes on to start a Keeper for the Sandbox logout deleted,
-    // which takes about ten seconds to give up.
-  }, 60_000);
+    // The create goes on to start a Keeper for the Sandbox logout deleted;
+    // it ends once that Keeper exits.
+  });
 
   it("auth logout interrupted while it waits keeps the login", async () => {
     // Given: a create still running
@@ -1712,18 +1707,21 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome("{}");
     mkdirSync(lockDir(home));
-    // When
-    const run = runCli(env, ["auth", "login", "fake", "--token"], {
+    // When: another command saves a slot, then lets go, once the login
+    // waits
+    const result = await runCli(env, ["auth", "login", "fake", "--token"], {
       input: "t0k\n",
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          writeFileSync(loginsFile(home), EVE);
+          rmSync(lockDir(home), { recursive: true });
+        }
+      },
     });
-    await pause(1500);
-    writeFileSync(loginsFile(home), EVE);
-    rmSync(lockDir(home), { recursive: true });
-    const result = await run;
     // Then
-    expect(result.stderr).toBe("Logged in to fake as ada.\n");
+    expect(result.stderr).toBe(`${LOCK_WAIT}Logged in to fake as ada.\n`);
     expect(result.exitCode).toBe(0);
     expect(readSaved(home)).toEqual(JSON.parse(BOTH));
     expect(existsSync(lockDir(home))).toBe(false);
@@ -1734,18 +1732,23 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome("{}");
     mkdirSync(lockDir(home));
-    // When
-    const run = runCli(env, ["auth", "login", "fake", "--token"], {
+    // When: another command saves a slot, then lets go, once the login
+    // waits
+    const result = await runCli(env, ["auth", "login", "fake", "--token"], {
       input: "t1k\n",
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          writeFileSync(loginsFile(home), ADA);
+          rmSync(lockDir(home), { recursive: true });
+        }
+      },
     });
-    await pause(1500);
-    writeFileSync(loginsFile(home), ADA);
-    rmSync(lockDir(home), { recursive: true });
-    const result = await run;
     // Then
-    expect(result.stderr).toBe("Logged in to fake as bob (replaced ada).\n");
+    expect(result.stderr).toBe(
+      `${LOCK_WAIT}Logged in to fake as bob (replaced ada).\n`,
+    );
     expect(result.exitCode).toBe(0);
     expect(readSaved(home)).toEqual({
       fake: {
@@ -1770,7 +1773,7 @@ describe("auth", () => {
     });
     // Then
     expect(result.stderr).toBe(
-      `Another proofbox command holds ${lockDir(home)}. Try again, or delete it if no other proofbox runs.\n`,
+      `${LOCK_WAIT}Another proofbox command holds ${lockDir(home)}. Try again, or delete it if no other proofbox runs.\n`,
     );
     expect(result.exitCode).toBe(125);
     expect(readFileSync(loginsFile(home), "utf8")).toBe(ADA);
@@ -1801,17 +1804,20 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome(ADA);
     mkdirSync(lockDir(home));
-    // When
-    const run = runCli(env, ["auth", "logout", "fake"], {
+    // When: another command saves a slot, then lets go, once the logout
+    // waits
+    const result = await runCli(env, ["auth", "logout", "fake"], {
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          writeFileSync(loginsFile(home), BOTH);
+          rmSync(lockDir(home), { recursive: true });
+        }
+      },
     });
-    await pause(1500);
-    writeFileSync(loginsFile(home), BOTH);
-    rmSync(lockDir(home), { recursive: true });
-    const result = await run;
     // Then
-    expect(result.stderr).toBe("Logged out of fake.\n");
+    expect(result.stderr).toBe(`${LOCK_WAIT}Logged out of fake.\n`);
     expect(result.exitCode).toBe(0);
     expect(readSaved(home)).toEqual(JSON.parse(EVE));
   });
@@ -1821,35 +1827,42 @@ describe("auth", () => {
     const env = makeEnv();
     const home = makeHome(ADA);
     mkdirSync(lockDir(home));
-    // When
+    // When: the lock goes once both logouts wait, so neither takes it
+    // before the other waits
+    let waiting = 0;
     const options = {
       set: { HOME: home },
       unset: ["PROOFBOX_FAKE_TOKEN"],
+      onStderr: (chunk: string) => {
+        if (chunk.includes(LOCK_WAIT)) {
+          waiting += 1;
+          if (waiting === 2) {
+            rmSync(lockDir(home), { recursive: true });
+          }
+        }
+      },
     };
-    const one = runCli(env, ["auth", "logout", "fake"], options);
-    const two = runCli(env, ["auth", "logout", "fake"], options);
-    await pause(1500);
-    rmSync(lockDir(home), { recursive: true });
-    const [first, second] = await Promise.all([one, two]);
+    const [first, second] = await Promise.all([
+      runCli(env, ["auth", "logout", "fake"], options),
+      runCli(env, ["auth", "logout", "fake"], options),
+    ]);
     // Then
     expect([first.stderr, second.stderr].sort()).toEqual([
-      "Logged out of fake.\n",
-      "No saved login for fake.\n",
+      `${LOCK_WAIT}Logged out of fake.\n`,
+      `${LOCK_WAIT}No saved login for fake.\n`,
     ]);
     expect(first.exitCode).toBe(0);
     expect(second.exitCode).toBe(0);
     expect(readSaved(home)).toEqual({});
   });
 
-  effectIt.effect(
+  effectIt.scoped(
     "logout lists Sandboxes before it takes the logins lock",
     () =>
       Effect.gen(function* () {
         // Given
-        const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-        trackTempDir(root);
-        const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-        trackTempDir(runtime);
+        const root = yield* scopedTempDir("proofbox-fake-");
+        const runtime = yield* scopedTempDir("proofbox-runtime-");
         const home = makeHome(ADA);
         const listing = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -1870,9 +1883,7 @@ describe("auth", () => {
           yield* Fiber.join(fiber);
           // Then
           const output = yield* CapturedOutput;
-          const stderr = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join(
-            "",
-          );
+          const stderr = Chunk.join(yield* Ref.get(output.err), "");
           expect(stderr).toBe("Logged out of fake.\n");
           expect(readSaved(home)).toEqual(JSON.parse(EVE));
         }).pipe(
@@ -2050,7 +2061,6 @@ describe("auth", () => {
         PROOFBOX_NS_REQUEST_TIMEOUT: "1s",
         PROOFBOX_OPEN: makeFakeOpen("true"),
       },
-      timeout: 20_000,
     });
     // Then
     expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
@@ -2059,26 +2069,59 @@ describe("auth", () => {
     });
   });
 
-  it("a held browser login outlasts the request limit", async () => {
-    // Given: the login page is clicked 2s after CompleteTenantLogin
-    // arrives; the request limit is 1s
-    const { env, ns, set } = await browserLogin({
-      open: "true",
-      extra: { PROOFBOX_NS_REQUEST_TIMEOUT: "1s" },
-    });
-    // When
-    const run = runCli(env, ["auth", "login", "namespace"], {
-      set,
-    });
-    await clickWhenWaiting(ns, "L1", 2_000);
-    const result = await run;
-    // Then
-    expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
-      stderr:
-        "Waiting for you to log in in the browser... (Ctrl+C to stop)\nLogged in to namespace as team-1.\n",
-      exitCode: 0,
-    });
-  });
+  effectIt.scoped("a held browser login outlasts the request limit", () =>
+    Effect.gen(function* () {
+      // Given: the fake holds CompleteTenantLogin until the login page is
+      // clicked; the request limit is 1s
+      const ns = yield* Effect.promise(() => fakeNamespaceSignin());
+      const home = makeHome();
+      const runtime = yield* scopedTempDir("proofbox-runtime-");
+      yield* Effect.gen(function* () {
+        // When: the clock moves 2s past the held call, then the page is
+        // clicked
+        const login = yield* Effect.fork(
+          loginToProvider({
+            provider: "namespace",
+            token: false,
+            region: Option.none(),
+          }),
+        );
+        yield* Effect.promise(() => ns.called("CompleteTenantLogin"));
+        yield* TestClock.adjust(Duration.seconds(2));
+        yield* Effect.promise(() => clickWhenWaiting(ns));
+        yield* Fiber.join(login);
+        // Then
+        const output = yield* CapturedOutput;
+        expect({
+          stderr: Chunk.join(yield* Ref.get(output.err), ""),
+          exitCode: yield* (yield* CliOutput).exitCode,
+        }).toEqual({
+          stderr:
+            "Waiting for you to log in in the browser... (Ctrl+C to stop)\nLogged in to namespace as team-1.\n",
+          exitCode: 0,
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            testOutput,
+            ProvidersLive.pipe(Layer.provide(NodeContext.layer)),
+          ),
+        ),
+        Effect.withConfigProvider(
+          ConfigProvider.fromMap(
+            new Map([
+              ["HOME", home],
+              ["PROOFBOX_RUNTIME_DIR", runtime],
+              ["PROOFBOX_NAMESPACE_IAM_URL", iamUrl(ns)],
+              ["PROOFBOX_NS_REQUEST_TIMEOUT", "1s"],
+              ["PROOFBOX_OPEN", makeFakeOpen("true")],
+            ]),
+          ),
+        ),
+        Effect.provide(NodeContext.layer),
+      );
+    }),
+  );
 
   it("a browser login with no browser prints the link and keeps waiting", async () => {
     // Given
@@ -2292,11 +2335,10 @@ describe("auth", () => {
     expect(readSaved(home)).toEqual({});
   });
 
-  effectIt.effect("the browser login waits 10 minutes by default", () =>
+  effectIt.scoped("the browser login waits 10 minutes by default", () =>
     Effect.gen(function* () {
       // Given
-      const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-      trackTempDir(root);
+      const root = yield* scopedTempDir("proofbox-fake-");
       const home = makeHome();
       const waiting = yield* Deferred.make<void>();
       const providers = browserProvider(
@@ -2316,11 +2358,11 @@ describe("auth", () => {
           }),
         );
         yield* Deferred.await(waiting);
-        yield* TestClock.adjust("9 minutes");
+        yield* TestClock.adjust(Duration.minutes(9));
         // Then
         const running = yield* Fiber.poll(fiber);
         expect(Option.isNone(running)).toBe(true);
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust(Duration.minutes(1));
         const error = yield* Fiber.join(fiber).pipe(Effect.flip);
         expect(error.message).toBe(
           "The browser login did not finish in 10m. Run: proofbox auth login slow",
@@ -2432,11 +2474,10 @@ describe("auth", () => {
       expiresAt: "1971-01-01T00:00:00.000Z",
     },
   ]) {
-    effectIt.effect(name, () =>
+    effectIt.scoped(name, () =>
       Effect.gen(function* () {
         // Given
-        const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-        trackTempDir(root);
+        const root = yield* scopedTempDir("proofbox-fake-");
         const home = makeHome(
           '{"robot":{"way":"browser","session":"s1","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}',
         );

@@ -1,87 +1,84 @@
-import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { it } from "@effect/vitest";
-import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
+import { Chunk, ConfigProvider, Effect, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { CliOutput } from "../src/cli-output.ts";
 import { createSandbox } from "../src/commands/create.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { type Provider, SandboxInfo } from "../src/provider.ts";
-import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
+import {
+  cleanupEnvs,
+  makeEnv,
+  makeSandbox,
+  runCli,
+  scopedTempDir,
+} from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
-const tempRoots: string[] = [];
-
 // A fake Sandbox of the given OS and size. A command raises its memory-kill
 // count with `echo 1 > ../memory-kills`, from the Sandbox's home folder.
-const layers = (os: "linux" | "macos" = "macos") => {
-  const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-  tempRoots.push(root);
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-  const size = os === "macos" ? { cpu: 4, ramGb: 7 } : { cpu: 4, ramGb: 8 };
-  const provider: Provider = {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [
-          { cpu: 4, ramGb: 7 },
-          { cpu: 6, ramGb: 14 },
-        ],
-        features: new Set(["desktop"]),
-      },
-    },
-    get: (name) =>
-      base
-        .get(name)
-        .pipe(Effect.map((info) => new SandboxInfo({ ...info, os, size }))),
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) => ({
-        ...connection,
-        info: new SandboxInfo({ ...connection.info, os, size }),
-      })),
-  };
-  // Its own runtime dir and no HOME: create marks itself nowhere real,
-  // and takes no logins lock in the developer's HOME.
-  const runtime = mkdtempSync(
-    join(
-      process.platform === "darwin" ? "/tmp" : tmpdir(),
-      "proofbox-runtime-",
-    ),
-  );
-  tempRoots.push(runtime);
-  return Layer.mergeAll(
-    Layer.setConfigProvider(
-      ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-    ),
-    testLayers(provider),
-  );
-};
+// Runs the effect on it; its folders go when the effect ends.
+const onFake =
+  (os: "linux" | "macos" = "macos") =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const root = yield* scopedTempDir("proofbox-fake-");
+      const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
+      const size = os === "macos" ? { cpu: 4, ramGb: 7 } : { cpu: 4, ramGb: 8 };
+      const provider: Provider = {
+        ...base,
+        offers: {
+          ...base.offers,
+          macos: {
+            sizes: [
+              { cpu: 4, ramGb: 7 },
+              { cpu: 6, ramGb: 14 },
+            ],
+            features: new Set(["desktop"]),
+          },
+        },
+        get: (name) =>
+          base
+            .get(name)
+            .pipe(Effect.map((info) => new SandboxInfo({ ...info, os, size }))),
+        connect: (sandbox) =>
+          Effect.map(base.connect(sandbox), (connection) => ({
+            ...connection,
+            info: new SandboxInfo({ ...connection.info, os, size }),
+          })),
+      };
+      // Its own runtime dir and no HOME: create marks itself nowhere real,
+      // and takes no logins lock in the developer's HOME.
+      const runtime = yield* scopedTempDir(
+        "proofbox-runtime-",
+        process.platform === "darwin" ? "/tmp" : tmpdir(),
+      );
+      return yield* effect.pipe(
+        Effect.withConfigProvider(
+          ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
+        ),
+        Effect.provide(testLayers(provider)),
+      );
+    }).pipe(Effect.scoped);
 
 const created = Effect.gen(function* () {
   yield* createSandbox({ os: "linux", provider: "fake" });
   const output = yield* CapturedOutput;
   const out = yield* Ref.get(output.out);
   yield* Ref.set(output.out, Chunk.empty());
-  return Chunk.toReadonlyArray(out).join("").trim();
+  return Chunk.join(out, "").trim();
 });
 
 const stderr = Effect.gen(function* () {
   const output = yield* CapturedOutput;
-  return Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+  return Chunk.join(yield* Ref.get(output.err), "");
 });
 
 describe("exec out of memory", () => {
-  afterEach(() => {
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
-    cleanupEnvs();
-  });
+  afterEach(cleanupEnvs);
 
   it("a command killed for memory through a Keeper on the fake Provider exits 122 and names the next size", async () => {
     // Given: a fake Sandbox, its Keeper started by create
@@ -115,7 +112,7 @@ describe("exec out of memory", () => {
         const output = yield* CliOutput;
         expect(yield* output.exitCode).toBe(0);
         expect(yield* stderr).not.toContain("ran out of memory");
-      }).pipe(Effect.provide(layers())),
+      }).pipe(onFake()),
   );
 
   it.effect(
@@ -137,7 +134,7 @@ describe("exec out of memory", () => {
         expect(yield* stderr).toContain(
           "Sandbox ran out of memory (4x7). Try --size 6x14.",
         );
-      }).pipe(Effect.provide(layers())),
+      }).pipe(onFake()),
   );
 
   it.effect(
@@ -154,6 +151,6 @@ describe("exec out of memory", () => {
         expect(yield* stderr).toContain(
           "Sandbox ran out of memory (4x8). Try --size 8x16.",
         );
-      }).pipe(Effect.provide(layers("linux"))),
+      }).pipe(onFake("linux")),
   );
 });

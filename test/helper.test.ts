@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { NodeContext } from "@effect/platform-node";
+import { FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import {
   Chunk,
@@ -8,6 +8,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  Queue,
   Ref,
   Stream,
   TestClock,
@@ -30,10 +31,10 @@ import { Progress } from "../src/progress.ts";
 import type { ExecEvent, Providers } from "../src/provider.ts";
 import type { Style } from "../src/style.ts";
 import { scopedTempDir } from "./support/cli.ts";
-import { sleepsNear } from "./support/clock.ts";
 import { fakeMac } from "./support/fake-mac.ts";
 import { noProgress, testLayers } from "./support/layers.ts";
 import { CapturedOutput } from "./support/output.ts";
+import { untilFile } from "./support/wait.ts";
 
 const PNG_HEAD = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -44,12 +45,14 @@ type Answer = (
 ) => Stream.Stream<ExecEvent, LinkDroppedError>;
 
 // A fake Sandbox that reports itself as a Mac with a desktop, whose exec
-// gives each helper call the answer `answer` returns, and counts the calls.
-const stubMac = (root: string, answer: Answer) => {
+// gives each helper call the answer `answer` returns, counts the calls,
+// and offers each call's number to `called` as it starts.
+const stubMac = (root: string, answer: Answer, called: Queue.Queue<number>) => {
   const calls = { exec: 0 };
   const mac = fakeMac(root, (command) =>
     Stream.suspend(() => {
       calls.exec += 1;
+      Queue.unsafeOffer(called, calls.exec);
       return answer(command);
     }),
   );
@@ -64,7 +67,8 @@ const macSandbox = (answer: Answer) =>
   Effect.gen(function* () {
     const root = yield* scopedTempDir("proofbox-fake-");
     const runtime = yield* scopedTempDir("proofbox-runtime-");
-    const { mac, calls } = stubMac(root, answer);
+    const called = yield* Queue.unbounded<number>();
+    const { mac, calls } = stubMac(root, answer, called);
     const info = yield* mac
       .create({
         os: "macos",
@@ -76,6 +80,7 @@ const macSandbox = (answer: Answer) =>
       id: `fake:${info.name}`,
       log: join(runtime, `fake-${info.name}.log`),
       calls,
+      called,
       provide: <A, E>(
         effect: Effect.Effect<
           A,
@@ -103,7 +108,7 @@ const macSandbox = (answer: Answer) =>
 const captured = (which: "out" | "err") =>
   Effect.gen(function* () {
     const output = yield* CapturedOutput;
-    return Chunk.toReadonlyArray(yield* Ref.get(output[which])).join("");
+    return Chunk.join(yield* Ref.get(output[which]), "");
   });
 
 const stdout = (bytes: Uint8Array): ExecEvent => ({ _tag: "Stdout", bytes });
@@ -125,10 +130,10 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(takeScreenshot(sandbox.id, out)),
           );
-          yield* sleepsNear(120_000);
-          yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
-          yield* TestClock.adjust("130 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(121));
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -150,16 +155,16 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(takeScreenshot(sandbox.id, out)),
           );
-          yield* sleepsNear(120_000);
-          yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
-          yield* TestClock.adjust("130 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(121));
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );
       // Then
-      expect(existsSync(out)).toBe(false);
-    }),
+      expect(yield* (yield* FileSystem.FileSystem).exists(out)).toBe(false);
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.scoped(
@@ -175,11 +180,11 @@ describe("Helper call time limits", () => {
             const fiber = yield* Effect.fork(
               Effect.flip(takeScreenshot(sandbox.id, out)),
             );
-            yield* sleepsNear(120_000);
-            yield* TestClock.adjust("121 seconds");
-            yield* sleepsNear(240_000);
+            yield* Queue.take(sandbox.called);
+            yield* TestClock.adjust(Duration.seconds(121));
+            yield* Queue.take(sandbox.called);
             const beforeSecondEnds = yield* captured("err");
-            yield* TestClock.adjust("130 seconds");
+            yield* TestClock.adjust(Duration.seconds(130));
             const error = yield* Fiber.join(fiber);
             return {
               beforeSecondEnds,
@@ -209,7 +214,7 @@ describe("Helper call time limits", () => {
         const sandbox = yield* macSandbox(() =>
           Stream.concat(
             Stream.fromEffect(
-              Effect.as(Effect.sleep("43 seconds"), stdout(PNG_HEAD)),
+              Effect.as(Effect.sleep(Duration.seconds(43)), stdout(PNG_HEAD)),
             ),
             Stream.make(exit(0)),
           ),
@@ -219,18 +224,19 @@ describe("Helper call time limits", () => {
         const err = yield* sandbox.provide(
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(takeScreenshot(sandbox.id, out));
-            yield* sleepsNear(43_000, 120_000);
-            yield* TestClock.adjust("44 seconds");
+            yield* Queue.take(sandbox.called);
+            yield* TestClock.adjust(Duration.seconds(44));
             yield* Fiber.join(fiber);
             return yield* captured("err");
           }),
         );
         // Then
-        expect({ err, png: new Uint8Array(readFileSync(out)) }).toEqual({
+        const png = yield* (yield* FileSystem.FileSystem).readFile(out);
+        expect({ err, png: new Uint8Array(png) }).toEqual({
           err: "",
           png: PNG_HEAD,
         });
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   type Needs =
@@ -300,9 +306,9 @@ describe("Helper call time limits", () => {
         const error = yield* sandbox.provide(
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(Effect.flip(run(sandbox.id)));
-            yield* sleepsNear(120_000);
-            yield* TestClock.adjust("121 seconds");
-            yield* TestClock.adjust("200 seconds");
+            yield* Queue.take(sandbox.called);
+            yield* TestClock.adjust(Duration.seconds(121));
+            yield* TestClock.adjust(Duration.seconds(200));
             return yield* Fiber.join(fiber);
           }),
         );
@@ -373,8 +379,8 @@ describe("Helper call time limits", () => {
               }),
             ),
           );
-          yield* sleepsNear(120_000);
-          yield* TestClock.adjust("122 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(122));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -408,8 +414,8 @@ describe("Helper call time limits", () => {
               }),
             ),
           );
-          yield* sleepsNear(145_000);
-          yield* TestClock.adjust("146 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(146));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -439,8 +445,8 @@ describe("Helper call time limits", () => {
               }),
             ),
           );
-          yield* sleepsNear(125_000);
-          yield* TestClock.adjust("126 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(126));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -474,8 +480,8 @@ describe("Helper call time limits", () => {
                 }),
               ),
             );
-            yield* sleepsNear(140_000);
-            yield* TestClock.adjust("141 seconds");
+            yield* Queue.take(sandbox.called);
+            yield* TestClock.adjust(Duration.seconds(141));
             return yield* Fiber.join(fiber);
           }),
         );
@@ -506,8 +512,8 @@ describe("Helper call time limits", () => {
                 }),
               ),
             );
-            yield* sleepsNear(120_000);
-            yield* TestClock.adjust("128 seconds");
+            yield* Queue.take(sandbox.called);
+            yield* TestClock.adjust(Duration.seconds(128));
             return yield* Fiber.join(fiber);
           }),
         );
@@ -524,7 +530,9 @@ describe("Helper call time limits", () => {
     Effect.gen(function* () {
       // Given: six letters at 25 s each
       const sandbox = yield* macSandbox(() =>
-        Stream.fromEffect(Effect.as(Effect.sleep("150 seconds"), exit(0))),
+        Stream.fromEffect(
+          Effect.as(Effect.sleep(Duration.seconds(150)), exit(0)),
+        ),
       );
       // When
       const err = yield* sandbox.provide(
@@ -538,8 +546,8 @@ describe("Helper call time limits", () => {
               typeMax: "200s",
             }),
           );
-          yield* sleepsNear(150_000);
-          yield* TestClock.adjust("151 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(151));
           yield* Fiber.join(fiber);
           return yield* captured("err");
         }),
@@ -566,7 +574,10 @@ describe("Helper call time limits", () => {
           Stream.concat(
             Stream.make(1, 2, 3, 4, 5).pipe(
               Stream.mapEffect(() =>
-                Effect.as(Effect.sleep("100 seconds"), stdout(PNG_HEAD)),
+                Effect.as(
+                  Effect.sleep(Duration.seconds(100)),
+                  stdout(PNG_HEAD),
+                ),
               ),
             ),
             Stream.make(exit(0)),
@@ -577,20 +588,24 @@ describe("Helper call time limits", () => {
         const err = yield* sandbox.provide(
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(fetchVideo(sandbox.id, dest));
+            yield* Queue.take(sandbox.called);
             for (let k = 1; k <= 5; k++) {
-              yield* sleepsNear(k * 100_000);
-              yield* TestClock.adjust("100 seconds");
+              // The bytes so far have reached the Caller, so its idle limit
+              // counts from the last chunk when the clock moves.
+              yield* untilFile(
+                `${dest}.part`,
+                (text) => (text?.length ?? 0) >= (k - 1) * PNG_HEAD.length,
+              );
+              yield* TestClock.adjust(Duration.seconds(100));
             }
             yield* Fiber.join(fiber);
             return yield* captured("err");
           }),
         );
         // Then
-        expect({ bytes: readFileSync(dest).length, err }).toEqual({
-          bytes: 40,
-          err: "",
-        });
-      }),
+        const video = yield* (yield* FileSystem.FileSystem).readFile(dest);
+        expect({ bytes: video.length, err }).toEqual({ bytes: 40, err: "" });
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   const stalledFetch = (dest: string) =>
@@ -601,10 +616,10 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(fetchVideo(sandbox.id, dest)),
           );
-          yield* sleepsNear(120_000);
-          yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
-          yield* TestClock.adjust("130 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(121));
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -631,7 +646,7 @@ describe("Helper call time limits", () => {
         Stream.concat(
           Stream.make(stdout(PNG_HEAD)),
           Stream.repeatEffect(
-            Effect.as(Effect.sleep("50 seconds"), {
+            Effect.as(Effect.sleep(Duration.seconds(50)), {
               _tag: "Stderr" as const,
               bytes: new TextEncoder().encode("still here\n"),
             }),
@@ -645,10 +660,10 @@ describe("Helper call time limits", () => {
           const fiber = yield* Effect.fork(
             Effect.flip(fetchVideo(sandbox.id, dest)),
           );
-          yield* sleepsNear(120_000);
-          yield* TestClock.adjust("121 seconds");
-          yield* sleepsNear(240_000);
-          yield* TestClock.adjust("130 seconds");
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(121));
+          yield* Queue.take(sandbox.called);
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -666,7 +681,8 @@ describe("Helper call time limits", () => {
       // When
       yield* stalledFetch(dest);
       // Then
-      expect(existsSync(`${dest}.part`)).toBe(false);
-    }),
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* fs.exists(`${dest}.part`)).toBe(false);
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 });

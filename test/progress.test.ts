@@ -2,6 +2,7 @@ import { it } from "@effect/vitest";
 import {
   Chunk,
   ConfigProvider,
+  Duration,
   Effect,
   Fiber,
   Layer,
@@ -43,9 +44,9 @@ describe("Progress", () => {
     return Effect.gen(function* () {
       const progress = yield* Progress;
       const fiber = yield* Effect.fork(
-        progress.step("booting", Effect.sleep("40 seconds")),
+        progress.step("booting", Effect.sleep(Duration.seconds(40))),
       );
-      yield* TestClock.adjust("1 second");
+      yield* TestClock.adjust(Duration.seconds(1));
       yield* Fiber.interrupt(fiber);
       const output = yield* CapturedOutput;
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).at(-1)).toBe(
@@ -61,9 +62,9 @@ describe("Progress", () => {
       return Effect.gen(function* () {
         const progress = yield* Progress;
         const fiber = yield* Effect.fork(
-          progress.step("booting", Effect.sleep("40 seconds")),
+          progress.step("booting", Effect.sleep(Duration.seconds(40))),
         );
-        yield* TestClock.adjust("40 seconds");
+        yield* TestClock.adjust(Duration.seconds(40));
         yield* Fiber.join(fiber);
         const output = yield* CapturedOutput;
         const chunks = Chunk.toReadonlyArray(yield* Ref.get(output.err));
@@ -81,13 +82,13 @@ describe("Progress", () => {
       const fiber = yield* Effect.fork(
         progress.step(
           "booting",
-          Effect.sleep("1 second").pipe(
+          Effect.sleep(Duration.seconds(1)).pipe(
             Effect.zipRight(progress.warn("disk is slow")),
-            Effect.zipRight(Effect.sleep("1 second")),
+            Effect.zipRight(Effect.sleep(Duration.seconds(1))),
           ),
         ),
       );
-      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust(Duration.seconds(2));
       yield* Fiber.join(fiber);
       const output = yield* CapturedOutput;
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err))).toContain(
@@ -124,9 +125,9 @@ describe("Progress", () => {
       return Effect.gen(function* () {
         const progress = yield* Progress;
         const fiber = yield* Effect.fork(
-          progress.step(label, Effect.sleep("1 second")),
+          progress.step(label, Effect.sleep(Duration.seconds(1))),
         );
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust(Duration.seconds(1));
         yield* Fiber.join(fiber);
         const output = yield* CapturedOutput;
         expect(Chunk.toReadonlyArray(yield* Ref.get(output.err))[0]).toBe(line);
@@ -141,15 +142,18 @@ describe("Progress", () => {
       yield* Effect.gen(function* () {
         const progress = yield* Progress;
         const fiber = yield* Effect.fork(
-          progress.step("creating fake Sandbox", Effect.sleep("1 second")),
+          progress.step(
+            "creating fake Sandbox",
+            Effect.sleep(Duration.seconds(1)),
+          ),
         );
-        yield* TestClock.adjust("0 millis");
+        yield* TestClock.adjust(Duration.zero);
         const output = yield* CapturedOutput;
         expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).at(-1)).toBe(
           "\r\u001b[2K⠋ creating fake Sandbox  0s",
         );
         yield* Ref.set(columns, 20);
-        yield* TestClock.adjust("80 millis");
+        yield* TestClock.adjust(Duration.millis(80));
         expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).at(-1)).toBe(
           "\r\u001b[2K⠙ creating fak…  0s",
         );
@@ -167,7 +171,7 @@ describe("Progress", () => {
       const progress = yield* Progress;
       yield* progress.note("Snapshot saved, Fingerprint abc");
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe(
         "\u001b[2m  Snapshot saved, Fingerprint abc\u001b[0m\n",
       );
     }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
@@ -178,7 +182,7 @@ describe("Progress", () => {
       const progress = yield* Progress;
       yield* progress.hint("make one: proofbox create --os linux");
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe(
         "\u001b[2m  make one: proofbox create --os linux\u001b[0m\n",
       );
     }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
@@ -189,7 +193,7 @@ describe("Progress", () => {
       const progress = yield* Progress;
       yield* progress.done("clicked 120,340");
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe(
         "\u001b[32m✔\u001b[0m clicked 120,340\n",
       );
     }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
@@ -201,9 +205,7 @@ describe("Progress", () => {
       yield* progress.done("clicked 120,340");
       yield* progress.hint("make one: proofbox create --os linux");
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
-        "",
-      );
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe("");
     }).pipe(withProgress(testOutput, [])),
   );
 
@@ -212,7 +214,7 @@ describe("Progress", () => {
       const progress = yield* Progress;
       yield* progress.warn("disk is slow");
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe(
         "\u001b[33m!\u001b[0m disk is slow\n",
       );
     }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
@@ -243,9 +245,7 @@ describe("Progress", () => {
       const progress = yield* Progress;
       yield* progress.step("booting", Effect.fail("no")).pipe(Effect.flip);
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
-        "✘ booting\n",
-      );
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe("✘ booting\n");
     }).pipe(
       withProgress(testOutput, [
         ["FORCE_COLOR", "1"],
@@ -260,12 +260,12 @@ describe("Progress", () => {
       Effect.gen(function* () {
         const progress = yield* Progress;
         const fiber = yield* Effect.fork(
-          progress.step("booting", Effect.sleep("40 seconds")),
+          progress.step("booting", Effect.sleep(Duration.seconds(40))),
         );
-        yield* TestClock.adjust("40 seconds");
+        yield* TestClock.adjust(Duration.seconds(40));
         yield* Fiber.join(fiber);
         const output = yield* CapturedOutput;
-        expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
+        expect(Chunk.join(yield* Ref.get(output.err), "")).toBe(
           "  still booting (15 s)\n  still booting (30 s)\n✔ booting  40s\n",
         );
       }).pipe(
@@ -299,7 +299,7 @@ describe("Progress", () => {
       const progress = yield* Progress;
       yield* progress.step("booting", Effect.void);
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe(
         "\u001b[32m✔\u001b[0m booting  \u001b[2m0s\u001b[0m\n",
       );
     }).pipe(
@@ -315,12 +315,12 @@ describe("Progress", () => {
     return Effect.gen(function* () {
       const progress = yield* Progress;
       const fiber = yield* Effect.fork(
-        progress.step("booting", Effect.sleep("40 seconds")),
+        progress.step("booting", Effect.sleep(Duration.seconds(40))),
       );
-      yield* TestClock.adjust("40 seconds");
+      yield* TestClock.adjust(Duration.seconds(40));
       yield* Fiber.join(fiber);
       const output = yield* CapturedOutput;
-      expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
+      expect(Chunk.join(yield* Ref.get(output.err), "")).toBe(
         "proofbox: booting\nproofbox: still booting (15 s)\nproofbox: still booting (30 s)\n",
       );
     }).pipe(withProgress(terminal, [["TERM", "dumb"]]));
@@ -331,13 +331,13 @@ describe("Progress", () => {
       // Given
       const progress = yield* Progress;
       const fiber = yield* Effect.fork(
-        progress.step("booting", Effect.sleep("40 seconds")),
+        progress.step("booting", Effect.sleep(Duration.seconds(40))),
       );
       // When
-      yield* TestClock.adjust("40 seconds");
+      yield* TestClock.adjust(Duration.seconds(40));
       yield* Fiber.join(fiber);
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       // Then
       expect(err).toBe(
         "proofbox: booting\nproofbox: still booting (15 s)\nproofbox: still booting (30 s)\n",

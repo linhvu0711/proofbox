@@ -39,7 +39,7 @@ const config = (server: FakeNamespace) =>
 
 describe("Namespace API", () => {
   afterEach(async () => {
-    cleanupEnvs();
+    await cleanupEnvs();
     for (const server of servers.splice(0)) {
       await server.close();
     }

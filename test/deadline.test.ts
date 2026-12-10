@@ -1,16 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { it } from "@effect/vitest";
-import {
-  Chunk,
-  ConfigProvider,
-  Duration,
-  Effect,
-  Layer,
-  Option,
-  Ref,
-} from "effect";
+import { Chunk, ConfigProvider, Duration, Effect, Option, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import {
@@ -24,36 +15,35 @@ import {
 } from "../src/deadline.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { Providers } from "../src/provider.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, runCli, scopedTempDir } from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
-const tempRoots: string[] = [];
-const layers = () => {
-  // Its own runtime dir and no HOME: create marks itself nowhere real,
-  // and takes no logins lock in the developer's HOME.
-  const runtime = mkdtempSync(
-    join(
-      process.platform === "darwin" ? "/tmp" : tmpdir(),
+// Runs the effect on a fake Provider; its folders go when the effect ends.
+const onFake = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    // Its own runtime dir and no HOME: create marks itself nowhere real,
+    // and takes no logins lock in the developer's HOME.
+    const runtime = yield* scopedTempDir(
       "proofbox-runtime-",
-    ),
-  );
-  tempRoots.push(runtime);
-  const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-  tempRoots.push(root);
-  return Layer.mergeAll(
-    Layer.setConfigProvider(
-      ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-    ),
-    testLayers(makeFakeProvider({ fs: nodeFs, root, watch: "none" })),
-  );
-};
+      process.platform === "darwin" ? "/tmp" : tmpdir(),
+    );
+    const root = yield* scopedTempDir("proofbox-fake-");
+    return yield* effect.pipe(
+      Effect.withConfigProvider(
+        ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
+      ),
+      Effect.provide(
+        testLayers(makeFakeProvider({ fs: nodeFs, root, watch: "none" })),
+      ),
+    );
+  }).pipe(Effect.scoped);
 
 const sandboxName = Effect.gen(function* () {
   const output = yield* CapturedOutput;
   const out = yield* Ref.get(output.out);
-  return Chunk.toReadonlyArray(out).join("").trim().replace("fake:", "");
+  return Chunk.join(out, "").trim().replace("fake:", "");
 });
 
 const fake = Effect.flatMap(Providers, (providers) => {
@@ -64,12 +54,7 @@ const fake = Effect.flatMap(Providers, (providers) => {
 });
 
 describe("Deadline", () => {
-  afterEach(() => {
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
-    cleanupEnvs();
-  });
+  afterEach(cleanupEnvs);
 
   it("nextDeadline adds the idle time", () => {
     // Given: now, idle 15 minutes, max life at 13:00
@@ -178,7 +163,7 @@ describe("Deadline", () => {
       // Then
       expect(info.deadline.toISOString()).toBe("1970-01-01T00:15:00.000Z");
       expect(info.maxLifeAt.toISOString()).toBe("1970-01-01T03:00:00.000Z");
-    }).pipe(Effect.provide(layers())),
+    }).pipe(onFake),
   );
 
   it("a bad --idle is refused", async () => {

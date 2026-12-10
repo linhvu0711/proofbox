@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, ConfigProvider, Effect, Layer, Ref, Stream } from "effect";
@@ -99,7 +100,10 @@ const grownFolder = Effect.gen(function* () {
     committed: { "a.txt": "a\n", "big.bin": "x".repeat(500_000) },
   });
   const files = yield* readWorkFolder(folder, 1_000_000);
-  writeFileSync(join(folder, "big.bin"), "x".repeat(5_000_000));
+  yield* (yield* FileSystem.FileSystem).writeFileString(
+    join(folder, "big.bin"),
+    "x".repeat(5_000_000),
+  );
   return { folder, files };
 });
 
@@ -412,7 +416,7 @@ describe("upload", () => {
         "code" in error &&
         error.code === "EILSEQ"
       ) {
-        ctx.skip("the file system refuses a name that is not UTF-8");
+        ctx.skip("#34: the file system refuses a name that is not UTF-8");
       }
       throw error;
     }
@@ -589,9 +593,13 @@ describe("upload", () => {
           runCli(env, ["upload", id, folder]),
         );
         expect(first.exitCode).toBe(0);
-        writeFileSync(join(folder, "big.bin"), "x".repeat(500_000));
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(join(folder, "big.bin"), "x".repeat(500_000));
         const files = yield* readWorkFolder(folder, 1_000_000);
-        writeFileSync(join(folder, "big.bin"), "x".repeat(5_000_000));
+        yield* fs.writeFileString(
+          join(folder, "big.bin"),
+          "x".repeat(5_000_000),
+        );
         yield* Effect.flip(
           sendWorkFolder(id, folder, files, 1_000_000).pipe(
             Effect.provide(uploadLayers(env, "socket")),
@@ -619,9 +627,7 @@ describe("upload", () => {
         const error = yield* Effect.gen(function* () {
           yield* createSandbox({ os: "linux", provider: "fake" });
           const output = yield* CapturedOutput;
-          const id = Chunk.toReadonlyArray(yield* Ref.get(output.out))
-            .join("")
-            .trim();
+          const id = Chunk.join(yield* Ref.get(output.out), "").trim();
           const { folder, files } = yield* grownFolder;
           // When
           return yield* Effect.flip(
@@ -666,9 +672,7 @@ describe("upload", () => {
         const error = yield* Effect.gen(function* () {
           yield* createSandbox({ os: "linux", provider: "fake" });
           const output = yield* CapturedOutput;
-          const id = Chunk.toReadonlyArray(yield* Ref.get(output.out))
-            .join("")
-            .trim();
+          const id = Chunk.join(yield* Ref.get(output.out), "").trim();
           const folder = makeGitFolder({ committed: { "a.txt": "a\n" } });
           const files = yield* readWorkFolder(folder, 1_000_000);
           // When

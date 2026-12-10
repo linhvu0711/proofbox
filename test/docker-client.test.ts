@@ -1,18 +1,9 @@
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Command, CommandExecutor } from "@effect/platform";
+import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, Effect, Stream } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 import {
   type DockerClient,
   type DockerExecResult,
@@ -21,9 +12,9 @@ import {
 } from "../src/docker/docker-client.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { linkDockerHost } from "../src/namespace/link-docker.ts";
-import { cleanupEnvs, trackTempDir } from "./support/cli.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import {
-  type fakeSshMaster,
+  type FakeSsh,
   inSandbox,
   openKeeperLink,
   tempSshMaster,
@@ -32,12 +23,12 @@ import {
 // A docker client over a Keeper link whose master dropped after its first
 // run, on `fake`'s ssh.
 const droppedLinkDocker = Effect.fn("dockerClient.droppedLinkDocker")(
-  function* (dir: string, fake: ReturnType<typeof fakeSshMaster>) {
+  function* (dir: string, fake: FakeSsh) {
     const { link } = yield* openKeeperLink(fake, [
       { id: "abc123def4567", labels: {} },
     ]);
     yield* link.run("true");
-    rmSync(join(dir, "alive"));
+    yield* (yield* FileSystem.FileSystem).remove(join(dir, "alive"));
     return makeDockerClient(
       yield* CommandExecutor.CommandExecutor,
       linkDockerHost(link),
@@ -84,10 +75,6 @@ const packFails = Effect.fn("dockerClientTest.packFails")(function* (
 });
 
 describe("Docker client over a Namespace link", () => {
-  afterEach(() => {
-    cleanupEnvs();
-  });
-
   it.live(
     "a docker exec over a dropped Keeper link opens a new master first",
     () => {
@@ -102,13 +89,13 @@ describe("Docker client over a Namespace link", () => {
           );
           // Then
           expect({
-            masterStarts: fake.masterStarts(),
+            masterStarts: yield* fake.masterStarts,
             events: Chunk.toReadonlyArray(events).map((event) =>
               event._tag === "Exit"
                 ? { _tag: event._tag, code: event.code }
                 : {
                     _tag: event._tag,
-                    text: Buffer.from(event.bytes).toString("utf8"),
+                    text: new TextDecoder().decode(event.bytes),
                   },
             ),
           }).toEqual({
@@ -123,12 +110,14 @@ describe("Docker client over a Namespace link", () => {
     },
   );
 
-  it.live("a build over a dropped Keeper link opens a new master first", () => {
-    const folder = mkdtempSync(join(tmpdir(), "proofbox-build-"));
-    trackTempDir(folder);
-    writeFileSync(join(folder, "Dockerfile"), "FROM scratch\n");
-    return inSandbox(() =>
+  it.live("a build over a dropped Keeper link opens a new master first", () =>
+    inSandbox(() =>
       Effect.gen(function* () {
+        const folder = yield* scopedTempDir("proofbox-build-");
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          join(folder, "Dockerfile"),
+          "FROM scratch\n",
+        );
         const { dir, fake } = yield* tempSshMaster();
         // Given: a Keeper link whose master dropped after its first run
         const docker = yield* droppedLinkDocker(dir, fake);
@@ -139,10 +128,10 @@ describe("Docker client over a Namespace link", () => {
           buildArgs: {},
         });
         // Then
-        expect(fake.masterStarts()).toBe(2);
+        expect(yield* fake.masterStarts).toBe(2);
       }),
-    );
-  });
+    ),
+  );
 });
 
 describe("Docker client build", () => {
@@ -170,16 +159,16 @@ describe("Docker client build", () => {
     }),
   });
 
-  it.live("a build with TAPE set sends the folder to Docker", () => {
-    const parent = mkdtempSync(join(tmpdir(), "proofbox-build-"));
-    trackTempDir(parent);
-    const folder = join(parent, "context");
-    mkdirSync(folder);
-    writeFileSync(join(folder, "Dockerfile"), "FROM scratch\n");
-    const archive = join(parent, "work.tar");
-    writeFileSync(archive, "keep");
-    const received = { bytes: 0 };
-    return Effect.gen(function* () {
+  it.scopedLive("a build with TAPE set sends the folder to Docker", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const parent = yield* scopedTempDir("proofbox-build-");
+      const folder = join(parent, "context");
+      yield* fs.makeDirectory(folder);
+      yield* fs.writeFileString(join(folder, "Dockerfile"), "FROM scratch\n");
+      const archive = join(parent, "work.tar");
+      yield* fs.writeFileString(archive, "keep");
+      const received = { bytes: 0 };
       // Given: every command the client starts has TAPE set to an archive
       const executor = yield* CommandExecutor.CommandExecutor;
       const docker = makeDockerClient(
@@ -197,29 +186,38 @@ describe("Docker client build", () => {
       // Then
       expect({
         sent: received.bytes > 0,
-        archive: readFileSync(archive, "utf8"),
+        archive: yield* fs.readFileString(archive),
       }).toEqual({ sent: true, archive: "keep" });
-    }).pipe(Effect.provide(NodeContext.layer));
-  });
+    }).pipe(Effect.provide(NodeContext.layer)),
+  );
 
-  // Root reads a mode 000 folder, so tar writes no errors there.
-  it.live.skipIf(process.getuid?.() === 0)(
+  // #274: root reads a mode 000 folder, so tar writes no errors there.
+  it.scopedLive.skipIf(process.getuid?.() === 0)(
     "a build whose folder tar writes many errors reports the tar",
-    () => {
-      const parent = mkdtempSync(join(tmpdir(), "proofbox-build-"));
-      trackTempDir(parent);
-      const folder = join(parent, "context");
-      mkdirSync(folder);
-      // Each unreadable folder is one tar error line; 3000 lines are more
-      // than a pipe holds.
-      const locked = Array.from({ length: 3000 }, (_, index) =>
-        join(folder, String(index).padStart(200, "d")),
-      );
-      for (const path of locked) {
-        mkdirSync(path);
-        chmodSync(path, 0o000);
-      }
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const parent = yield* scopedTempDir("proofbox-build-");
+        const folder = join(parent, "context");
+        yield* fs.makeDirectory(folder);
+        // Each unreadable folder is one tar error line; 3000 lines are more
+        // than a pipe holds. They are readable again before the temp folder
+        // goes.
+        const locked = Array.from({ length: 3000 }, (_, index) =>
+          join(folder, String(index).padStart(200, "d")),
+        );
+        yield* Effect.acquireRelease(
+          Effect.forEach(
+            locked,
+            (path) =>
+              Effect.zipRight(fs.makeDirectory(path), fs.chmod(path, 0o000)),
+            { discard: true },
+          ),
+          () =>
+            Effect.forEach(locked, (path) => fs.chmod(path, 0o700), {
+              discard: true,
+            }).pipe(Effect.orDie),
+        );
         // Given
         const docker = makeDockerClient(
           yield* CommandExecutor.CommandExecutor,
@@ -229,37 +227,26 @@ describe("Docker client build", () => {
         const failed = yield* packFails(docker, folder);
         // Then
         expect(failed).toEqual({ _tag: "ProviderError", packs: true });
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            for (const path of locked) {
-              chmodSync(path, 0o700);
-            }
-          }),
-        ),
-        Effect.provide(NodeContext.layer),
-      );
-    },
-    20_000,
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.live("a build whose folder tar fails reports the tar", () => {
-    const parent = mkdtempSync(join(tmpdir(), "proofbox-build-"));
-    trackTempDir(parent);
-    const folder = join(parent, "missing");
-    const host = readingHost({ bytes: 0 });
-    return Effect.gen(function* () {
-      // Given
-      const docker = makeDockerClient(
-        yield* CommandExecutor.CommandExecutor,
-        host,
-      );
-      // When
-      const failed = yield* packFails(docker, folder);
-      // Then
-      expect(failed).toEqual({ _tag: "ProviderError", packs: true });
-    }).pipe(Effect.provide(NodeContext.layer));
-  });
+  it.scopedLive("a build whose folder tar fails reports the tar", () =>
+    Effect.flatMap(scopedTempDir("proofbox-build-"), (parent) => {
+      const folder = join(parent, "missing");
+      const host = readingHost({ bytes: 0 });
+      return Effect.gen(function* () {
+        // Given
+        const docker = makeDockerClient(
+          yield* CommandExecutor.CommandExecutor,
+          host,
+        );
+        // When
+        const failed = yield* packFails(docker, folder);
+        // Then
+        expect(failed).toEqual({ _tag: "ProviderError", packs: true });
+      }).pipe(Effect.provide(NodeContext.layer));
+    }),
+  );
 });
 
 describe("Docker client pull", () => {

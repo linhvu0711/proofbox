@@ -1,19 +1,9 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Command, CommandExecutor } from "@effect/platform";
+import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, Effect, Fiber, Stream, TestClock } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { Chunk, Duration, Effect, Fiber, Ref, Stream, TestClock } from "effect";
+import { describe, expect } from "vitest";
 import {
   CHECKS_START,
   type ChecksShell,
@@ -27,14 +17,7 @@ import {
   SandboxInfo,
 } from "../src/provider.ts";
 import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
-
-const tempRoots: string[] = [];
-
-afterEach(() => {
-  for (const root of tempRoots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+import { scopedTempDir } from "./support/cli.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const err = (text: string): ExecEvent => ({
@@ -78,13 +61,16 @@ const localSandbox = (
 ) =>
   Effect.gen(function* () {
     const executor = yield* CommandExecutor.CommandExecutor;
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-checks-"));
-    tempRoots.push(dir);
-    mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "bin", "date"), "#!/bin/sh\necho 1000\n");
-    chmodSync(join(dir, "bin", "date"), 0o755);
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* scopedTempDir("proofbox-checks-");
+    yield* fs.makeDirectory(join(dir, "bin"));
+    yield* fs.writeFileString(
+      join(dir, "bin", "date"),
+      "#!/bin/sh\necho 1000\n",
+    );
+    yield* fs.chmod(join(dir, "bin", "date"), 0o755);
     const info = infoWith(options.maxLifeAt ?? new Date(10_800_000));
-    const extended: Array<string> = [];
+    const extended = yield* Ref.make<ReadonlyArray<string>>([]);
     const shell: ChecksShell = {
       push: options.push ?? "printf '%s\\n' \"$d\" >> pushes",
       kills: "cat kills",
@@ -94,9 +80,7 @@ const localSandbox = (
       info,
       get: Effect.succeed(info),
       extend: (deadline) =>
-        Effect.sync(() => {
-          extended.push(deadline.toISOString());
-        }),
+        Ref.update(extended, (all) => [...all, deadline.toISOString()]),
       transport: {
         shell,
         call: (argv, callOptions) =>
@@ -124,35 +108,34 @@ const localSandbox = (
 const scriptedSandbox = (
   events: Stream.Stream<ExecEvent>,
   extend?: (deadline: Date) => Effect.Effect<void, ProviderError>,
-) => {
-  const info = infoWith(new Date(10_800_000));
-  const extended: Array<string> = [];
-  const connection: Connection = {
-    info,
-    get: Effect.succeed(info),
-    extend:
-      extend ??
-      ((deadline) =>
-        Effect.sync(() => {
-          extended.push(deadline.toISOString());
-        })),
-    transport: {
-      shell: { push: ":", kills: "echo 0", run: '"$@"' },
-      call: () => events,
-      gone: () => gone(),
-      fail: (reason) => fail(reason),
-    },
-  };
-  return { connection, extended };
-};
+) =>
+  Effect.gen(function* () {
+    const info = infoWith(new Date(10_800_000));
+    const extended = yield* Ref.make<ReadonlyArray<string>>([]);
+    const connection: Connection = {
+      info,
+      get: Effect.succeed(info),
+      extend:
+        extend ??
+        ((deadline) =>
+          Ref.update(extended, (all) => [...all, deadline.toISOString()])),
+      transport: {
+        shell: { push: ":", kills: "echo 0", run: '"$@"' },
+        call: () => events,
+        gone: () => gone(),
+        fail: (reason) => fail(reason),
+      },
+    };
+    return { connection, extended };
+  });
 
 // A command that runs for 11 minutes on the test clock.
 const longRun = Stream.fromEffect(
-  Effect.as(Effect.sleep("11 minutes"), exit(0)),
+  Effect.as(Effect.sleep(Duration.minutes(11)), exit(0)),
 );
 
 describe("command run", () => {
-  it.effect(
+  it.scoped(
     "a command pushes the Deadline by the idle time before and after it",
     () =>
       Effect.gen(function* () {
@@ -161,26 +144,28 @@ describe("command run", () => {
         // When
         yield* Stream.runDrain(runCommand(sandbox.connection, ["true"]));
         // Then
-        expect(readFileSync(join(sandbox.dir, "pushes"), "utf8")).toBe(
+        const fs = yield* FileSystem.FileSystem;
+        expect(yield* fs.readFileString(join(sandbox.dir, "pushes"))).toBe(
           "1900\n1900\n",
         );
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a command never pushes the Deadline past Max life", () =>
+  it.scoped("a command never pushes the Deadline past Max life", () =>
     Effect.gen(function* () {
       // Given: Max life 60 s from now
       const sandbox = yield* localSandbox({ maxLifeAt: new Date(60_000) });
       // When
       yield* Stream.runDrain(runCommand(sandbox.connection, ["true"]));
       // Then
-      expect(readFileSync(join(sandbox.dir, "pushes"), "utf8")).toBe(
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* fs.readFileString(join(sandbox.dir, "pushes"))).toBe(
         "1060\n1060\n",
       );
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect(
+  it.scoped(
     "a command's output and exit code pass through, with the kill counts on Exit",
     () =>
       Effect.gen(function* () {
@@ -213,7 +198,7 @@ describe("command run", () => {
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a memory kill during the command lands on its Exit", () =>
+  it.scoped("a memory kill during the command lands on its Exit", () =>
     Effect.gen(function* () {
       // Given
       const sandbox = yield* localSandbox();
@@ -230,7 +215,7 @@ describe("command run", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a failed Deadline push before the command stops it", () =>
+  it.scoped("a failed Deadline push before the command stops it", () =>
     Effect.gen(function* () {
       // Given: a push that fails
       const sandbox = yield* localSandbox({
@@ -241,9 +226,10 @@ describe("command run", () => {
         runCommand(sandbox.connection, ["touch", "ran"]),
       ).pipe(Effect.flip);
       // Then: the command never ran
+      const fs = yield* FileSystem.FileSystem;
       expect({
         message: error.message,
-        ran: existsSync(join(sandbox.dir, "ran")),
+        ran: yield* fs.exists(join(sandbox.dir, "ran")),
       }).toEqual({
         message:
           "Provider fake failed: could not write the Deadline: disk full",
@@ -252,7 +238,7 @@ describe("command run", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a failed Deadline push after the command ends the run", () =>
+  it.scoped("a failed Deadline push after the command ends the run", () =>
     Effect.gen(function* () {
       // Given: the first push writes, the second fails
       const sandbox = yield* localSandbox({
@@ -281,7 +267,7 @@ describe("command run", () => {
   it.effect("a trailer split over two chunks is still cut", () =>
     Effect.gen(function* () {
       // Given
-      const sandbox = scriptedSandbox(
+      const sandbox = yield* scriptedSandbox(
         Stream.make(
           err(CHECKS_START),
           err(`err${checksTrailer(0, 1).slice(0, 8)}`),
@@ -304,7 +290,7 @@ describe("command run", () => {
     () =>
       Effect.gen(function* () {
         // Given
-        const sandbox = scriptedSandbox(
+        const sandbox = yield* scriptedSandbox(
           Stream.make(
             err(
               "Error response from daemon: No such container: proofbox-abc123\n",
@@ -328,7 +314,7 @@ describe("command run", () => {
   it.effect("a runtime warning before the start mark reaches the Caller", () =>
     Effect.gen(function* () {
       // Given
-      const sandbox = scriptedSandbox(
+      const sandbox = yield* scriptedSandbox(
         Stream.make(
           err(`warning: x\n${CHECKS_START.slice(0, 5)}`),
           err(CHECKS_START.slice(5) + checksTrailer(0, 0)),
@@ -348,7 +334,7 @@ describe("command run", () => {
   it.effect("other text before the start mark passes through", () =>
     Effect.gen(function* () {
       // Given
-      const sandbox = scriptedSandbox(
+      const sandbox = yield* scriptedSandbox(
         Stream.make(err("sh: not found\n"), exit(126)),
       );
       // When
@@ -367,7 +353,7 @@ describe("command run", () => {
       Effect.gen(function* () {
         // Given
         const trailer = pushFailedTrailer("mv: cannot move");
-        const sandbox = scriptedSandbox(
+        const sandbox = yield* scriptedSandbox(
           Stream.make(
             err(CHECKS_START),
             err(trailer.slice(0, 6)),
@@ -391,14 +377,14 @@ describe("command run", () => {
     () =>
       Effect.gen(function* () {
         // Given: a command that runs 11 minutes
-        const sandbox = scriptedSandbox(longRun);
+        const sandbox = yield* scriptedSandbox(longRun);
         // When
         yield* Effect.fork(
           Stream.runDrain(runCommand(sandbox.connection, ["true"])),
         );
-        yield* TestClock.adjust("10 minutes");
+        yield* TestClock.adjust(Duration.minutes(10));
         // Then
-        expect(sandbox.extended).toEqual([
+        expect(yield* Ref.get(sandbox.extended)).toEqual([
           "1970-01-01T00:20:00.000Z",
           "1970-01-01T00:25:00.000Z",
         ]);
@@ -408,22 +394,22 @@ describe("command run", () => {
   it.effect("an interrupted command stops its running push", () =>
     Effect.gen(function* () {
       // Given: a command that runs 11 minutes
-      const sandbox = scriptedSandbox(longRun);
+      const sandbox = yield* scriptedSandbox(longRun);
       const running = yield* Effect.fork(
         Stream.runDrain(runCommand(sandbox.connection, ["true"])),
       );
       // When: the Caller leaves
       yield* Fiber.interrupt(running);
-      yield* TestClock.adjust("20 minutes");
+      yield* TestClock.adjust(Duration.minutes(20));
       // Then
-      expect(sandbox.extended).toEqual([]);
+      expect(yield* Ref.get(sandbox.extended)).toEqual([]);
     }),
   );
 
   it.effect("a failed running push ends the command", () =>
     Effect.gen(function* () {
       // Given: a command that runs 11 minutes, and a push that fails
-      const sandbox = scriptedSandbox(longRun, () =>
+      const sandbox = yield* scriptedSandbox(longRun, () =>
         Effect.fail(fail("disk full")),
       );
       // When
@@ -432,7 +418,7 @@ describe("command run", () => {
           Effect.flip,
         ),
       );
-      yield* TestClock.adjust("5 minutes");
+      yield* TestClock.adjust(Duration.minutes(5));
       const error = yield* Fiber.join(running);
       // Then
       expect(error.message).toBe("Provider fake failed: disk full");
@@ -444,7 +430,7 @@ describe("command run", () => {
     () =>
       Effect.gen(function* () {
         // Given: a transport that logs each host push and the command itself
-        const log: Array<string> = [];
+        const log = yield* Ref.make<ReadonlyArray<string>>([]);
         const info = infoWith(new Date(10_800_000));
         const connection: Connection = {
           info,
@@ -454,7 +440,7 @@ describe("command run", () => {
             shell: { push: ":", kills: "echo 0", run: '"$@"' },
             call: () =>
               Stream.concat(
-                Stream.execute(Effect.sync(() => log.push("command"))),
+                Stream.execute(Ref.update(log, (all) => [...all, "command"])),
                 Stream.make(
                   err(CHECKS_START),
                   err(checksTrailer(0, 0)),
@@ -464,15 +450,16 @@ describe("command run", () => {
             gone: () => gone(),
             fail: (reason) => fail(reason),
             pushHost: (deadline) =>
-              Effect.sync(() => {
-                log.push(`host ${deadline.toISOString()}`);
-              }),
+              Ref.update(log, (all) => [
+                ...all,
+                `host ${deadline.toISOString()}`,
+              ]),
           },
         };
         // When
         yield* Stream.runDrain(runCommand(connection, ["true"]));
         // Then
-        expect(log).toEqual([
+        expect(yield* Ref.get(log)).toEqual([
           "host 1970-01-01T00:15:00.000Z",
           "command",
           "host 1970-01-01T00:15:00.000Z",

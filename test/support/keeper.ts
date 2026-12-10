@@ -1,16 +1,13 @@
 import { NodeContext } from "@effect/platform-node";
-import { Effect, Layer, TestServices } from "effect";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import { runKeeper } from "../../src/keeper/keeper.ts";
 import { KeeperClient } from "../../src/keeper/keeper-client.ts";
-import { keeperAnswers } from "../../src/keeper/lifecycle.ts";
-import { keeperPaths } from "../../src/keeper/paths.ts";
 import { Progress } from "../../src/progress.ts";
 import {
   type Provider,
   type ProviderEntry,
   Providers,
 } from "../../src/provider.ts";
-import { fileStem, resolveSandboxId } from "../../src/sandbox-id.ts";
 import { testOutput } from "./output.ts";
 import { providerEntry } from "./providers.ts";
 
@@ -34,39 +31,27 @@ export const keeperClientLayers = (provider: Provider) =>
   );
 
 // Runs the Keeper of Sandbox `id` in this process, in the test's scope,
-// and waits until its socket answers. Gives the layers of
+// and waits until its socket listens. Gives the layers of
 // `keeperClientLayers`. Needs PROOFBOX_RUNTIME_DIR in the config.
-export const startKeeper = (id: string, provider: Provider) =>
-  Effect.gen(function* () {
-    const providers = Layer.succeed(
-      Providers,
-      new Map<string, ProviderEntry>([
-        [provider.name, providerEntry(provider)],
-      ]),
-    );
-    yield* Effect.forkScoped(
-      runKeeper(id).pipe(
-        Effect.provide(Layer.merge(providers, NodeContext.layer)),
-      ),
-    );
-    const resolved = yield* resolveSandboxId(
-      id,
-      new Map([[provider.name, providerEntry(provider)]]),
-    );
-    const socket = (yield* keeperPaths({
-      provider: resolved.prefix,
-      name: fileStem(resolved),
-    }).pipe(Effect.provide(NodeContext.layer))).socket;
-    for (let i = 0; i < 250 && !(yield* keeperAnswers(socket)); i++) {
-      yield* TestServices.provideLive(Effect.sleep("20 millis"));
-    }
-    return keeperClientLayers(provider);
-  });
-
-// Waits, on the real clock, until `check` holds or about 5 s pass.
-export const eventually = (check: Effect.Effect<boolean>) =>
-  Effect.gen(function* () {
-    for (let i = 0; i < 250 && !(yield* check); i++) {
-      yield* TestServices.provideLive(Effect.sleep("20 millis"));
-    }
-  });
+export const startKeeper = Effect.fn("keeper.startKeeper")(function* (
+  id: string,
+  provider: Provider,
+) {
+  const providers = Layer.succeed(
+    Providers,
+    new Map<string, ProviderEntry>([[provider.name, providerEntry(provider)]]),
+  );
+  const listening = yield* Deferred.make<void>();
+  const keeper = yield* Effect.forkScoped(
+    runKeeper(id, undefined, listening).pipe(
+      Effect.provide(Layer.merge(providers, NodeContext.layer)),
+    ),
+  );
+  yield* Effect.raceFirst(
+    Deferred.await(listening),
+    Fiber.join(keeper).pipe(
+      Effect.zipRight(Effect.die("the Keeper ended before it listened")),
+    ),
+  );
+  return keeperClientLayers(provider);
+});

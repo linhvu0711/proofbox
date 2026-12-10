@@ -19,13 +19,7 @@ describe("command events", () => {
           spawn: (error) => error.message,
           fail: (reason) => reason,
         },
-      ).pipe(
-        Stream.runCollect,
-        Effect.timeoutFail({
-          duration: "5 seconds",
-          onTimeout: () => "no end of input within 5 s",
-        }),
-      );
+      ).pipe(Stream.runCollect);
       // Then
       const stdout = Chunk.toReadonlyArray(events).flatMap((event) =>
         event._tag === "Stdout" ? [new TextDecoder().decode(event.bytes)] : [],

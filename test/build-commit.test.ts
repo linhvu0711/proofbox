@@ -1,16 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildCommit } from "../scripts/build-commit.ts";
-import { runGit } from "./support/cli.ts";
-
-const made: string[] = [];
+import { cleanupEnvs, runGit, trackTempDir } from "./support/cli.ts";
 
 const tempDir = () => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-commit-"));
-  made.push(dir);
+  trackTempDir(dir);
   return dir;
 };
 
@@ -40,11 +38,7 @@ const makeRepo = () => {
 };
 
 describe("build commit", () => {
-  afterEach(() => {
-    for (const dir of made.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  afterEach(cleanupEnvs);
 
   it("a GitHub archive builds with the commit it filled in", () => {
     // Given: the repo's archive, unpacked into a folder with no .git

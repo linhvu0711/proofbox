@@ -1,9 +1,11 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { chdir, cwd } from "node:process";
+import { FileSystem } from "@effect/platform";
 import { it as effectIt } from "@effect/vitest";
 import {
   Chunk,
   ConfigProvider,
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -35,7 +37,6 @@ import {
   runCli,
   scopedTempDir,
 } from "./support/cli.ts";
-import { sleepsNear } from "./support/clock.ts";
 import { fakeMac } from "./support/fake-mac.ts";
 import { testLayers } from "./support/layers.ts";
 import {
@@ -132,7 +133,9 @@ const stoppingMac = (
                 }),
               ).pipe(
                 Effect.andThen(() => {
-                  more.scripts?.push(Buffer.concat(chunks).toString("utf8"));
+                  more.scripts?.push(
+                    new TextDecoder().decode(Buffer.concat(chunks)),
+                  );
                 }),
               ),
           Stream.make(
@@ -831,7 +834,8 @@ describe("Recording and the Proof video", () => {
             expect(error.message).toBe(
               `Recording on ${id} failed: the capture stopped, so no Proof video was made. Saved the screen to ${saved}. Record the walk again.`,
             );
-            expect(new Uint8Array(readFileSync(saved))).toEqual(PNG_HEAD);
+            const png = yield* (yield* FileSystem.FileSystem).readFile(saved);
+            expect(new Uint8Array(png)).toEqual(PNG_HEAD);
           }),
       );
     },
@@ -906,7 +910,7 @@ describe("Recording and the Proof video", () => {
             const output = yield* CapturedOutput;
             const stdout = yield* Ref.get(output.out);
             expect({
-              stdout: Chunk.toReadonlyArray(stdout).join(""),
+              stdout: Chunk.join(stdout, ""),
               shot: hints.at(-1),
             }).toEqual({
               stdout: `${out}\n${shot}\n`,
@@ -925,7 +929,18 @@ describe("Recording and the Proof video", () => {
         (root) => blockedMac(root, "the capture stalled"),
         (id) =>
           Effect.gen(function* () {
-            // Given: the stub Mac above
+            // Given: the stub Mac above. A discard writes the blocked screen
+            // to the current folder and refuses --out, so the test runs from
+            // a temp one; the old folder is back before the temp one goes.
+            const dir = yield* scopedTempDir("proofbox-out-");
+            yield* Effect.acquireRelease(
+              Effect.sync(() => {
+                const back = cwd();
+                chdir(dir);
+                return back;
+              }),
+              (back) => Effect.sync(() => chdir(back)),
+            );
             // When
             const error = yield* Effect.flip(
               stopRecording({ id, discard: true }),
@@ -937,7 +952,10 @@ describe("Recording and the Proof video", () => {
                 `Recording on ${id} failed: the capture stalled, so no Proof video was made.`,
               ),
             ).toBe(true);
-            rmSync(join(process.cwd(), "proof-blocked.png"), { force: true });
+            const png = yield* (yield* FileSystem.FileSystem).readFile(
+              join(dir, "proof-blocked.png"),
+            );
+            expect(new Uint8Array(png)).toEqual(PNG_HEAD);
           }),
       );
     },
@@ -950,9 +968,15 @@ describe("Recording and the Proof video", () => {
         Effect.all([
           scopedTempDir("proofbox-fake-"),
           scopedTempDir("proofbox-runtime-"),
+          Deferred.make<void>(),
         ]),
-        ([root, runtime]) => {
-          const mac = stoppingMac(root, Stream.never);
+        ([root, runtime, probing]) => {
+          const mac = stoppingMac(
+            root,
+            Stream.never.pipe(
+              Stream.onStart(Deferred.succeed(probing, undefined)),
+            ),
+          );
           return Effect.gen(function* () {
             // Given: a 300 s Recording whose check never answers, on a Sandbox
             // that outlasts the test
@@ -967,8 +991,8 @@ describe("Recording and the Proof video", () => {
             const fiber = yield* Effect.fork(
               Effect.flip(stopRecording({ id, out: join(dir, "proof.mp4") })),
             );
-            yield* sleepsNear(420_000);
-            yield* TestClock.adjust("421 seconds");
+            yield* Deferred.await(probing);
+            yield* TestClock.adjust(Duration.seconds(421));
             const error = yield* Fiber.join(fiber);
             // Then
             expect(
@@ -995,13 +1019,14 @@ describe("Recording and the Proof video", () => {
         Effect.all([
           scopedTempDir("proofbox-fake-"),
           scopedTempDir("proofbox-runtime-"),
+          Deferred.make<void>(),
         ]),
-        ([root, runtime]) => {
+        ([root, runtime, probing]) => {
           const mac = stoppingMac(
             root,
             Stream.concat(
               Stream.fromEffect(
-                Effect.as(Effect.sleep("400 seconds"), {
+                Effect.as(Effect.sleep(Duration.seconds(400)), {
                   _tag: "Stdout" as const,
                   bytes: new TextEncoder().encode(
                     "Duration: 00:05:00.00\nlavfi.freezedetect.freeze_start: 0\n",
@@ -1009,7 +1034,7 @@ describe("Recording and the Proof video", () => {
                 }),
               ),
               Stream.make({ _tag: "Exit" as const, code: 0 }),
-            ),
+            ).pipe(Stream.onStart(Deferred.succeed(probing, undefined))),
           );
           return Effect.gen(function* () {
             // Given: a 300 s Recording whose check answers after 400 s, on a
@@ -1025,8 +1050,8 @@ describe("Recording and the Proof video", () => {
             const fiber = yield* Effect.fork(
               Effect.flip(stopRecording({ id, out: join(dir, "proof.mp4") })),
             );
-            yield* sleepsNear(400_000);
-            yield* TestClock.adjust("401 seconds");
+            yield* Deferred.await(probing);
+            yield* TestClock.adjust(Duration.seconds(401));
             const error = yield* Fiber.join(fiber);
             // Then
             expect(error).toBeInstanceOf(NothingChangedError);
@@ -1106,7 +1131,7 @@ describe("record stop counts the Action log as change", () => {
   const stdoutOf = Effect.gen(function* () {
     const output = yield* CapturedOutput;
     const stdout = yield* Ref.get(output.out);
-    return Chunk.toReadonlyArray(stdout).join("");
+    return Chunk.join(stdout, "");
   });
 
   effectIt.scoped(
@@ -1352,7 +1377,8 @@ describe("record stop counts the Action log as change", () => {
             // When
             const error = yield* Effect.flip(stopRecording({ id, out }));
             // Then
-            expect({ error: error._tag, video: existsSync(out) }).toEqual({
+            const video = yield* (yield* FileSystem.FileSystem).exists(out);
+            expect({ error: error._tag, video }).toEqual({
               error: "NothingChangedError",
               video: false,
             });
@@ -1372,7 +1398,8 @@ describe("record stop counts the Action log as change", () => {
             // When
             const error = yield* Effect.flip(stopRecording({ id, out }));
             // Then
-            expect({ error: error._tag, video: existsSync(out) }).toEqual({
+            const video = yield* (yield* FileSystem.FileSystem).exists(out);
+            expect({ error: error._tag, video }).toEqual({
               error: "NothingChangedError",
               video: false,
             });
@@ -1389,10 +1416,11 @@ describe("record stop counts the Action log as change", () => {
           // When
           const error = yield* Effect.flip(stopRecording({ id, out }));
           // Then
+          const video = yield* (yield* FileSystem.FileSystem).exists(out);
           expect({
             error: error instanceof ProviderError,
             message: error.message,
-            video: existsSync(out),
+            video,
           }).toEqual({
             error: true,
             message:

@@ -4,13 +4,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, runCli, trackTempDir } from "./support/cli.ts";
 import {
   type FakeGithub,
   type FakeGithubAnswer,
@@ -21,14 +20,11 @@ import {
 const MAIN = "d5278325679e9452d7a5c95744c9011947fc46c0";
 const OLD = "1eafb64200cf09baf0ef068b2465cb950029bdb5";
 
-const dirs: string[] = [];
 const servers: FakeGithub[] = [];
 
 afterEach(async () => {
-  cleanupEnvs();
+  await cleanupEnvs();
   for (const server of servers.splice(0)) await server.close();
-  for (const dir of dirs.splice(0))
-    rmSync(dir, { recursive: true, force: true });
 });
 
 // A `pnpm` on PATH that logs its argv, prints a line on stdout and two on
@@ -36,7 +32,7 @@ afterEach(async () => {
 // $FAKE_PNPM_EXIT (0 by default).
 const fakePnpm = () => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-pnpm-"));
-  dirs.push(dir);
+  trackTempDir(dir);
   const binDir = join(dir, "bin");
   mkdirSync(binDir);
   const log = join(dir, "pnpm.log");
@@ -257,7 +253,7 @@ describe("update", () => {
     // Given: GitHub's main is d527832, and PATH is an empty folder
     const github = await fakeGithub(commits({ main: MAIN }));
     const empty = mkdtempSync(join(tmpdir(), "proofbox-path-"));
-    dirs.push(empty);
+    trackTempDir(empty);
     // When
     const result = await runCli(makeEnv(), ["update"], {
       set: { PATH: empty, PROOFBOX_GITHUB_API_URL: github.url },
