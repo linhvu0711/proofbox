@@ -31,6 +31,7 @@ import {
   timedExec,
 } from "./support/namespace-live.ts";
 import { findColor } from "./support/png.ts";
+import { recordStop } from "./support/recording.ts";
 
 // Real Namespace Macs cost money and the workspace quota holds one 6x14 Mac
 // at a time, so each describe makes one Mac, shares it, and deletes it.
@@ -711,7 +712,7 @@ describe("Namespace macOS Recording on a fresh Mac", () => {
       expect(marked.exitCode).toBe(0);
       await setTimeout(1000);
     }
-    const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+    const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode).toBe(0);
     const screenshots = Array.from({ length: 8 }, (_, n) =>
@@ -777,7 +778,7 @@ describe("Namespace macOS Recording", () => {
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await setTimeout(2000);
-    const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+    const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode).toBe(0);
     expect(stopped.stdout.split("\n")[0]).toBe(out);
@@ -834,7 +835,7 @@ describe("Namespace macOS Recording", () => {
     await runCli(env, ["mark", id, "step 2: look"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await setTimeout(1000);
-    const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+    const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode).toBe(0);
     const first = `${dir}/proof-1.png`;
@@ -921,7 +922,7 @@ describe("Namespace macOS Recording", () => {
     await setTimeout(2000);
     await runCli(env, ["exec", id, "--", "pkill", "-9", "-x", "ffmpeg"]);
     // When
-    const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+    const stopped = await recordStop(env, id, out);
     // Then
     const blocked = join(dir, "proof-blocked.png");
     expect(stopped.exitCode).toBe(125);
@@ -943,7 +944,7 @@ describe("Namespace macOS Recording", () => {
     await runCli(env, ["exec", id, "--", "pkill", "-STOP", "-x", "ffmpeg"]);
     await setTimeout(8000);
     // When
-    const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+    const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode).toBe(125);
     expect(
@@ -983,7 +984,7 @@ describe("Namespace macOS Recording", () => {
       await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
       await setTimeout(2000);
       // When
-      const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+      const stopped = await recordStop(env, id, out);
       // Then
       expect(stopped.exitCode, stopped.stderr).toBe(0);
       expect(stopped.stdout.split("\n")[0]).toBe(out);
@@ -1056,7 +1057,7 @@ describe("Namespace macOS Recording", () => {
         replayd,
       ]);
       // When
-      const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+      const stopped = await recordStop(env, id, out);
       // Then
       expect(stopped.exitCode).toBe(125);
       expect(
@@ -1091,7 +1092,7 @@ describe("Namespace macOS Recording", () => {
     await setTimeout(1000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await setTimeout(1000);
-    const stopped = await runCli(env, ["record", "stop", id, "--out", out]);
+    const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode, stopped.stderr).toBe(0);
     const edit = await runCli(env, [
@@ -1124,14 +1125,7 @@ describe("Namespace macOS Recording", () => {
       await setTimeout(1000);
     }
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      out,
-      "--json",
-    ]);
+    const result = await recordStop(env, id, out, ["--json"]);
     // Then
     expect({ codes, stdout: result.stdout }).toEqual({
       codes: [0, 0, 0, 0, 0],

@@ -14,6 +14,7 @@ import {
   expectCatsUnder10s,
   expectQuietExec,
 } from "./support/namespace-live.ts";
+import { recordStop } from "./support/recording.ts";
 
 // Real Namespace hosts cost money, so the describe makes one Linux host,
 // shares it, and deletes it.
@@ -76,11 +77,9 @@ describe("Namespace Linux Provider over sshd", () => {
       await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     }
     // When
-    const stopped = await runCli(
-      env,
-      ["record", "stop", id, "--out", join(dir, "proof.mp4")],
-      { timeout: 300_000 },
-    );
+    const stopped = await recordStop(env, id, join(dir, "proof.mp4"), [], {
+      timeout: 300_000,
+    });
     // Then
     expect(stopped.exitCode, stopped.stderr).toBe(0);
     expect(stopped.stderr).not.toContain("sent no bytes");

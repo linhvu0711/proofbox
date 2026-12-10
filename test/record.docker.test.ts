@@ -17,6 +17,7 @@ import {
   sandboxUptime,
 } from "./support/docker.ts";
 import { startFlicker, startNoise } from "./support/noise.ts";
+import { recordStop } from "./support/recording.ts";
 import { readXev, startXev } from "./support/xev.ts";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -54,13 +55,7 @@ describe("Recording and the Proof video", () => {
     ]);
     await wait(3000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const out = join(dir, "proof.mp4");
@@ -103,13 +98,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(2000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const probe = await runCli(env, [
@@ -146,13 +135,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(2000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const out = join(dir, "proof.mp4");
@@ -191,12 +174,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(2000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
+    const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
     // Then
@@ -232,12 +210,7 @@ describe("Recording and the Proof video", () => {
     await wait(2000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(2000);
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
+    const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
     // Then
@@ -271,12 +244,7 @@ describe("Recording and the Proof video", () => {
     ]);
     await wait(3000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
+    const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
     // Then
@@ -292,12 +260,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
+    const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
     // Then
@@ -327,13 +290,7 @@ describe("Recording and the Proof video", () => {
       await wait(55_000);
     }
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const probe = await runCli(env, [
@@ -366,12 +323,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["record", "start", id]);
     await wait(10_000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "big.mp4"),
+    const result = await recordStop(env, id, join(dir, "big.mp4"), [
       "--max-size",
       "1MB",
     ]);
@@ -494,13 +446,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(1000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const edit = await runCli(env, [
@@ -539,13 +485,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["click", id, "100", "100"]);
     await wait(6000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then: the ring at 100,100 is x 100 - 24 and y 100 + 72 - 24 in the
     // 1440 px wide Proof video
     expect(result.exitCode, result.stderr).toBe(0);
@@ -583,13 +523,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["exec", id, "--", "xdotool", "key", "Escape"]);
     await wait(1000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const edit = await runCli(env, [
@@ -625,13 +559,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(1000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const edit = await runCli(env, [
@@ -668,13 +596,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["mark", id, "step 2: done"]);
     await wait(1000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stderr).toContain(
@@ -712,13 +634,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["mark", id, "step 1: done"]);
     await wait(1000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stderr).toContain(
@@ -769,13 +685,7 @@ describe("Recording and the Proof video", () => {
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "p.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "p.mp4"));
     // Then
     expect(result.exitCode).toBe(125);
     expect(result.stderr).toBe(
@@ -818,13 +728,7 @@ describe("Recording and the Proof video", () => {
     ]);
     await wait(6000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     const edit = await runCli(env, [
@@ -884,12 +788,7 @@ describe("Recording and the Proof video", () => {
     await wait(2000);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     await wait(2000);
-    const stopped = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
+    const stopped = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
     // Then
@@ -963,12 +862,7 @@ describe("Recording and the Proof video", () => {
       await wait(2000);
     }
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
+    const result = await recordStop(env, id, join(dir, "proof.mp4"), [
       "--json",
     ]);
     // Then
@@ -1077,7 +971,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
     await wait(2000);
     // When
-    const result = await runCli(env, ["record", "stop", id, "--out", out]);
+    const result = await recordStop(env, id, out);
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toBe(`${out}\n${join(dir, "proof-1.png")}\n`);
@@ -1093,13 +987,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["type", id, "abcdefghijklmnopqrstuvwxyzabcdefghijklmn"]);
     await wait(1000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "typing.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "typing.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
   });
@@ -1115,7 +1003,7 @@ describe("Recording and the Proof video", () => {
     await wait(5000);
     const out = join(dir, "still.mp4");
     // When
-    const result = await runCli(env, ["record", "stop", id, "--out", out]);
+    const result = await recordStop(env, id, out);
     // Then
     const probe = await runCli(env, [
       "exec",
@@ -1151,7 +1039,7 @@ describe("Recording and the Proof video", () => {
     await wait(5000);
     const out = join(dir, "still.mp4");
     // When
-    const result = await runCli(env, ["record", "stop", id, "--out", out]);
+    const result = await recordStop(env, id, out);
     // Then
     const probe = await runCli(env, [
       "exec",
@@ -1181,13 +1069,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["record", "start", id]);
     await wait(6000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "still.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "still.mp4"));
     // Then
     expect(result.exitCode).toBe(125);
     expect(result.stderr).toBe(
@@ -1205,13 +1087,7 @@ describe("Recording and the Proof video", () => {
     await runCli(env, ["record", "start", id]);
     await wait(2000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "still.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "still.mp4"));
     // Then
     expect(result.exitCode).toBe(125);
     expect(result.stderr).toBe(
@@ -1239,13 +1115,7 @@ describe("Recording and the Proof video", () => {
     ]);
     await wait(3000);
     // When
-    const result = await runCli(env, [
-      "record",
-      "stop",
-      id,
-      "--out",
-      join(dir, "proof.mp4"),
-    ]);
+    const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
     expect(
@@ -1273,11 +1143,9 @@ describe("Recording and the Proof video", () => {
     ]);
     await wait(3000);
     // When
-    const result = await runCli(
-      env,
-      ["record", "stop", id, "--out", join(dir, "proof.mp4")],
-      { set: { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" } },
-    );
+    const result = await recordStop(env, id, join(dir, "proof.mp4"), [], {
+      set: { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" },
+    });
     // Then
     expect(
       result.stderr
@@ -1309,7 +1177,7 @@ describe("Recording and the Proof video", () => {
     await wait(3000);
     // When
     const out = join(dir, "missing", "proof.mp4");
-    const result = await runCli(env, ["record", "stop", id, "--out", out]);
+    const result = await recordStop(env, id, out);
     // Then
     expect(result.exitCode).toBe(125);
     const lines = result.stderr.split("\n").filter((line) => line !== "");
