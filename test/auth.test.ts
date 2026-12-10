@@ -252,6 +252,43 @@ const browserLogin = async (
   return { env, home, ns, set };
 };
 
+// A Provider `name` on the fake whose one login way is the browser: its
+// start answers at once, its complete runs `complete`, and `makeToken`,
+// when given, makes its CI tokens.
+const browserProvider = (
+  root: string,
+  name: string,
+  complete: Effect.Effect<never>,
+  makeToken?: (
+    session: Redacted.Redacted<string>,
+    request: TokenRequest,
+  ) => Effect.Effect<Redacted.Redacted<string>>,
+) =>
+  Layer.succeed(
+    Providers,
+    new Map<string, ProviderEntry>([
+      [
+        name,
+        providerEntry({
+          ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
+          name,
+          login: {
+            _tag: "Ways",
+            checkToken: () => Effect.die("unused"),
+            browser: {
+              start: Effect.succeed({
+                loginId: "L1",
+                url: "http://127.0.0.1:9/login/L1",
+              }),
+              complete: () => complete,
+              ...(makeToken === undefined ? {} : { makeToken }),
+            },
+          },
+        }),
+      ],
+    ]),
+  );
+
 // `auth token namespace` on a saved browser login, with Namespace giving
 // `answer` to CreateRevokableToken.
 const tokenLogin = async (answer: FakeNamespaceAnswer) => {
@@ -2240,31 +2277,12 @@ describe("auth", () => {
       trackTempDir(root);
       const home = makeHome();
       const waiting = yield* Deferred.make<void>();
-      const providers = Layer.succeed(
-        Providers,
-        new Map<string, ProviderEntry>([
-          [
-            "slow",
-            providerEntry({
-              ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
-              name: "slow",
-              login: {
-                _tag: "Ways",
-                checkToken: () => Effect.die("unused"),
-                browser: {
-                  start: Effect.succeed({
-                    loginId: "L1",
-                    url: "http://127.0.0.1:9/login/L1",
-                  }),
-                  complete: () =>
-                    Deferred.succeed(waiting, undefined).pipe(
-                      Effect.zipRight(Effect.never),
-                    ),
-                },
-              },
-            }),
-          ],
-        ]),
+      const providers = browserProvider(
+        root,
+        "slow",
+        Deferred.succeed(waiting, undefined).pipe(
+          Effect.zipRight(Effect.never),
+        ),
       );
       yield* Effect.gen(function* () {
         // When
@@ -2401,32 +2419,14 @@ describe("auth", () => {
           '{"robot":{"way":"browser","session":"s1","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}',
         );
         const requests = yield* Ref.make<ReadonlyArray<TokenRequest>>([]);
-        const providers = Layer.succeed(
-          Providers,
-          new Map<string, ProviderEntry>([
-            [
-              "robot",
-              providerEntry({
-                ...makeFakeProvider({ fs: nodeFs, root, watch: "none" }),
-                name: "robot",
-                login: {
-                  _tag: "Ways",
-                  checkToken: () => Effect.die("unused"),
-                  browser: {
-                    start: Effect.succeed({
-                      loginId: "L1",
-                      url: "http://127.0.0.1:9/login/L1",
-                    }),
-                    complete: () => Effect.never,
-                    makeToken: (_session, request) =>
-                      Ref.update(requests, (list) => [...list, request]).pipe(
-                        Effect.as(Redacted.make("nsrt_robot_1")),
-                      ),
-                  },
-                },
-              }),
-            ],
-          ]),
+        const providers = browserProvider(
+          root,
+          "robot",
+          Effect.never,
+          (_session, request) =>
+            Ref.update(requests, (list) => [...list, request]).pipe(
+              Effect.as(Redacted.make("nsrt_robot_1")),
+            ),
         );
         yield* Effect.gen(function* () {
           // When
