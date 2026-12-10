@@ -1,19 +1,54 @@
 name: ci
 
-# Docs-only changes skip this workflow. commitlint.yml still checks
-# their commit messages. The Docker tests live in docker.yml.
+# Every PR and every push to main starts this workflow, so ci-ok always
+# reports. The changes job reads which files changed; check and the Docker
+# jobs run or skip on its answer, so a docs-only change skips both. ci-ok
+# fails when any job failed or was cancelled.
 on:
   pull_request:
-    paths-ignore: ['**/*.md', 'docs/**']
   push:
     branches: [main]
-    paths-ignore: ['**/*.md', 'docs/**']
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      check: ${{ steps.filter.outputs.check }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            check:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+            docker:
+              - 'src/**'
+              - 'test/**'
+              - 'images/**'
+              - 'scripts/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.json'
+              - 'vitest.docker.config.ts'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup/**'
+              - '!**/*.md'
+
   check:
+    needs: changes
+    if: needs.changes.outputs.check == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,3 +59,15 @@ jobs:
       - run: pnpm build
       - run: node dist/main.js --help
       - run: test "$(node dist/main.js --version)" = "proofbox 0.0.0 ($(git rev-parse --short=7 HEAD))"
+
+  ci-ok:
+    needs: [changes, check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1;; esac
