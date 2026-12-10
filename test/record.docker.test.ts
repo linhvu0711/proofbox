@@ -4,47 +4,19 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { ActionLogLine } from "../src/pixel.ts";
-import {
-  type CliEnv,
-  cleanupEnvs,
-  makeEnv,
-  makeSandbox,
-  runCli,
-  trackTempDir,
-} from "./support/cli.ts";
-import {
-  containerOf,
-  removeContainers,
-  sandboxUptime,
-} from "./support/docker.ts";
+import { cleanupEnvs, makeEnv, runCli, trackTempDir } from "./support/cli.ts";
+import { removeContainers, sandboxUptime } from "./support/docker.ts";
 import { startFlicker, startNoise } from "./support/noise.ts";
 import {
+  dockerSandboxes,
   probeVideo,
+  recordOn,
   recordStop,
   rightClickCentre,
+  untilMenu,
+  wait,
 } from "./support/recording.ts";
 import { readXev, startXev } from "./support/xev.ts";
-
-const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
-
-// The desktop menu shows as one more override-redirect window at the top
-// level; fluxbox keeps two there, its toolbar and a 10x10 window off
-// screen (P1). X has no event a shell can block on for it, so the
-// Sandbox checks every 50 ms and the exec's exit is the signal.
-const MENU_WINDOWS =
-  "n=0; for w in $(xdotool search --onlyvisible --maxdepth 1 --name ''); do xwininfo -id \"$w\" | grep -q 'Override Redirect State: yes' && n=$((n+1)); done; echo \"$n\"";
-
-const untilMenu = async (env: CliEnv, id: string, state: "open" | "closed") => {
-  const result = await runCli(env, [
-    "exec",
-    id,
-    "--",
-    "sh",
-    "-c",
-    `until [ "$(${MENU_WINDOWS})" -eq ${state === "open" ? 3 : 2} ]; do sleep 0.05; done`,
-  ]);
-  expect(result.exitCode, result.stderr).toBe(0);
-};
 
 describe("Recording and the Proof video", () => {
   const containers: string[] = [];
@@ -54,34 +26,7 @@ describe("Recording and the Proof video", () => {
     await cleanupEnvs();
   });
 
-  const create = async (env: CliEnv) => {
-    const id = await makeSandbox(env, "docker");
-    containers.push(containerOf(id));
-    return id;
-  };
-
-  // Starts a Recording on id as a test's setup, and gives a temp folder for
-  // its Proof video. Throws when the start fails.
-  const recordOn = async (env: CliEnv, id: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
-    trackTempDir(dir);
-    const started = await runCli(env, ["record", "start", id]);
-    if (started.exitCode !== 0) {
-      throw new Error(
-        `record start exited ${started.exitCode}: ${started.stderr}`,
-      );
-    }
-    return dir;
-  };
-
-  // A Docker Sandbox with a Recording running, its env, and a temp folder for
-  // its Proof video.
-  const recordingSandbox = async () => {
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    const dir = await recordOn(env, id);
-    return { env, id, dir };
-  };
+  const { create, recordingSandbox } = dockerSandboxes(containers);
 
   it("record start then record stop --out downloads an H.264 MP4 with the index first", async () => {
     // Given
