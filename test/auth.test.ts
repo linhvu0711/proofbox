@@ -39,9 +39,12 @@ import {
   type TokenRequest,
 } from "../src/provider.ts";
 import {
+  type CliEnv,
   cleanupEnvs,
   lockOfDeadProcess,
   makeEnv,
+  makeSandbox,
+  type RunCliOptions,
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
@@ -104,26 +107,61 @@ const nameOf = (id: string) => id.slice("fake:".length);
 const fakeLoginWith = async (
   count: number,
   extra: Readonly<Record<string, string>> = {},
+  token = "t0k",
 ) => {
   const env = makeEnv();
   const home = makeHome();
   const set = { HOME: home, ...extra };
   const unset = ["PROOFBOX_FAKE_TOKEN"];
   await runCli(env, ["auth", "login", "fake", "--token"], {
-    input: "t0k\n",
+    input: `${token}\n`,
     set,
     unset,
   });
   const ids: Array<string> = [];
   for (let i = 0; i < count; i++) {
-    const made = await runCli(
-      env,
-      ["create", "--os", "linux", "--provider", "fake"],
-      { set, unset },
-    );
-    ids.push(made.stdout.trim());
+    ids.push(await makeSandbox(env, "fake", [], { set, unset }));
   }
   return { env, home, set, unset, ids };
+};
+
+// A regular file where the runtime dir should be, so no command can read
+// the dir.
+const fileAsRuntimeDir = () => {
+  const file = join(mkdtempSync(join(tmpdir(), "proofbox-file-")), "f");
+  trackTempDir(dirname(file));
+  writeFileSync(file, "x");
+  return file;
+};
+
+// The Max life file this machine writes for the Namespace host
+// abc123def4567 when it makes it.
+const writeMaxLife = (env: CliEnv) => {
+  const maxLife = join(env.runtime, "ns-us:abc123def4567.max-life");
+  writeFileSync(maxLife, "4102444800");
+  return maxLife;
+};
+
+// A create held after its Sandbox exists, as one still running when logout
+// starts; writing `hold` lets it go on.
+const startHeldCreate = async (
+  env: CliEnv,
+  set: Readonly<Record<string, string>>,
+  unset: ReadonlyArray<string>,
+  onStderr?: RunCliOptions["onStderr"],
+) => {
+  const hold = join(env.root, "release-create");
+  const creating = runCli(
+    env,
+    ["create", "--os", "linux", "--provider", "fake"],
+    {
+      set: { ...set, PROOFBOX_FAKE_CREATE_HOLD: hold },
+      unset,
+      ...(onStderr === undefined ? {} : { onStderr }),
+    },
+  );
+  await until(() => readdirSync(env.root).some((f) => f !== "release-create"));
+  return { hold, creating };
 };
 
 const ADA =
@@ -134,6 +172,7 @@ const BOTH =
   '{"fake":{"way":"token","token":"t0k","account":"ada","expiresAt":"2999-01-01T00:00:00.000Z"},"other":{"way":"token","token":"o1k","account":"eve","expiresAt":"2999-01-01T00:00:00.000Z"}}';
 const NS_EU =
   '{"namespace":{"way":"token","token":"nsct_eyJhbGciOiJub25lIn0.eyJ0ZW5hbnRfaWQiOiJ0bnRfdGVzdCIsImV4cCI6MzI1MDM2ODAwMDB9.sig","account":"tnt_test","expiresAt":"3000-01-01T00:00:00.000Z","region":"eu"}}';
+const NS_TOKEN = `{"namespace":{"way":"token","token":"${TOKEN}","account":"tnt_test","expiresAt":"3000-01-01T00:00:00.000Z","region":"us"}}`;
 const NS_BROWSER = `{"namespace":{"way":"browser","session":"${SESSION_1}","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}`;
 const NS_BROWSER_EU = `{"namespace":{"way":"browser","session":"${SESSION_1}","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z","region":"eu"}}`;
 const NS_BROWSER_EXPIRED = `{"namespace":{"way":"browser","session":"${SESSION_1}","account":"team-1","expiresAt":"2000-01-01T00:00:00.000Z"}}`;
@@ -639,15 +678,7 @@ describe("auth", () => {
 
   it("a second login replaces the first and names the old account", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const set = { HOME: home };
-    const unset = ["PROOFBOX_FAKE_TOKEN"];
-    await runCli(env, ["auth", "login", "fake", "--token"], {
-      input: "t0k\n",
-      set,
-      unset,
-    });
+    const { env, home, set, unset } = await fakeLoginWith(0);
     // When
     const result = await runCli(env, ["auth", "login", "fake", "--token"], {
       input: "t1k\n",
@@ -719,15 +750,7 @@ describe("auth", () => {
 
   it("auth status shows the saved login", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const set = { HOME: home };
-    const unset = ["PROOFBOX_FAKE_TOKEN"];
-    await runCli(env, ["auth", "login", "fake", "--token"], {
-      input: "t0k\n",
-      set,
-      unset,
-    });
+    const { env, set, unset } = await fakeLoginWith(0);
     // When
     const result = await runCli(env, ["auth", "status"], { set, unset });
     // Then
@@ -741,13 +764,7 @@ describe("auth", () => {
 
   it("auth status uses the env token over the saved login", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    await runCli(env, ["auth", "login", "fake", "--token"], {
-      input: "t1k\n",
-      set: { HOME: home },
-      unset: ["PROOFBOX_FAKE_TOKEN"],
-    });
+    const { env, home } = await fakeLoginWith(0, {}, "t1k");
     // When
     const result = await runCli(env, ["auth", "status"], {
       set: { HOME: home, PROOFBOX_FAKE_TOKEN: "t0k" },
@@ -839,15 +856,7 @@ describe("auth", () => {
 
   it("create with a saved login makes the Sandbox", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const set = { HOME: home };
-    const unset = ["PROOFBOX_FAKE_TOKEN"];
-    await runCli(env, ["auth", "login", "fake", "--token"], {
-      input: "t0k\n",
-      set,
-      unset,
-    });
+    const { env, set, unset } = await fakeLoginWith(0);
     // When
     const result = await runCli(
       env,
@@ -951,15 +960,7 @@ describe("auth", () => {
 
   it("auth status --json shows the saved login", async () => {
     // Given
-    const env = makeEnv();
-    const home = makeHome();
-    const set = { HOME: home };
-    const unset = ["PROOFBOX_FAKE_TOKEN"];
-    await runCli(env, ["auth", "login", "fake", "--token"], {
-      input: "t0k\n",
-      set,
-      unset,
-    });
+    const { env, set, unset } = await fakeLoginWith(0);
     // When
     const result = await runCli(env, ["auth", "status", "--json"], {
       set,
@@ -1217,9 +1218,7 @@ describe("auth", () => {
     // Given: a saved namespace login, an nsc token file, and a reachable
     // Namespace that lists no Sandboxes
     const env = makeEnv();
-    const home = makeHome(
-      `{"namespace":{"way":"token","token":"${TOKEN}","account":"tnt_test","expiresAt":"3000-01-01T00:00:00.000Z","region":"us"}}`,
-    );
+    const home = makeHome(NS_TOKEN);
     const tokenFile = join(env.runtime, "ns-token-0123456789abcdef.json");
     writeFileSync(tokenFile, `{"bearer_token":"${TOKEN}"}\n`);
     const ns = await fakeNamespace(() => ({ json: {} }));
@@ -1238,11 +1237,8 @@ describe("auth", () => {
     // Given: a saved namespace login, a host this machine made (its Max
     // life file in the runtime dir), and a Namespace that lists it
     const env = makeEnv();
-    const home = makeHome(
-      `{"namespace":{"way":"token","token":"${TOKEN}","account":"tnt_test","expiresAt":"3000-01-01T00:00:00.000Z","region":"us"}}`,
-    );
-    const maxLife = join(env.runtime, "ns-us:abc123def4567.max-life");
-    writeFileSync(maxLife, "4102444800");
+    const home = makeHome(NS_TOKEN);
+    const maxLife = writeMaxLife(env);
     const ns = await fakeNamespace((call) =>
       call.method === "ListInstances"
         ? { json: { instances: [{ instanceId: "abc123def4567" }] } }
@@ -1268,11 +1264,8 @@ describe("auth", () => {
     // Given: a host made with the saved login, and an env token for
     // another account, which does not see that host
     const env = makeEnv();
-    const home = makeHome(
-      `{"namespace":{"way":"token","token":"${TOKEN}","account":"tnt_test","expiresAt":"3000-01-01T00:00:00.000Z","region":"us"}}`,
-    );
-    const maxLife = join(env.runtime, "ns-us:abc123def4567.max-life");
-    writeFileSync(maxLife, "4102444800");
+    const home = makeHome(NS_TOKEN);
+    writeMaxLife(env);
     const ns = await fakeNamespace((call) =>
       call.method === "ListInstances" &&
       call.authorization === `Bearer ${TOKEN}`
@@ -1336,9 +1329,7 @@ describe("auth", () => {
     // Given: a Sandbox this machine started, then the runtime dir becomes
     // a regular file, so logout cannot tell which Sandboxes are local
     const { env, home, set, unset } = await fakeLoginWith(1);
-    const file = join(mkdtempSync(join(tmpdir(), "proofbox-file-")), "f");
-    trackTempDir(dirname(file));
-    writeFileSync(file, "x");
+    const file = fileAsRuntimeDir();
     // When
     const result = await runCli(env, ["auth", "logout", "fake"], {
       set: { ...set, PROOFBOX_RUNTIME_DIR: file },
@@ -1357,9 +1348,7 @@ describe("auth", () => {
     // file, so logout cannot tell whether this machine started it
     const { env, set, unset } = await fakeLoginWith(0);
     mkdirSync(join(env.root, "uuuuuu"));
-    const file = join(mkdtempSync(join(tmpdir(), "proofbox-file-")), "f");
-    trackTempDir(dirname(file));
-    writeFileSync(file, "x");
+    const file = fileAsRuntimeDir();
     // When
     const result = await runCli(env, ["auth", "logout", "fake"], {
       set: { ...set, PROOFBOX_RUNTIME_DIR: file },
@@ -1375,12 +1364,8 @@ describe("auth", () => {
   it("auth logout namespace still reports when it cannot read the runtime dir", async () => {
     // Given: a saved namespace login and a runtime dir that is a regular file
     const env = makeEnv();
-    const home = makeHome(
-      `{"namespace":{"way":"token","token":"${TOKEN}","account":"tnt_test","expiresAt":"3000-01-01T00:00:00.000Z","region":"us"}}`,
-    );
-    const file = join(mkdtempSync(join(tmpdir(), "proofbox-file-")), "f");
-    trackTempDir(dirname(file));
-    writeFileSync(file, "x");
+    const home = makeHome(NS_TOKEN);
+    const file = fileAsRuntimeDir();
     const ns = await fakeNamespace(() => ({ json: {} }));
     // When
     const result = await runCli(env, ["auth", "logout", "namespace"], {
@@ -1402,15 +1387,7 @@ describe("auth", () => {
   it("auth logout waits for a create still running and deletes its Sandbox", async () => {
     // Given: a create whose Sandbox exists but has no Max life file yet
     const { env, set, unset } = await fakeLoginWith(0);
-    const hold = join(env.root, "release-create");
-    const creating = runCli(
-      env,
-      ["create", "--os", "linux", "--provider", "fake"],
-      { set: { ...set, PROOFBOX_FAKE_CREATE_HOLD: hold }, unset },
-    );
-    await until(() =>
-      readdirSync(env.root).some((f) => f !== "release-create"),
-    );
+    const { hold, creating } = await startHeldCreate(env, set, unset);
     const [name = ""] = readdirSync(env.root);
     // When: logout starts while the create runs, which goes on once logout
     // waits for it
@@ -1443,15 +1420,7 @@ describe("auth", () => {
   it("auth logout interrupted while it waits keeps the login", async () => {
     // Given: a create still running
     const { env, home, set, unset } = await fakeLoginWith(0);
-    const hold = join(env.root, "release-create");
-    const creating = runCli(
-      env,
-      ["create", "--os", "linux", "--provider", "fake"],
-      { set: { ...set, PROOFBOX_FAKE_CREATE_HOLD: hold }, unset },
-    );
-    await until(() =>
-      readdirSync(env.root).some((f) => f !== "release-create"),
-    );
+    const { hold, creating } = await startHeldCreate(env, set, unset);
     // When: Ctrl-C while logout waits
     await runCli(env, ["auth", "logout", "fake"], {
       set,
@@ -1474,21 +1443,14 @@ describe("auth", () => {
   it("auth logout goes on when a create it waits for fails", async () => {
     // Given: a create still running
     const { env, home, set, unset } = await fakeLoginWith(0);
-    const hold = join(env.root, "release-create");
     let stopCreate = () => {};
-    const creating = runCli(
+    const { hold, creating } = await startHeldCreate(
       env,
-      ["create", "--os", "linux", "--provider", "fake"],
-      {
-        set: { ...set, PROOFBOX_FAKE_CREATE_HOLD: hold },
-        unset,
-        onStderr: (_chunk, interrupt) => {
-          stopCreate = interrupt;
-        },
+      set,
+      unset,
+      (_chunk, interrupt) => {
+        stopCreate = interrupt;
       },
-    );
-    await until(() =>
-      readdirSync(env.root).some((f) => f !== "release-create"),
     );
     // When: the create fails while logout waits for it
     const result = await runCli(env, ["auth", "logout", "fake"], {
@@ -1694,20 +1656,7 @@ describe("auth", () => {
     // Then
     expect(result.stderr).toBe("Logged in to fake as ada.\n");
     expect(result.exitCode).toBe(0);
-    expect(readSaved(home)).toEqual({
-      other: {
-        way: "token",
-        token: "o1k",
-        account: "eve",
-        expiresAt: "2999-01-01T00:00:00.000Z",
-      },
-      fake: {
-        way: "token",
-        token: "t0k",
-        account: "ada",
-        expiresAt: "2999-01-01T00:00:00.000Z",
-      },
-    });
+    expect(readSaved(home)).toEqual(JSON.parse(BOTH));
     expect(existsSync(lockDir(home))).toBe(false);
   });
 
@@ -1795,14 +1744,7 @@ describe("auth", () => {
     // Then
     expect(result.stderr).toBe("Logged out of fake.\n");
     expect(result.exitCode).toBe(0);
-    expect(readSaved(home)).toEqual({
-      other: {
-        way: "token",
-        token: "o1k",
-        account: "eve",
-        expiresAt: "2999-01-01T00:00:00.000Z",
-      },
-    });
+    expect(readSaved(home)).toEqual(JSON.parse(EVE));
   });
 
   it("two logouts at once: one logs out, one finds no saved login", async () => {
@@ -1863,14 +1805,7 @@ describe("auth", () => {
             "",
           );
           expect(stderr).toBe("Logged out of fake.\n");
-          expect(readSaved(home)).toEqual({
-            other: {
-              way: "token",
-              token: "o1k",
-              account: "eve",
-              expiresAt: "2999-01-01T00:00:00.000Z",
-            },
-          });
+          expect(readSaved(home)).toEqual(JSON.parse(EVE));
         }).pipe(
           Effect.provide(
             testLayers({
