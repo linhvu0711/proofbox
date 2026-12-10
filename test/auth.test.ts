@@ -1995,6 +1995,28 @@ describe("auth", () => {
     });
   });
 
+  it("a browser login whose session has no expiry is refused", async () => {
+    // Given: the session's claims hold tenant_id and no exp
+    const { env, set } = await browserLogin({
+      signin: fakeSignin({
+        session: () =>
+          "st_eyJhbGciOiJub25lIn0.eyJ0ZW5hbnRfaWQiOiJ0bnRfdGVhbTEifQ.sig",
+      }),
+      open: 'curl -fsS -X POST "$1" >/dev/null',
+    });
+    // When
+    const result = await runCli(env, ["auth", "login", "namespace"], {
+      set,
+    });
+    // Then
+    expect({
+      end: result.stderr.endsWith(
+        "Provider namespace failed: SigninService.CompleteTenantLogin gave an incomplete answer\n",
+      ),
+      exitCode: result.exitCode,
+    }).toEqual({ end: true, exitCode: 125 });
+  });
+
   it("a browser login when Namespace cannot be reached says to check the network", async () => {
     // Given
     const env = makeEnv();

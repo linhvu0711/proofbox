@@ -103,6 +103,39 @@ describe("Provider config", () => {
     expect(result.exitCode).toBe(125);
   });
 
+  it.each(["{linux", "5"])(
+    "a config file that is not JSON is refused: %s",
+    async (text) => {
+      // Given
+      const env = makeEnv();
+      const home = makeHome(text);
+      // When
+      const result = await runCli(env, ["create", "--os", "linux"], {
+        set: { HOME: home },
+      });
+      // Then
+      expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
+        stderr: `Bad config ${home}/.config/proofbox/config: not JSON; use JSON like {"linux": "docker", "macos": "namespace"}\n`,
+        exitCode: 125,
+      });
+    },
+  );
+
+  it("a config file whose Provider is not a name is refused", async () => {
+    // Given
+    const env = makeEnv();
+    const home = makeHome('{"linux": 1}');
+    // When
+    const result = await runCli(env, ["create", "--os", "linux"], {
+      set: { HOME: home },
+    });
+    // Then
+    expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
+      stderr: `Bad config ${home}/.config/proofbox/config: "linux" must be a Provider name; use JSON like {"linux": "docker", "macos": "namespace"}\n`,
+      exitCode: 125,
+    });
+  });
+
   it("a config file that cannot be read is refused", async () => {
     // Given
     const env = makeEnv();

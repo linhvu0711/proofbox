@@ -230,6 +230,29 @@ describe("update", () => {
       pnpm: undefined,
     });
   });
+  it("update says when GitHub answers with something that is not a commit", async () => {
+    // Given: GitHub answers 200 with a body that is not a full commit hash;
+    // pnpm succeeds
+    const github = await fakeGithub(() => ({
+      status: 200,
+      body: "not a hash",
+    }));
+    const pnpm = fakePnpm();
+    // When
+    const result = await runUpdate(pnpm, github);
+    // Then
+    expect({
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+      pnpm: readLog(pnpm.log),
+    }).toEqual({
+      exitCode: 125,
+      stderr:
+        "GitHub answered HTTP 200 to the lookup of main. Try again later.\n",
+      pnpm: undefined,
+    });
+  });
+
   it("update says when pnpm is not on PATH", async () => {
     // Given: GitHub's main is d527832, and PATH is an empty folder
     const github = await fakeGithub(commits({ main: MAIN }));
