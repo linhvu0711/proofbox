@@ -100,6 +100,7 @@ jobs:
         file:
           - test/record.docker.test.ts
           - test/record-limits.docker.test.ts
+          - test/record-marks.docker.test.ts
           - test/pixel.docker.test.ts
           - test/docker-provider.docker.test.ts
     steps:
