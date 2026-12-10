@@ -7,7 +7,46 @@ import {
   withoutSpans,
 } from "../src/proof/edit-plan.ts";
 
+type PlanInput = Parameters<typeof planEdit>[0];
+
 describe("edit-plan", () => {
+  // The input families the tests share; each test passes only what differs.
+  const stillStep = (extra: Partial<PlanInput> = {}): PlanInput => ({
+    duration: 40,
+    freezes: [[5, 30]],
+    marks: [0],
+    clicks: [],
+    ...extra,
+  });
+  const longStill = (extra: Partial<PlanInput> = {}): PlanInput => ({
+    duration: 80,
+    freezes: [[5, 65]],
+    marks: [0],
+    clicks: [],
+    ...extra,
+  });
+  const threeMinute = (extra: Partial<PlanInput> = {}): PlanInput => ({
+    duration: 172,
+    freezes: [
+      [2, 58.5],
+      [59, 115.5],
+      [116, undefined],
+    ],
+    marks: [1, 58, 115],
+    clicks: [],
+    ...extra,
+  });
+  const gapInput = (waits: NonNullable<PlanInput["waits"]>): PlanInput => ({
+    duration: 40,
+    freezes: [
+      [0, 10],
+      [15, 40],
+    ],
+    marks: [35],
+    clicks: [],
+    waits,
+  });
+
   it("a Recording with no Step marks is one step with no caption", () => {
     // Given
     const input = { duration: 8, freezes: [], marks: [], clicks: [] };
@@ -60,16 +99,7 @@ describe("edit-plan", () => {
 
   it("a 3-minute Recording with long pauses comes out at 16 s", () => {
     // Given
-    const input = {
-      duration: 172,
-      freezes: [
-        [2, 58.5],
-        [59, 115.5],
-        [116, undefined],
-      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
-      marks: [1, 58, 115],
-      clicks: [],
-    };
+    const input = threeMinute();
     // When
     const plan = planEdit(input);
     // Then
@@ -91,14 +121,7 @@ describe("edit-plan", () => {
 
   it("a Still part inside a step shows 1 s, a 2 s label, and 1 s", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
-    };
+    const input = stillStep();
     // When
     const plan = planEdit(input);
     // Then
@@ -133,15 +156,7 @@ describe("edit-plan", () => {
 
   it("a Still part a Caller action ends is cut to 4 s with no label", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
-      actions: [{ t: 29.5, step: 1 }],
-    };
+    const input = stillStep({ actions: [{ t: 29.5, step: 1 }] });
     // When
     const plan = planEdit(input);
     // Then
@@ -155,15 +170,7 @@ describe("edit-plan", () => {
 
   it("a Still part the app ends keeps its label", () => {
     // Given: a click at 10 s that changed nothing
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
-      actions: [{ t: 10, step: 1 }],
-    };
+    const input = stillStep({ actions: [{ t: 10, step: 1 }] });
     // When
     const plan = planEdit(input);
     // Then
@@ -178,15 +185,7 @@ describe("edit-plan", () => {
 
   it("a Caller action more than 1 s before the change leaves the label", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
-      actions: [{ t: 28.9, step: 1 }],
-    };
+    const input = stillStep({ actions: [{ t: 28.9, step: 1 }] });
     // When
     const plan = planEdit(input);
     // Then
@@ -220,16 +219,10 @@ describe("edit-plan", () => {
 
   it("a Wait mark puts its reason after the label", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
+    const input = stillStep({
       actions: [{ t: 29.5, step: 1 }],
       waits: [{ t: 6, reason: "waiting for the scheduler" }],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -244,16 +237,10 @@ describe("edit-plan", () => {
 
   it("a Wait mark before a Still part goes on the next one in its step", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
+    const input = stillStep({
       actions: [{ t: 29.5, step: 1 }],
       waits: [{ t: 2, reason: "waiting for the scheduler" }],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -268,15 +255,10 @@ describe("edit-plan", () => {
 
   it("a Wait mark with no Still part in its step is not used", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
+    const input = stillStep({
       marks: [0, 35],
-      clicks: [],
       waits: [{ t: 36, reason: "nobody waits here" }],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -288,16 +270,7 @@ describe("edit-plan", () => {
   it("a Wait mark in the hold before the first Step mark is not used", () => {
     // Given: a change, then still until the first Step mark — that hold
     // shows in no clip, so a Wait mark that only matches it is not used.
-    const input = {
-      duration: 40,
-      freezes: [
-        [0, 10],
-        [15, 40],
-      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
-      marks: [35],
-      clicks: [],
-      waits: [{ t: 20, reason: "too early" }],
-    };
+    const input = gapInput([{ t: 20, reason: "too early" }]);
     // When
     const plan = planEdit(input);
     // Then
@@ -312,16 +285,7 @@ describe("edit-plan", () => {
   it("a Wait mark before the first Step mark goes on an early gap that is shown", () => {
     // Given: a still gap between changes before the first Step mark —
     // that gap keeps a clip, so a Wait mark in it is used.
-    const input = {
-      duration: 40,
-      freezes: [
-        [0, 10],
-        [15, 40],
-      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
-      marks: [35],
-      clicks: [],
-      waits: [{ t: 5, reason: "too early" }],
-    };
+    const input = gapInput([{ t: 5, reason: "too early" }]);
     // When
     const plan = planEdit(input);
     // Then
@@ -337,18 +301,12 @@ describe("edit-plan", () => {
 
   it("two Wait marks on one Still part show the first reason and leave the second unused", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
+    const input = stillStep({
       waits: [
         { t: 6, reason: "first reason" },
         { t: 8, reason: "second reason" },
       ],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -364,15 +322,10 @@ describe("edit-plan", () => {
 
   it("a Still part across a Step mark that a Caller action ends has no label on either side", () => {
     // Given
-    const input = {
-      duration: 40,
-      freezes: [[5, 30]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
+    const input = stillStep({
       marks: [0, 15],
-      clicks: [],
       actions: [{ t: 29.5, step: 2 }],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -407,14 +360,7 @@ describe("edit-plan", () => {
 
   it("a 60 s Still part becomes 4 s with a » 1 min later label", () => {
     // Given
-    const input = {
-      duration: 80,
-      freezes: [[5, 65]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
-    };
+    const input = longStill();
     // When
     const plan = planEdit(input);
     // Then
@@ -428,15 +374,9 @@ describe("edit-plan", () => {
 
   it("a 60 s Still part a Wait mark names shows its reason", () => {
     // Given
-    const input = {
-      duration: 80,
-      freezes: [[5, 65]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
-      clicks: [],
+    const input = longStill({
       waits: [{ t: 10, reason: "waiting for the scheduler" }],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -609,17 +549,12 @@ describe("edit-plan", () => {
 
   it("a click after a cut Still part rings at its place in the video", () => {
     // Given
-    const input = {
-      duration: 80,
-      freezes: [[5, 65]] satisfies ReadonlyArray<
-        readonly [number, number | undefined]
-      >,
-      marks: [0],
+    const input = longStill({
       clicks: [
         { t: 64.6, x: 100, y: 200, step: 1 },
         { t: 79.9, x: 5, y: 6, step: 1 },
       ],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -647,20 +582,13 @@ describe("edit-plan", () => {
 
   it("each click shown in the video gets a ring for 0.8 s at its place", () => {
     // Given
-    const input = {
-      duration: 172,
-      freezes: [
-        [2, 58.5],
-        [59, 115.5],
-        [116, undefined],
-      ] satisfies ReadonlyArray<readonly [number, number | undefined]>,
-      marks: [1, 58, 115],
+    const input = threeMinute({
       clicks: [
         { t: 1.5, x: 700, y: 400, step: 1 },
         { t: 3.5, x: 10, y: 20, step: 1 },
         { t: 30, x: 5, y: 5, step: 1 },
       ],
-    };
+    });
     // When
     const plan = planEdit(input);
     // Then
@@ -826,18 +754,22 @@ describe("edit-plan", () => {
     [2, 25],
     [26, undefined],
   ];
+  const iconInput = (extra: Partial<PlanInput> = {}): PlanInput => ({
+    duration: 40,
+    freezes: withoutSpans(iconFreezes, [[10, 10]]),
+    marks: [1],
+    clicks: [],
+    actions: [{ t: 10, step: 1 }],
+    ...extra,
+  });
   const round2 = (n: number) => Math.round(n * 100) / 100;
 
   it("a click that changes only a small icon plays at real speed and rings for 0.8 s", () => {
     // Given: a click at 10 s
     // When
-    const plan = planEdit({
-      duration: 40,
-      freezes: withoutSpans(iconFreezes, [[10, 10]]),
-      marks: [1],
-      clicks: [{ t: 10, x: 1214, y: 24, step: 1 }],
-      actions: [{ t: 10, step: 1 }],
-    });
+    const plan = planEdit(
+      iconInput({ clicks: [{ t: 10, x: 1214, y: 24, step: 1 }] }),
+    );
     // Then
     expect(plan.clips).toEqual([
       { kind: "cut", from: 0, to: 1, step: 0 },
@@ -856,13 +788,7 @@ describe("edit-plan", () => {
   it("an Escape that changes few pixels plays at real speed", () => {
     // Given: a key at 10 s
     // When
-    const plan = planEdit({
-      duration: 40,
-      freezes: withoutSpans(iconFreezes, [[10, 10]]),
-      marks: [1],
-      clicks: [],
-      actions: [{ t: 10, step: 1 }],
-    });
+    const plan = planEdit(iconInput());
     // Then
     expect(plan.clips[3]).toEqual({ kind: "cut", from: 9, to: 11, step: 1 });
   });
@@ -870,14 +796,12 @@ describe("edit-plan", () => {
   it("a Wait mark names the Still part after a click", () => {
     // Given: a click at 10 s
     // When
-    const plan = planEdit({
-      duration: 40,
-      freezes: withoutSpans(iconFreezes, [[10, 10]]),
-      marks: [1],
-      clicks: [{ t: 10, x: 1214, y: 24, step: 1 }],
-      actions: [{ t: 10, step: 1 }],
-      waits: [{ t: 12, reason: "the error popup" }],
-    });
+    const plan = planEdit(
+      iconInput({
+        clicks: [{ t: 10, x: 1214, y: 24, step: 1 }],
+        waits: [{ t: 12, reason: "the error popup" }],
+      }),
+    );
     // Then
     expect(plan.clips[4]).toEqual({
       kind: "still",
