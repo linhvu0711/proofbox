@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import type { PlatformError } from "@effect/platform/Error";
@@ -166,7 +166,7 @@ export const withFileLock =
   > =>
     // A token per run: one built effect can run twice at once.
     Effect.suspend(() => {
-      const token = randomBytes(8).toString("hex");
+      const token = randomUUID();
       const acquire = Effect.flatMap(ownStart, (started) =>
         tryTake(options.dir, token, started),
       ).pipe(

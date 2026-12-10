@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   createConnection,
   createServer,
@@ -62,7 +62,7 @@ export const holdKeeper = Effect.fn("lifecycle.holdKeeper")(function* (
       yield* Effect.ignore(fs.remove(paths.socket, { force: true }));
       // Write a unique temp file and rename it over the pid file, so a
       // reader never sees it empty.
-      const temp = `${paths.pid}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      const temp = `${paths.pid}.${randomUUID()}.tmp`;
       yield* Effect.acquireRelease(
         fs.writeFileString(temp, `${process.pid}\n`).pipe(
           Effect.zipRight(fs.rename(temp, paths.pid)),

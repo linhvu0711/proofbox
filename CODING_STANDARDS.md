@@ -25,7 +25,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Read the exit code from a command's event stream: `collectEvents` in `src/command-events.ts`. Old way: own loops, `Chunk.findLast`, `.at(-1)`.
 - Parse command-line arguments: `@effect/cli` for the proofbox CLI; `process.argv` in the `-main.ts` entries and the `exec` fast path in `src/main.ts`.
 - Parse a whole-number argument: `Args.integer` when it is required; `Args.text` with the `Args.integer` Schema in `Args.mapEffect` when it is optional, so an unknown flag gets the unknown-argument error.
-- Make a unique temp file suffix: `randomUUID`. Old way: `randomBytes` hex (#312).
+- Make a unique temp file suffix: `randomUUID`.
 - Tell whether a process is still the one proofbox started: a pid file that holds the pid and the start time, checked with `stillRuns`. A test with no pid finds a process with `pgrep -f`. Old way: the `ps` command-line check (#312).
 - Make a test's temp folder: `scopedTempDir` in Effect tests, `trackTempDir` in plain tests, both from `test/support/cli.ts`. Not `FileSystem.makeTempDirectoryScoped`: it deletes once, and a Keeper log or Deadline push can land a file after the test. Old way: own `tempRoots` lists, `mkdtempSync` with no cleanup (#313, #314).
 - Fake the Namespace API in tests: the HTTP fake in `test/support/fake-namespace-api.ts` for tests that run the CLI; `fakeNamespaceApi` in `test/support/namespace-api.ts` for Effect tests. Old way: a fake written in the test file (#306, #307).
