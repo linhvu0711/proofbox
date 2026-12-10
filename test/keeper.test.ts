@@ -1,8 +1,7 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -72,12 +71,20 @@ const alive = (pid: number) => {
 
 // The start lock a Keeper killed mid-start leaves: its owner is a pid
 // that no longer runs.
-const staleStartLock = (env: { runtime: string }, name: string) => {
-  const dead = spawnSync("true").pid;
+const staleStartLock = Effect.fn("keeperTest.staleStartLock")(function* (
+  env: { runtime: string },
+  name: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const dead = yield* Effect.scoped(
+    Effect.flatMap(Command.start(Command.make("true")), (process) =>
+      Effect.as(process.exitCode, process.pid),
+    ),
+  );
   const lock = join(env.runtime, `fake-${name}.start-lock`);
-  mkdirSync(lock);
-  writeFileSync(join(lock, "owner"), `${dead}\nkilled\n\n`);
-};
+  yield* fs.makeDirectory(lock);
+  yield* fs.writeFileString(join(lock, "owner"), `${dead}\nkilled\n\n`);
+});
 
 const runtimeConfig = (env: { runtime: string }) =>
   Effect.withConfigProvider(
@@ -303,7 +310,10 @@ const keeperExecError = (id: string, argv: ReadonlyArray<string>) =>
 
 // Whether a process whose command line holds `pattern` runs on this machine.
 const running = (pattern: string) =>
-  Effect.sync(() => spawnSync("pgrep", ["-f", pattern]).status === 0);
+  Effect.map(
+    Command.exitCode(Command.make("pgrep", "-f", pattern)),
+    (code) => code === 0,
+  );
 
 // A sleep length no other run of these tests uses, so a command left over
 // from an earlier run never counts.
@@ -403,14 +413,15 @@ describe("Keeper", () => {
             },
           },
         );
-        const sandboxes = () =>
-          readdirSync(env.root).filter((f) => f !== "release-create");
         yield* Effect.promise(() =>
           folderHolds(env.root, (names) =>
             names.some((f) => f !== "release-create"),
           ),
         );
-        const [name = ""] = sandboxes();
+        const [name = ""] =
+          (yield* (yield* FileSystem.FileSystem).readDirectory(
+            env.root,
+          )).filter((f) => f !== "release-create");
         const pid = yield* Effect.promise(() => keepers.started());
         // When
         interrupt();
@@ -418,7 +429,7 @@ describe("Keeper", () => {
         yield* Effect.promise(() => keepers.ended(pid));
         // Then
         expect(yield* running(`keeper-main.ts fake:${name}`)).toBe(false);
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.effect(
@@ -661,7 +672,8 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
-        mkdirSync(join(env.runtime, `fake-${info.name}.pid`));
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(join(env.runtime, `fake-${info.name}.pid`));
         // When
         const error = yield* fakeKeeper(fake, info.name).pipe(
           runtimeConfig(env),
@@ -674,9 +686,11 @@ describe("Keeper", () => {
           reason: expect.stringContaining("EISDIR"),
         });
         expect(
-          readdirSync(env.runtime).filter((file) => file.endsWith(".tmp")),
+          (yield* fs.readDirectory(env.runtime)).filter((file) =>
+            file.endsWith(".tmp"),
+          ),
         ).toEqual([]);
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.scopedLive(
@@ -696,11 +710,12 @@ describe("Keeper", () => {
         const second = yield* Effect.forkScoped(keeper);
         yield* Effect.race(Fiber.await(first), Fiber.await(second));
         // Then
+        const fs = yield* FileSystem.FileSystem;
         expect([
-          existsSync(join(env.runtime, `fake-${info.name}.sock`)),
-          existsSync(join(env.runtime, `fake-${info.name}.pid`)),
+          yield* fs.exists(join(env.runtime, `fake-${info.name}.sock`)),
+          yield* fs.exists(join(env.runtime, `fake-${info.name}.pid`)),
         ]).toEqual([true, true]);
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -715,7 +730,7 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
-        staleStartLock(env, info.name);
+        yield* staleStartLock(env, info.name);
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         const listening = yield* Deferred.make<void>();
         // When
@@ -724,8 +739,8 @@ describe("Keeper", () => {
         );
         yield* Deferred.await(listening);
         // Then
-        expect(existsSync(socket)).toBe(true);
-      }).pipe(runtimeConfig(env));
+        expect(yield* (yield* FileSystem.FileSystem).exists(socket)).toBe(true);
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -740,18 +755,19 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
-        staleStartLock(env, info.name);
+        yield* staleStartLock(env, info.name);
         const keeper = fakeKeeper(fake, info.name);
         // When: two Keepers start together, and the one that lost ends
         const first = yield* Effect.forkScoped(keeper);
         const second = yield* Effect.forkScoped(keeper);
         yield* Effect.race(Fiber.await(first), Fiber.await(second));
         // Then
+        const fs = yield* FileSystem.FileSystem;
         expect([
-          existsSync(join(env.runtime, `fake-${info.name}.sock`)),
-          existsSync(join(env.runtime, `fake-${info.name}.pid`)),
+          yield* fs.exists(join(env.runtime, `fake-${info.name}.sock`)),
+          yield* fs.exists(join(env.runtime, `fake-${info.name}.pid`)),
         ]).toEqual([true, true]);
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -767,9 +783,10 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
+        const fs = yield* FileSystem.FileSystem;
         const lock = join(env.runtime, `fake-${info.name}.start-lock`);
-        mkdirSync(lock);
-        writeFileSync(
+        yield* fs.makeDirectory(lock);
+        yield* fs.writeFileString(
           join(lock, "owner"),
           `${process.pid}\nreused\nThu Jan  1 00:00:00 1970\n`,
         );
@@ -781,8 +798,8 @@ describe("Keeper", () => {
         );
         yield* Deferred.await(listening);
         // Then
-        expect(existsSync(socket)).toBe(true);
-      }).pipe(runtimeConfig(env));
+        expect(yield* fs.exists(socket)).toBe(true);
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -795,16 +812,20 @@ describe("Keeper", () => {
         Duration.minutes(5),
         Duration.hours(1),
       );
+      const fs = yield* FileSystem.FileSystem;
       const lock = join(env.runtime, `fake-${info.name}.start-lock`);
-      mkdirSync(lock);
-      writeFileSync(join(lock, "owner"), `${process.pid}\nlive\n\n`);
+      yield* fs.makeDirectory(lock);
+      yield* fs.writeFileString(
+        join(lock, "owner"),
+        `${process.pid}\nlive\n\n`,
+      );
       // When
       yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
       // Then
-      expect(readFileSync(join(lock, "owner"), "utf8")).toBe(
+      expect(yield* fs.readFileString(join(lock, "owner"))).toBe(
         `${process.pid}\nlive\n\n`,
       );
-    }).pipe(runtimeConfig(env));
+    }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
 
   it.scoped(
@@ -813,6 +834,7 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Sandbox and its Keeper starting in this process
+        const fs = yield* FileSystem.FileSystem;
         const { fake, info } = yield* fakeSandbox(
           env.root,
           Duration.minutes(5),
@@ -825,18 +847,16 @@ describe("Keeper", () => {
         );
         // When: the socket listens, the pid file is read at once
         yield* Deferred.await(listening);
-        const text = yield* Effect.sync(() =>
-          existsSync(socket)
-            ? readFileSync(join(env.runtime, `fake-${info.name}.pid`), "utf8")
-            : undefined,
-        );
+        const text = (yield* fs.exists(socket))
+          ? yield* fs.readFileString(join(env.runtime, `fake-${info.name}.pid`))
+          : undefined;
         // Then
-        const started = yield* ownStart.pipe(Effect.provide(NodeContext.layer));
+        const started = yield* ownStart;
         expect({ text, known: started !== "" }).toEqual({
           text: `${process.pid}\n${started}\n`,
           known: true,
         });
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -871,7 +891,10 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given: a Sandbox that has seen 2 memory kills
         const sandbox = yield* countedSandbox(env);
-        writeFileSync(join(env.root, sandbox.name, "memory-kills"), "2\n");
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          join(env.root, sandbox.name, "memory-kills"),
+          "2\n",
+        );
         const layers = yield* startKeeper(sandbox.id, sandbox.counted);
         // When: 3 more happen while the command runs
         const events = yield* Effect.flatMap(KeeperClient, (client) =>
@@ -886,7 +909,7 @@ describe("Keeper", () => {
           code: 0,
           kills: { before: 2, after: 5 },
         });
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -920,7 +943,10 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given
         const keeper = yield* warmKeeper(env);
-        rmSync(join(env.root, keeper.name), { recursive: true, force: true });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, keeper.name),
+          { recursive: true },
+        );
         // When
         const error = yield* execInSandbox(keeper.id, ["true"]).pipe(
           Effect.provide(keeper.layers),
@@ -930,7 +956,7 @@ describe("Keeper", () => {
         expect(error.message).toBe(
           `Sandbox ${keeper.id} is gone. Make a new one: proofbox create`,
         );
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -995,7 +1021,10 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given
         const sandbox = yield* coldSandbox(env);
-        rmSync(join(env.root, sandbox.name), { recursive: true, force: true });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, sandbox.name),
+          { recursive: true },
+        );
         // When
         const [error, err] = yield* keeperExecError(sandbox.id, ["true"]).pipe(
           Effect.zip(capturedErr),
@@ -1006,7 +1035,7 @@ describe("Keeper", () => {
           message: `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
           err: "",
         });
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1017,7 +1046,10 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given
         const sandbox = yield* coldSandbox(env);
-        rmSync(join(env.root, sandbox.name), { recursive: true, force: true });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, sandbox.name),
+          { recursive: true },
+        );
         // When
         const error = yield* Effect.flatMap(KeeperClient, (client) =>
           client.info(sandbox.id),
@@ -1026,7 +1058,7 @@ describe("Keeper", () => {
         expect(error.message).toBe(
           `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
         );
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1066,7 +1098,9 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given
         const sandbox = yield* coldSandbox(env);
-        rmSync(join(env.root, sandbox.name, "sandbox.json"));
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, sandbox.name, "sandbox.json"),
+        );
         // When
         const error = yield* keeperExecError(sandbox.id, ["true"]).pipe(
           Effect.provide(sandbox.layers),
@@ -1075,7 +1109,7 @@ describe("Keeper", () => {
         expect(error.message).toBe(
           `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
         );
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1087,7 +1121,10 @@ describe("Keeper", () => {
         // Given
         const sandbox = yield* coldSandbox(env);
         yield* droppingKeeper(sandbox.name);
-        rmSync(join(env.root, sandbox.name), { recursive: true, force: true });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, sandbox.name),
+          { recursive: true },
+        );
         // When
         const error = yield* keeperExecError(sandbox.id, ["true"]).pipe(
           Effect.provide(sandbox.layers),
@@ -1096,7 +1133,7 @@ describe("Keeper", () => {
         expect(error.message).toBe(
           `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
         );
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1129,7 +1166,10 @@ describe("Keeper", () => {
         // Given
         const sandbox = yield* coldSandbox(env);
         yield* closingKeeper(sandbox.name);
-        rmSync(join(env.root, sandbox.name), { recursive: true, force: true });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, sandbox.name),
+          { recursive: true },
+        );
         // When
         const error = yield* keeperExecError(sandbox.id, ["true"]).pipe(
           Effect.provide(sandbox.layers),
@@ -1138,7 +1178,7 @@ describe("Keeper", () => {
         expect(error.message).toBe(
           `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
         );
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1205,7 +1245,10 @@ describe("Keeper", () => {
         // Given
         const sandbox = yield* coldSandbox(env);
         yield* closingKeeper(sandbox.name, '{"fail":"fake Keeper failed"}');
-        rmSync(join(env.root, sandbox.name), { recursive: true, force: true });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, sandbox.name),
+          { recursive: true },
+        );
         // When
         const error = yield* keeperExecError(sandbox.id, ["true"]).pipe(
           Effect.provide(sandbox.layers),
@@ -1215,7 +1258,7 @@ describe("Keeper", () => {
           message: "Provider fake failed: fake Keeper failed",
           get: 0,
         });
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1248,7 +1291,10 @@ describe("Keeper", () => {
         // Given
         const sandbox = yield* coldSandbox(env);
         yield* closingKeeper(sandbox.name);
-        rmSync(join(env.root, sandbox.name), { recursive: true, force: true });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(env.root, sandbox.name),
+          { recursive: true },
+        );
         // When
         const error = yield* Effect.flatMap(KeeperClient, (client) =>
           client.info(sandbox.id),
@@ -1257,7 +1303,7 @@ describe("Keeper", () => {
         expect(error.message).toBe(
           `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
         );
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1338,13 +1384,15 @@ describe("Keeper", () => {
         // Given: a pid file that names a running process with a start time
         // it never had
         const sandbox = yield* coldSandbox(env);
-        const child = spawn("sleep", ["30"]);
-        yield* Effect.addFinalizer(() => Effect.sync(() => child.kill()));
-        const pid = yield* Effect.orDie(Effect.fromNullable(child.pid));
+        const fs = yield* FileSystem.FileSystem;
+        const { pid } = yield* Command.start(Command.make("sleep", "30"));
         const pidFile = join(env.runtime, `fake-${sandbox.name}.pid`);
         const socketFile = join(env.runtime, `fake-${sandbox.name}.sock`);
-        writeFileSync(pidFile, `${pid}\nThu Jan  1 00:00:00 1970\n`);
-        writeFileSync(socketFile, "");
+        yield* fs.writeFileString(
+          pidFile,
+          `${pid}\nThu Jan  1 00:00:00 1970\n`,
+        );
+        yield* fs.writeFileString(socketFile, "");
         // When
         yield* Effect.flatMap(KeeperClient, (client) =>
           client.stop(sandbox.id),
@@ -1352,10 +1400,10 @@ describe("Keeper", () => {
         // Then
         expect({
           alive: alive(pid),
-          pid: existsSync(pidFile),
-          socket: existsSync(socketFile),
+          pid: yield* fs.exists(pidFile),
+          socket: yield* fs.exists(socketFile),
         }).toEqual({ alive: true, pid: false, socket: false });
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1441,7 +1489,7 @@ describe("Keeper", () => {
           extends: keeper.watched.extend,
           running: yield* running(`sleep ${nap}`),
         }).toEqual({ extends: 0, running: false });
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1456,7 +1504,7 @@ describe("Keeper", () => {
       yield* Deferred.await(keeper.napEnded);
       // Then
       expect(yield* running(`sleep ${nap}`)).toBe(false);
-    }).pipe(runtimeConfig(env));
+    }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
   it.scoped(
     "a Caller who gives up after its input ends is logged as gave up",
@@ -1475,8 +1523,10 @@ describe("Keeper", () => {
         const log = join(env.runtime, `fake-${keeper.name}.log`);
         yield* untilFile(log, (text) => text?.includes("exec sleep") === true);
         // Then
-        expect(readFileSync(log, "utf8")).toMatch(/ exec sleep .* gave up\n$/);
-      }).pipe(runtimeConfig(env));
+        expect(
+          yield* (yield* FileSystem.FileSystem).readFileString(log),
+        ).toMatch(/ exec sleep .* gave up\n$/);
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1511,15 +1561,14 @@ describe("Keeper", () => {
         Effect.ignore,
       );
       // Then
-      const log = readFileSync(
+      const log = yield* (yield* FileSystem.FileSystem).readFileString(
         join(env.runtime, `fake-${info.name}.log`),
-        "utf8",
       );
       expect({
         ended: log.trimEnd().split(" ").slice(-2).join(" "),
         secret: log.includes("tok-2718"),
       }).toEqual({ ended: "error: ProviderError", secret: false });
-    }).pipe(runtimeConfig(env));
+    }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
 
   it.scoped(
@@ -1554,9 +1603,8 @@ describe("Keeper", () => {
           Effect.flip,
         );
         // Then
-        const log = readFileSync(
+        const log = yield* (yield* FileSystem.FileSystem).readFileString(
           join(env.runtime, `fake-${info.name}.log`),
-          "utf8",
         );
         expect({
           tag: error._tag,
@@ -1567,7 +1615,7 @@ describe("Keeper", () => {
           message: "the ssh link dropped mid-command",
           ended: "error: LinkDroppedError",
         });
-      }).pipe(runtimeConfig(env));
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
     },
   );
 
@@ -1583,11 +1631,13 @@ describe("Keeper", () => {
       );
       // Then
       expect(
-        readFileSync(join(env.runtime, `fake-${keeper.name}.log`), "utf8"),
+        yield* (yield* FileSystem.FileSystem).readFileString(
+          join(env.runtime, `fake-${keeper.name}.log`),
+        ),
       ).toBe(
         "1970-01-01T00:10:00Z info - out=0 err=0 exit=- first=- took=0.0s done\n1970-01-01T00:10:00Z exec sh out=3 err=0 exit=0 first=0.0s took=0.0s done\n",
       );
-    }).pipe(runtimeConfig(env));
+    }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
 
   // The Keeper log of one exec whose events the Provider scripts;
@@ -1633,7 +1683,9 @@ describe("Keeper", () => {
       yield* Deferred.await(paused);
       yield* TestClock.adjust("5 seconds");
       yield* Fiber.join(caller);
-      return readFileSync(join(env.runtime, `fake-${info.name}.log`), "utf8");
+      return yield* (yield* FileSystem.FileSystem).readFileString(
+        join(env.runtime, `fake-${info.name}.log`),
+      );
     });
 
   const hi: ExecEvent = {
@@ -1653,7 +1705,7 @@ describe("Keeper", () => {
       expect(log).toContain(
         " exec sh out=3 err=0 exit=0 first=0.0s took=5.0s done\n",
       );
-    }).pipe(runtimeConfig(env));
+    }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
 
   it.scoped("an empty output chunk is not the first byte", () => {
@@ -1668,7 +1720,7 @@ describe("Keeper", () => {
       expect(log).toContain(
         " exec sh out=3 err=0 exit=0 first=5.0s took=5.0s done\n",
       );
-    }).pipe(runtimeConfig(env));
+    }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
 
   it("the Keeper log never holds exec arguments", async () => {

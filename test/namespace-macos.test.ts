@@ -1,6 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Command, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import {
@@ -248,14 +247,16 @@ const SSHD_PIN =
 
 // A runtime folder that knows Mac us:abc123def4567 as create left it: its OS
 // file and its sshd host key pin.
-const madeMacRuntime = Effect.map(runtimeDir, (runtime) => {
-  writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-  writeFileSync(
+const madeMacRuntime = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const runtime = yield* runtimeDir;
+  yield* fs.writeFileString(join(runtime, "ns-us:abc123def4567.os"), "macos");
+  yield* fs.writeFileString(
     join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
     SSHD_PIN,
   );
   return runtime;
-});
+}).pipe(Effect.provide(NodeContext.layer));
 
 // Runs the effect on `runtime`, or on a new runtime folder when none is
 // given, with captured output.
@@ -336,11 +337,11 @@ describe("Namespace macOS Provider", () => {
         // When
         yield* createdMac();
         // Then
-        expect(
-          statSync(join(runtime, "ns-us:abc123def4567.sshd-known-hosts")).mode &
-            0o777,
-        ).toBe(0o600);
-      }).pipe(withRuntime(runtime)),
+        const pin = yield* (yield* FileSystem.FileSystem).stat(
+          join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
+        );
+        expect(pin.mode & 0o777).toBe(0o600);
+      }).pipe(Effect.provide(NodeContext.layer), withRuntime(runtime)),
     ),
   );
 
@@ -361,23 +362,22 @@ describe("Namespace macOS Provider", () => {
           expect(routed[0]?.[1]).toContain(
             "sudo -n launchctl enable system/com.openssh.sshd && sudo -n launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist && sudo -n ssh-keygen -A >/dev/null && cat /etc/ssh/ssh_host_ed25519_key.pub",
           );
-          const pub = readFileSync(
+          const fs = yield* FileSystem.FileSystem;
+          const pub = (yield* fs.readFileString(
             join(runtime, "ns-us:abc123def4567.key.pub"),
-            "utf8",
-          ).trim();
+          )).trim();
           expect(routed[0]?.[1]).toContain(
             `printf '%s\\n' '${pub}' >> ~/.ssh/authorized_keys`,
           );
           expect(routed.slice(1).every(([via]) => via === "sshd")).toBe(true);
           expect(
-            readFileSync(
+            yield* fs.readFileString(
               join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-              "utf8",
             ),
           ).toBe(
             "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
           );
-        }).pipe(withRuntime(runtime)),
+        }).pipe(Effect.provide(NodeContext.layer), withRuntime(runtime)),
       ),
   );
 
@@ -417,9 +417,11 @@ describe("Namespace macOS Provider", () => {
           );
           expect(failed.calls).toContain("destroy us abc123def4567");
           expect(
-            existsSync(join(runtime, "ns-us:abc123def4567.sshd-known-hosts")),
+            yield* (yield* FileSystem.FileSystem).exists(
+              join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
+            ),
           ).toBe(false);
-        }).pipe(withRuntime(runtime)),
+        }).pipe(Effect.provide(NodeContext.layer), withRuntime(runtime)),
       ),
   );
   it.scoped("every call on a made Mac opens its link through sshd", () =>
@@ -439,10 +441,13 @@ describe("Namespace macOS Provider", () => {
   it.scoped(
     "a call on a Mac with no pinned sshd host key says an older proofbox made it",
     () =>
-      Effect.flatMap(runtimeDir, (runtime) => {
-        writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-        return Effect.gen(function* () {
+      Effect.flatMap(runtimeDir, (runtime) =>
+        Effect.gen(function* () {
           // Given
+          yield* (yield* FileSystem.FileSystem).writeFileString(
+            join(runtime, "ns-us:abc123def4567.os"),
+            "macos",
+          );
           const mac = yield* makeMac();
           // When
           const error = yield* Effect.flip(
@@ -459,8 +464,8 @@ describe("Namespace macOS Provider", () => {
               "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567",
             links: [],
           });
-        }).pipe(withRuntime(runtime));
-      }),
+        }).pipe(Effect.provide(NodeContext.layer), withRuntime(runtime)),
+      ),
   );
   it.scoped("macOS create asks Namespace for a 4 CPU 7168 MB arm64 Mac", () =>
     Effect.gen(function* () {
@@ -839,9 +844,10 @@ describe("Namespace macOS Provider", () => {
           expect(failed.message).toBe(
             `Sandbox ns:us:abc123def4567 failed the macOS prepare check (the test capture is blocked); saved the screen to ${saved} and deleted the Mac`,
           );
-          expect(new Uint8Array(readFileSync(saved))).toEqual(PngHead);
+          const png = yield* (yield* FileSystem.FileSystem).readFile(saved);
+          expect(new Uint8Array(png)).toEqual(PngHead);
           expect(failed.calls).toContain("destroy us abc123def4567");
-        }).pipe(withRuntime(runtime)),
+        }).pipe(Effect.provide(NodeContext.layer), withRuntime(runtime)),
       ),
   );
 
@@ -1157,14 +1163,17 @@ describe("Namespace macOS Provider", () => {
     Effect.gen(function* () {
       // Given
       const log = join(yield* runtimeDir, "memory-kills.log");
-      writeFileSync(log, `${JETSAM_LINES}\n`);
+      yield* (yield* FileSystem.FileSystem).writeFileString(
+        log,
+        `${JETSAM_LINES}\n`,
+      );
       // When
-      const count = execFileSync("sh", ["-c", macKillCount(log)], {
-        encoding: "utf8",
-      });
+      const count = yield* Command.string(
+        Command.make("sh", "-c", macKillCount(log)),
+      );
       // Then
       expect(count).toBe("2\n");
-    }),
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.scoped("a warm exec on a Mac makes one call over the link", () =>
@@ -1302,7 +1311,10 @@ describe("Namespace macOS Provider", () => {
       Effect.gen(function* () {
         // Given: this machine knows it is a Mac but has no sshd pin.
         const mac = yield* makeMac();
-        writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos\n");
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          join(runtime, "ns-us:abc123def4567.os"),
+          "macos\n",
+        );
         // When
         const error = yield* mac.provider
           .get({ name: "abc123def4567", region: "us" })
@@ -1313,18 +1325,19 @@ describe("Namespace macOS Provider", () => {
           "was made by an older proofbox, or on another machine",
         );
         expect(yield* Ref.get(mac.calls)).toEqual([]);
-      }).pipe(withRuntime(runtime)),
+      }).pipe(Effect.provide(NodeContext.layer), withRuntime(runtime)),
     ),
   );
 
   it.scoped("list names a Mac host with no Sandbox state as unfinished", () =>
     Effect.gen(function* () {
       // Given: a Mac host whose state file was never written
+      const fs = yield* FileSystem.FileSystem;
       const paths = yield* keeperPaths({
         provider: "ns",
         name: "us:mac000000000a",
-      }).pipe(Effect.provide(NodeContext.layer));
-      writeFileSync(paths.sshdKnownHosts, SSHD_PIN);
+      });
+      yield* fs.writeFileString(paths.sshdKnownHosts, SSHD_PIN);
       const mac = yield* makeMac({
         answer: () => ({
           exitCode: 1,
@@ -1346,7 +1359,7 @@ describe("Namespace macOS Provider", () => {
           },
         ],
       });
-    }).pipe(withRuntime()),
+    }).pipe(Effect.provide(NodeContext.layer), withRuntime()),
   );
 
   it.scoped("list names a Mac with no pinned sshd host key as unreached", () =>

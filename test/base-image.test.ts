@@ -1,5 +1,5 @@
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, Effect, Fiber, Layer, Ref, TestClock } from "effect";
@@ -28,12 +28,13 @@ describe("Base image", () => {
   it.scoped("baseImageVersion hashes the image files and the Tool bundle", () =>
     Effect.gen(function* () {
       // Given: an image dir, and the same dir with one file changed
+      const fs = yield* FileSystem.FileSystem;
       const dir = yield* scopedTempDir("proofbox-image-");
-      writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
-      writeFileSync(join(dir, "init.sh"), "#!/bin/sh\n");
+      yield* fs.writeFileString(join(dir, "Dockerfile"), "FROM scratch\n");
+      yield* fs.writeFileString(join(dir, "init.sh"), "#!/bin/sh\n");
       // When
       const first = yield* baseImageVersion(dir, []);
-      writeFileSync(join(dir, "Dockerfile"), "FROM debian\n");
+      yield* fs.writeFileString(join(dir, "Dockerfile"), "FROM debian\n");
       const second = yield* baseImageVersion(dir, []);
       // Then
       expect(first).toBe("8c858f0d6b7a");
@@ -44,8 +45,9 @@ describe("Base image", () => {
   it.scoped("macOS tools leave the Linux Base image version unchanged", () =>
     Effect.gen(function* () {
       // Given: an image dir, and the ffmpeg entry as it was before macOS
+      const fs = yield* FileSystem.FileSystem;
       const dir = yield* scopedTempDir("proofbox-image-");
-      writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
+      yield* fs.writeFileString(join(dir, "Dockerfile"), "FROM scratch\n");
       const linuxOnly = [
         {
           name: "ffmpeg",

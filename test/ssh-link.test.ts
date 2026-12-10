@@ -1,11 +1,3 @@
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
 import { join } from "node:path";
 import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { it } from "@effect/vitest";
@@ -41,12 +33,13 @@ const askedSshConfig = Effect.fn("sshLink.askedSshConfig")(
 // An `ssh` on PATH that answers every ctl probe with exit 0, so the link
 // comes back without a real handshake.
 const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* () {
+  const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
-  mkdirSync(binDir);
+  yield* fs.makeDirectory(binDir);
   const path = join(binDir, "ssh");
-  writeFileSync(path, "#!/bin/sh\nexit 0\n");
-  chmodSync(path, 0o755);
+  yield* fs.writeFileString(path, "#!/bin/sh\nexit 0\n");
+  yield* fs.chmod(path, 0o755);
   return { binDir, path };
 });
 
@@ -55,30 +48,32 @@ const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* () {
 const fakeSshForward = Effect.fn("sshLink.fakeSshForward")(function* (
   log: string,
 ) {
+  const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
-  mkdirSync(binDir);
+  yield* fs.makeDirectory(binDir);
   const path = join(binDir, "ssh");
-  writeFileSync(
+  yield* fs.writeFileString(
     path,
     `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nprintf 'debug1: Local forwarding listening on 127.0.0.1 port 40022\\n' >&2\nsleep 60\n`,
   );
-  chmodSync(path, 0o755);
+  yield* fs.chmod(path, 0o755);
   return { binDir, path };
 });
 
 // An `ssh` that answers every ctl probe (`-O`) with exit 0 and runs any
 // other call as a remote command that reads one line of stdin.
 const fakeSshReading = Effect.fn("sshLink.fakeSshReading")(function* () {
+  const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
-  mkdirSync(binDir);
+  yield* fs.makeDirectory(binDir);
   const path = join(binDir, "ssh");
-  writeFileSync(
+  yield* fs.writeFileString(
     path,
     `#!/bin/sh\ncase " $* " in *" -O "*) exit 0 ;; esac\nread x\necho "rc:$?"\n`,
   );
-  chmodSync(path, 0o755);
+  yield* fs.chmod(path, 0o755);
   return { binDir, path };
 });
 
@@ -119,15 +114,16 @@ describe("ssh link", () => {
           expect(link.ssh).toContain(`UserKnownHostsFile=${paths.knownHosts}`);
           expect(link.ssh).not.toContain("StrictHostKeyChecking=no");
           // The key file holds the returned key, owner-only
-          expect(readFileSync(sshKey, "utf8")).toBe(
+          const fs = yield* FileSystem.FileSystem;
+          expect(yield* fs.readFileString(sshKey)).toBe(
             new TextDecoder().decode(PEM),
           );
-          expect(statSync(sshKey).mode & 0o777).toBe(0o600);
+          expect((yield* fs.stat(sshKey)).mode & 0o777).toBe(0o600);
           // ... and the known_hosts file pins the returned host keys, owner-only
-          expect(readFileSync(paths.knownHosts, "utf8")).toBe(
+          expect(yield* fs.readFileString(paths.knownHosts)).toBe(
             `ssh.iad4.namespace.so ${HOST_KEY}\n`,
           );
-          expect(statSync(paths.knownHosts).mode & 0o777).toBe(0o600);
+          expect((yield* fs.stat(paths.knownHosts)).mode & 0o777).toBe(0o600);
         }),
       );
     },
@@ -156,7 +152,8 @@ describe("ssh link", () => {
           // ... and the reported port is the one ssh bound
           expect(forward.port).toBe(40022);
           // ... and ssh ran -N -L to the gateway with the key and pinned hosts
-          const argv = readFileSync(log, "utf8");
+          const fs = yield* FileSystem.FileSystem;
+          const argv = yield* fs.readFileString(log);
           expect(argv).toContain("-N");
           expect(argv).toContain("-L");
           expect(argv).toContain(":5900");
@@ -173,8 +170,8 @@ describe("ssh link", () => {
           });
           const key = join(paths.dir, `ns-f${process.pid}-0.sshkey`);
           expect([
-            statSync(key).mode & 0o777,
-            statSync(`${key}.known-hosts`).mode & 0o777,
+            (yield* fs.stat(key)).mode & 0o777,
+            (yield* fs.stat(`${key}.known-hosts`)).mode & 0o777,
           ]).toEqual([0o600, 0o600]);
         }),
       );
@@ -184,10 +181,11 @@ describe("ssh link", () => {
   it.live("a Live view forward to a deleted Sandbox fails gone", () => {
     return inRuntime(() =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const { dir, fake } = yield* tempSshMaster();
         // Given: the forward's ssh exits 255 at once, and the Namespace list
         // no longer holds the Sandbox
-        writeFileSync(join(dir, "cut"), "");
+        yield* fs.writeFileString(join(dir, "cut"), "");
         const { api } = yield* sandboxApi();
         const executor = yield* CommandExecutor.CommandExecutor;
         // When
@@ -265,7 +263,7 @@ describe("ssh link", () => {
           });
           const sshKey = `${paths.control.replace(/\.ctl$/, "")}.sshkey`;
           if (ride) {
-            writeFileSync(
+            yield* (yield* FileSystem.FileSystem).writeFileString(
               `${paths.control.replace(/\.ctl$/, "")}.sshtarget`,
               "abc123def4567@ssh.iad4.namespace.so\n",
             );
@@ -360,12 +358,13 @@ describe("Keeper link reopen", () => {
     () => {
       return inSandbox(() =>
         Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
           const { dir, fake } = yield* tempSshMaster();
           // Given: a Keeper link whose first run went over its master
           const { link } = yield* openKeeperLink(fake, here);
           yield* link.run("true");
           // When: the master drops
-          rmSync(join(dir, "alive"));
+          yield* fs.remove(join(dir, "alive"));
           const result = yield* link.run("true");
           // Then
           expect({ masterStarts: yield* fake.masterStarts, result }).toEqual({
@@ -382,13 +381,14 @@ describe("Keeper link reopen", () => {
     () => {
       return inSandbox(() =>
         Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
           const { dir, fake } = yield* tempSshMaster();
           // Given
           const { link } = yield* openKeeperLink(fake, here);
           yield* link.run("true");
           // When: the master drops and the gateway does not answer
-          rmSync(join(dir, "alive"));
-          writeFileSync(join(dir, "refuse"), "");
+          yield* fs.remove(join(dir, "alive"));
+          yield* fs.writeFileString(join(dir, "refuse"), "");
           const first = yield* Effect.flip(link.run("true"));
           yield* Effect.flip(link.run("true"));
           // Then
@@ -410,13 +410,14 @@ describe("Keeper link reopen", () => {
     () => {
       return inSandbox(() =>
         Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
           const { dir, fake } = yield* tempSshMaster();
           // Given: the Namespace list no longer holds the Sandbox
           const { link } = yield* openKeeperLink(fake, []);
           yield* link.run("true");
           // When
-          rmSync(join(dir, "alive"));
-          writeFileSync(join(dir, "refuse"), "");
+          yield* fs.remove(join(dir, "alive"));
+          yield* fs.writeFileString(join(dir, "refuse"), "");
           const error = yield* Effect.flip(link.run("true"));
           // Then
           expect({ _tag: error._tag, message: error.message }).toEqual({
@@ -432,17 +433,18 @@ describe("Keeper link reopen", () => {
   it.live("a Keeper link logs one line each time it opens again", () => {
     return inSandbox(() =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const { dir, fake } = yield* tempSshMaster();
         // Given
         const { link, paths } = yield* openKeeperLink(fake, here);
         // When: the master drops twice
         yield* link.run("true");
-        rmSync(join(dir, "alive"));
+        yield* fs.remove(join(dir, "alive"));
         yield* link.run("true");
-        rmSync(join(dir, "alive"));
+        yield* fs.remove(join(dir, "alive"));
         yield* link.run("true");
         // Then
-        const lines = readFileSync(paths.log, "utf8")
+        const lines = (yield* fs.readFileString(paths.log))
           .trimEnd()
           .split("\n")
           .map((line) => {
@@ -462,11 +464,12 @@ describe("Keeper link reopen", () => {
     () => {
       return inSandbox(() =>
         Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
           const { dir, fake } = yield* tempSshMaster();
           // Given: the master goes on answering, and the command's own ssh
           // exits 255 as a mux client does when its master dies
           const { link } = yield* openKeeperLink(fake, here);
-          writeFileSync(join(dir, "cut"), "");
+          yield* fs.writeFileString(join(dir, "cut"), "");
           // When
           const error = yield* Effect.flip(
             Stream.runDrain(link.stream("true")),
@@ -490,6 +493,7 @@ describe("Keeper link reopen", () => {
   it.live("two runs on a dropped Keeper link open it once", () => {
     return inSandbox(() =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const { dir, fake } = yield* tempSshMaster();
         // Given: a new master waits for a line on the fifo `go` between its
         // start and its socket
@@ -497,12 +501,12 @@ describe("Keeper link reopen", () => {
         yield* link.run("true");
         const go = join(dir, "go");
         yield* Command.exitCode(Command.make("mkfifo", go));
-        writeFileSync(join(dir, "hold"), "");
+        yield* fs.writeFileString(join(dir, "hold"), "");
         // When: two runs find the master dropped at once, and the new
         // master goes on once its start is in the log. The run that waits
         // blocks on the open permit before it runs a check, so it logs
         // nothing to wait on.
-        rmSync(join(dir, "alive"));
+        yield* fs.remove(join(dir, "alive"));
         const runs = yield* Effect.fork(
           Effect.all([link.run("true"), link.run("true")], {
             concurrency: "unbounded",
@@ -514,7 +518,6 @@ describe("Keeper link reopen", () => {
             (text ?? "").split("\n").filter((line) => line.startsWith("-M "))
               .length >= 2,
         );
-        const fs = yield* FileSystem.FileSystem;
         yield* fs.writeFileString(go, "go\n");
         const results = yield* Fiber.join(runs);
         // Then

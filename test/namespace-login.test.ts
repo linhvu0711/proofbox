@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { ConfigProvider, Effect, Option, Redacted, TestClock } from "effect";
 import { afterEach, describe, expect } from "vitest";
@@ -25,10 +26,11 @@ const tempDir = scopedTempDir("proofbox-login-");
 const homeWithLogin = Effect.fn("namespaceLoginTest.homeWithLogin")(function* (
   region?: string,
 ) {
+  const fs = yield* FileSystem.FileSystem;
   const home = yield* tempDir;
   const dir = join(home, ".config", "proofbox");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
+  yield* fs.makeDirectory(dir, { recursive: true });
+  yield* fs.writeFileString(
     join(dir, "logins.json"),
     `${JSON.stringify({
       namespace: {
@@ -42,7 +44,7 @@ const homeWithLogin = Effect.fn("namespaceLoginTest.homeWithLogin")(function* (
     { mode: 0o600 },
   );
   return home;
-});
+}, Effect.provide(NodeContext.layer));
 
 const servers: FakeNamespace[] = [];
 

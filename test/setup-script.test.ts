@@ -1,6 +1,7 @@
-import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
@@ -58,7 +59,10 @@ describe("Setup script", () => {
           yield* scopedTempDir("proofbox-setup-"),
           "setup.sh",
         );
-        writeFileSync(script, "#!/bin/sh\necho one\necho two\nexit 3\n");
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          script,
+          "#!/bin/sh\necho one\necho two\nexit 3\n",
+        );
         // When
         const result = yield* Effect.gen(function* () {
           const error = yield* createSandbox({
@@ -79,10 +83,10 @@ describe("Setup script", () => {
           stderr: "one\ntwo\n",
           deletes: 1,
         });
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect(
+  it.scoped(
     "a Setup script line with no line end keeps its first 65,536 characters",
     () =>
       Effect.gen(function* () {
@@ -90,8 +94,11 @@ describe("Setup script", () => {
         // end, then exits 3
         const deletes = yield* Ref.make(0);
         const work = makeGitFolder({ committed: { "a.txt": "a\n" } });
-        const script = join(tempDir("proofbox-setup-"), "setup.sh");
-        writeFileSync(
+        const script = join(
+          yield* scopedTempDir("proofbox-setup-"),
+          "setup.sh",
+        );
+        yield* (yield* FileSystem.FileSystem).writeFileString(
           script,
           "#!/bin/sh\nprintf b\nhead -c 70000 /dev/zero | tr '\\0' a\nexit 3\n",
         );
@@ -108,6 +115,6 @@ describe("Setup script", () => {
         }).pipe(Effect.provide(layers(deletes)));
         // Then
         expect(stderr).toBe(`b${"a".repeat(65_535)}\n`);
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 });

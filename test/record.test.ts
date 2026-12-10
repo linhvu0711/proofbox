@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chdir, cwd } from "node:process";
+import { FileSystem } from "@effect/platform";
 import { it as effectIt } from "@effect/vitest";
 import {
   Chunk,
@@ -832,7 +832,8 @@ describe("Recording and the Proof video", () => {
             expect(error.message).toBe(
               `Recording on ${id} failed: the capture stopped, so no Proof video was made. Saved the screen to ${saved}. Record the walk again.`,
             );
-            expect(new Uint8Array(readFileSync(saved))).toEqual(PNG_HEAD);
+            const png = yield* (yield* FileSystem.FileSystem).readFile(saved);
+            expect(new Uint8Array(png)).toEqual(PNG_HEAD);
           }),
       );
     },
@@ -949,9 +950,10 @@ describe("Recording and the Proof video", () => {
                 `Recording on ${id} failed: the capture stalled, so no Proof video was made.`,
               ),
             ).toBe(true);
-            expect(
-              new Uint8Array(readFileSync(join(dir, "proof-blocked.png"))),
-            ).toEqual(PNG_HEAD);
+            const png = yield* (yield* FileSystem.FileSystem).readFile(
+              join(dir, "proof-blocked.png"),
+            );
+            expect(new Uint8Array(png)).toEqual(PNG_HEAD);
           }),
       );
     },
@@ -1373,7 +1375,8 @@ describe("record stop counts the Action log as change", () => {
             // When
             const error = yield* Effect.flip(stopRecording({ id, out }));
             // Then
-            expect({ error: error._tag, video: existsSync(out) }).toEqual({
+            const video = yield* (yield* FileSystem.FileSystem).exists(out);
+            expect({ error: error._tag, video }).toEqual({
               error: "NothingChangedError",
               video: false,
             });
@@ -1393,7 +1396,8 @@ describe("record stop counts the Action log as change", () => {
             // When
             const error = yield* Effect.flip(stopRecording({ id, out }));
             // Then
-            expect({ error: error._tag, video: existsSync(out) }).toEqual({
+            const video = yield* (yield* FileSystem.FileSystem).exists(out);
+            expect({ error: error._tag, video }).toEqual({
               error: "NothingChangedError",
               video: false,
             });
@@ -1410,10 +1414,11 @@ describe("record stop counts the Action log as change", () => {
           // When
           const error = yield* Effect.flip(stopRecording({ id, out }));
           // Then
+          const video = yield* (yield* FileSystem.FileSystem).exists(out);
           expect({
             error: error instanceof ProviderError,
             message: error.message,
-            video: existsSync(out),
+            video,
           }).toEqual({
             error: true,
             message:

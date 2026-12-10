@@ -1,7 +1,6 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CommandExecutor, FileSystem } from "@effect/platform";
+import { type CommandExecutor, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import {
@@ -28,11 +27,14 @@ import { providerEntry } from "./support/providers.ts";
 const tempDir = (prefix: string) =>
   scopedTempDir(prefix, process.platform === "darwin" ? "/tmp" : tmpdir());
 
-const saveFakeLogin = (home: string) =>
-  writeFileSync(
+const saveFakeLogin = Effect.fn("localSandboxes.saveFakeLogin")(function* (
+  home: string,
+) {
+  yield* (yield* FileSystem.FileSystem).writeFileString(
     join(home, ".config", "proofbox", "logins.json"),
     '{"fake":{"way":"token","token":"t0k"}}',
   );
+});
 
 // A machine with a saved fake login: its HOME, its runtime dir, and the
 // fake Provider. Its folders go with the test's scope.
@@ -45,17 +47,20 @@ const makeMachine = Effect.fn("localSandboxes.makeMachine")(function* (
     readonly runtimeIsFile?: boolean;
   } = {},
 ) {
+  const fs = yield* FileSystem.FileSystem;
   const home = yield* tempDir("proofbox-home-");
   const runtime =
     options.runtimeIsFile === true
       ? join(yield* tempDir("proofbox-file-"), "f")
       : yield* tempDir("proofbox-runtime-");
   if (options.runtimeIsFile === true) {
-    writeFileSync(runtime, "x");
+    yield* fs.writeFileString(runtime, "x");
   }
   const root = yield* tempDir("proofbox-fake-");
-  mkdirSync(join(home, ".config", "proofbox"), { recursive: true });
-  saveFakeLogin(home);
+  yield* fs.makeDirectory(join(home, ".config", "proofbox"), {
+    recursive: true,
+  });
+  yield* saveFakeLogin(home);
   const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const provider: Provider = {
     ...fake,
@@ -97,18 +102,29 @@ const makeMachine = Effect.fn("localSandboxes.makeMachine")(function* (
         Effect.withConfigProvider(ConfigProvider.fromMap(config)),
       ),
   };
+}, Effect.provide(NodeContext.layer));
+
+const savedLogins = Effect.fn("localSandboxes.savedLogins")(function* (
+  home: string,
+) {
+  const text = yield* (yield* FileSystem.FileSystem).readFileString(
+    join(home, ".config", "proofbox", "logins.json"),
+  );
+  return JSON.parse(text) as unknown;
 });
 
-const savedLogins = (home: string): unknown =>
-  JSON.parse(
-    readFileSync(join(home, ".config", "proofbox", "logins.json"), "utf8"),
-  );
-
 // Each create mark in the runtime dir, as its lines.
-const marks = (runtime: string) =>
-  readdirSync(runtime)
-    .filter((name) => name.startsWith("fake-creating-"))
-    .map((name) => readFileSync(join(runtime, name), "utf8").split("\n"));
+const marks = Effect.fn("localSandboxes.marks")(function* (runtime: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const names = (yield* fs.readDirectory(runtime)).filter((name) =>
+    name.startsWith("fake-creating-"),
+  );
+  return yield* Effect.forEach(names, (name) =>
+    Effect.map(fs.readFileString(join(runtime, name)), (text) =>
+      text.split("\n"),
+    ),
+  );
+});
 
 const ownsPid1 = () => {
   try {
@@ -129,13 +145,13 @@ describe("Create marks", () => {
           // When
           const during = yield* withCreateMark(
             machine.provider,
-            Effect.sync(() => marks(machine.runtime)),
+            marks(machine.runtime),
           );
           // Then
           expect(during).toHaveLength(1);
           expect(during[0]?.[0]).toBe(String(process.pid));
           expect(during[0]?.[1]).not.toBe("");
-          expect(marks(machine.runtime)).toEqual([]);
+          expect(yield* marks(machine.runtime)).toEqual([]);
         }).pipe(machine.configured),
       ),
   );
@@ -147,7 +163,7 @@ describe("Create marks", () => {
         // When
         const during = yield* withCreateMark(
           machine.provider,
-          Effect.sync(() => marks(machine.runtime)),
+          marks(machine.runtime),
         );
         // Then
         expect(during).toEqual([]);
@@ -162,7 +178,7 @@ describe("Create marks", () => {
         // When
         const during = yield* withCreateMark(
           machine.provider,
-          Effect.sync(() => marks(machine.runtime)),
+          marks(machine.runtime),
         );
         // Then
         expect(during).toEqual([]);
@@ -211,7 +227,7 @@ describe("Logout and creates", () => {
             unfinishedElsewhere: [],
             failures: [],
           });
-          expect(savedLogins(machine.home)).toEqual({});
+          expect(yield* savedLogins(machine.home)).toEqual({});
         }).pipe(machine.configured),
       ),
   );
@@ -228,7 +244,7 @@ describe("Logout and creates", () => {
           // Then
           expect(result._tag).toBe("LoggedOut");
           expect(seen).toEqual({});
-          expect(marks(machine.runtime)).toEqual([]);
+          expect(yield* marks(machine.runtime)).toEqual([]);
         }).pipe(machine.configured),
       ),
   );
@@ -240,7 +256,7 @@ describe("Logout and creates", () => {
       Effect.flatMap(makeMachine(), (machine) =>
         Effect.gen(function* () {
           for (let round = 0; round < 8; round++) {
-            saveFakeLogin(machine.home);
+            yield* saveFakeLogin(machine.home);
             // When: a create's login reads, 20 ms apart, while it is marked
             const create = (i: number) =>
               Effect.sleep(Duration.millis((round * 7 + i * 5) % 40)).pipe(
@@ -272,7 +288,7 @@ describe("Logout and creates", () => {
                   read.first.includes("fake") && !read.second.includes("fake"),
               ),
             ).toEqual([]);
-            expect(savedLogins(machine.home)).toEqual({});
+            expect(yield* savedLogins(machine.home)).toEqual({});
           }
         }).pipe(machine.configured),
       ),
@@ -283,12 +299,12 @@ describe("Logout and creates", () => {
     "a create mark with no start time holds logout while its process runs",
     () =>
       // Given
-      Effect.flatMap(makeMachine(), (machine) => {
-        writeFileSync(
-          join(machine.runtime, `fake-creating-${process.pid}-0123abcd`),
-          `${process.pid}\n\n`,
-        );
-        return Effect.gen(function* () {
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          yield* (yield* FileSystem.FileSystem).writeFileString(
+            join(machine.runtime, `fake-creating-${process.pid}-0123abcd`),
+            `${process.pid}\n\n`,
+          );
           const waiting = yield* Deferred.make<number>();
           // When
           const logout = yield* Effect.fork(
@@ -300,11 +316,11 @@ describe("Logout and creates", () => {
           yield* Fiber.interrupt(logout);
           // Then
           expect(waited).toBe(1);
-          expect(savedLogins(machine.home)).toEqual({
+          expect(yield* savedLogins(machine.home)).toEqual({
             fake: expect.anything(),
           });
-        }).pipe(machine.configured);
-      }),
+        }).pipe(machine.configured),
+      ),
   );
 
   // Where process 1 is this user's (root, or some containers), the case
@@ -313,12 +329,12 @@ describe("Logout and creates", () => {
     "a create mark whose process id belongs to another user does not hold logout",
     () =>
       // Given
-      Effect.flatMap(makeMachine(), (machine) => {
-        writeFileSync(
-          join(machine.runtime, "fake-creating-1-0123abcd"),
-          "1\n\n",
-        );
-        return Effect.gen(function* () {
+      Effect.flatMap(makeMachine(), (machine) =>
+        Effect.gen(function* () {
+          yield* (yield* FileSystem.FileSystem).writeFileString(
+            join(machine.runtime, "fake-creating-1-0123abcd"),
+            "1\n\n",
+          );
           const calls = yield* Ref.make(0);
           // When
           const result = yield* logOut(machine.provider, () =>
@@ -327,8 +343,8 @@ describe("Logout and creates", () => {
           // Then
           expect(result._tag).toBe("LoggedOut");
           expect(yield* Ref.get(calls)).toBe(0);
-        }).pipe(machine.configured);
-      }),
+        }).pipe(machine.configured),
+      ),
   );
 });
 
@@ -342,24 +358,25 @@ describe("Login files", () => {
     "logout removes the files the Provider names as login files and keeps the rest",
     () =>
       // Given
-      Effect.flatMap(makeMachine({ loginFiles: [fakeTokens] }), (machine) => {
-        for (const name of [
-          "fake-token-1.json",
-          "fake-token-2.json",
-          "fake-keep.json",
-        ]) {
-          writeFileSync(join(machine.runtime, name), "{}");
-        }
-        return Effect.gen(function* () {
+      Effect.flatMap(makeMachine({ loginFiles: [fakeTokens] }), (machine) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          for (const name of [
+            "fake-token-1.json",
+            "fake-token-2.json",
+            "fake-keep.json",
+          ]) {
+            yield* fs.writeFileString(join(machine.runtime, name), "{}");
+          }
           // When
           const result = yield* logOut(machine.provider, () => Effect.void);
           // Then
           expect(result).toMatchObject({ _tag: "LoggedOut", failures: [] });
-          expect(readdirSync(machine.runtime).sort()).toEqual([
+          expect((yield* fs.readDirectory(machine.runtime)).sort()).toEqual([
             "fake-keep.json",
           ]);
-        }).pipe(machine.configured);
-      }),
+        }).pipe(machine.configured),
+      ),
   );
 
   it.scopedLive(
@@ -384,7 +401,7 @@ describe("Login files", () => {
             expect(failures[1]).toMatchObject({
               what: "the cached fake tokens",
             });
-            expect(savedLogins(machine.home)).toEqual({});
+            expect(yield* savedLogins(machine.home)).toEqual({});
           }).pipe(machine.configured),
       ),
   );

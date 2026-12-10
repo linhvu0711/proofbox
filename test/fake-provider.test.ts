@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, Duration, Effect, Stream } from "effect";
@@ -36,8 +36,11 @@ describe("fake Provider", () => {
       if (error._tag === "ProviderError") {
         expect(error.reason).toContain("whole number of seconds");
       }
-      expect(existsSync(root) ? readdirSync(root) : []).toEqual([]);
-    }),
+      const fs = yield* FileSystem.FileSystem;
+      expect(
+        (yield* fs.exists(root)) ? yield* fs.readDirectory(root) : [],
+      ).toEqual([]);
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.scoped("list of a root that does not exist gives no Sandboxes", () =>
@@ -80,10 +83,11 @@ describe("fake Provider", () => {
         { concurrency: "unbounded" },
       );
       // Then: no get failed, and no temp file is left behind
-      expect(readdirSync(join(root, sandbox.name))).not.toContainEqual(
-        expect.stringMatching(/\.tmp$/),
-      );
-    }),
+      const fs = yield* FileSystem.FileSystem;
+      expect(
+        yield* fs.readDirectory(join(root, sandbox.name)),
+      ).not.toContainEqual(expect.stringMatching(/\.tmp$/));
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.scoped("extend writes the Deadline that get reads, in whole seconds", () =>
@@ -99,13 +103,15 @@ describe("fake Provider", () => {
       // When
       yield* fake.extend(ref, new Date(1_200_500));
       const info = yield* fake.get(ref);
-      const file = readFileSync(join(root, sandbox.name, "deadline"), "utf8");
+      const file = yield* (yield* FileSystem.FileSystem).readFileString(
+        join(root, sandbox.name, "deadline"),
+      );
       // Then
       expect({ deadline: info.deadline.toISOString(), file }).toEqual({
         deadline: "1970-01-01T00:20:00.000Z",
         file: "1200\n",
       });
-    }),
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.scoped("fake exec feeds stdin to the command", () =>
@@ -227,10 +233,10 @@ describe("fake Provider", () => {
           Duration.minutes(15),
           Duration.hours(3),
         );
-        rmSync(join(root, sandbox.name, "home"), {
-          recursive: true,
-          force: true,
-        });
+        yield* (yield* FileSystem.FileSystem).remove(
+          join(root, sandbox.name, "home"),
+          { recursive: true },
+        );
         // When
         const error = yield* fake
           .connect({ name: sandbox.name, region: undefined })

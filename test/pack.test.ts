@@ -1,6 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Command, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Effect, Stream } from "effect";
@@ -16,7 +15,10 @@ const grownFolder = Effect.gen(function* () {
     committed: { "big.bin": "x".repeat(500_000) },
   });
   const files = yield* readWorkFolder(folder, 1_000_000);
-  writeFileSync(join(folder, "big.bin"), "x".repeat(5_000_000));
+  yield* (yield* FileSystem.FileSystem).writeFileString(
+    join(folder, "big.bin"),
+    "x".repeat(5_000_000),
+  );
   return { folder, paths: files.map((file) => file.path) };
 });
 
@@ -60,13 +62,10 @@ describe("pack", () => {
         Stream.runDrain(packFiles(folder, "fake:x", paths, 1_000_000)),
       );
       // Then
-      const found = spawnSync("pgrep", [
-        "-P",
-        String(process.pid),
-        "-x",
-        "tar",
-      ]);
-      expect(found.status).toBe(1);
+      const found = yield* Command.exitCode(
+        Command.make("pgrep", "-P", String(process.pid), "-x", "tar"),
+      );
+      expect(found).toBe(1);
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
@@ -100,7 +99,10 @@ describe("pack", () => {
         // grew by 2,001 bytes, to 1,001,001 bytes in all
         const folder = makeGitFolder({ committed: smallFiles() });
         const files = yield* readWorkFolder(folder, 1_000_000);
-        writeFileSync(join(folder, "f0001.txt"), "x".repeat(3000));
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          join(folder, "f0001.txt"),
+          "x".repeat(3000),
+        );
         // When
         const error = yield* Effect.flip(
           Stream.runDrain(

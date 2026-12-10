@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
@@ -15,7 +15,8 @@ describe("Pixel output", () => {
       // When
       yield* writeOut(path, new Uint8Array([1, 2, 3]));
       // Then
-      expect([...readFileSync(path)]).toEqual([1, 2, 3]);
+      const bytes = yield* (yield* FileSystem.FileSystem).readFile(path);
+      expect([...bytes]).toEqual([1, 2, 3]);
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 

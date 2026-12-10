@@ -1,12 +1,5 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
 import { join } from "node:path";
-import { Command, CommandExecutor } from "@effect/platform";
+import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, Effect, Fiber, Stream, TestClock } from "effect";
@@ -68,10 +61,14 @@ const localSandbox = (
 ) =>
   Effect.gen(function* () {
     const executor = yield* CommandExecutor.CommandExecutor;
+    const fs = yield* FileSystem.FileSystem;
     const dir = yield* scopedTempDir("proofbox-checks-");
-    mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "bin", "date"), "#!/bin/sh\necho 1000\n");
-    chmodSync(join(dir, "bin", "date"), 0o755);
+    yield* fs.makeDirectory(join(dir, "bin"));
+    yield* fs.writeFileString(
+      join(dir, "bin", "date"),
+      "#!/bin/sh\necho 1000\n",
+    );
+    yield* fs.chmod(join(dir, "bin", "date"), 0o755);
     const info = infoWith(options.maxLifeAt ?? new Date(10_800_000));
     const extended: Array<string> = [];
     const shell: ChecksShell = {
@@ -150,7 +147,8 @@ describe("command run", () => {
         // When
         yield* Stream.runDrain(runCommand(sandbox.connection, ["true"]));
         // Then
-        expect(readFileSync(join(sandbox.dir, "pushes"), "utf8")).toBe(
+        const fs = yield* FileSystem.FileSystem;
+        expect(yield* fs.readFileString(join(sandbox.dir, "pushes"))).toBe(
           "1900\n1900\n",
         );
       }).pipe(Effect.provide(NodeContext.layer)),
@@ -163,7 +161,8 @@ describe("command run", () => {
       // When
       yield* Stream.runDrain(runCommand(sandbox.connection, ["true"]));
       // Then
-      expect(readFileSync(join(sandbox.dir, "pushes"), "utf8")).toBe(
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* fs.readFileString(join(sandbox.dir, "pushes"))).toBe(
         "1060\n1060\n",
       );
     }).pipe(Effect.provide(NodeContext.layer)),
@@ -230,9 +229,10 @@ describe("command run", () => {
         runCommand(sandbox.connection, ["touch", "ran"]),
       ).pipe(Effect.flip);
       // Then: the command never ran
+      const fs = yield* FileSystem.FileSystem;
       expect({
         message: error.message,
-        ran: existsSync(join(sandbox.dir, "ran")),
+        ran: yield* fs.exists(join(sandbox.dir, "ran")),
       }).toEqual({
         message:
           "Provider fake failed: could not write the Deadline: disk full",

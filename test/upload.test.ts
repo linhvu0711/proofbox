@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, ConfigProvider, Effect, Layer, Ref, Stream } from "effect";
@@ -99,7 +100,10 @@ const grownFolder = Effect.gen(function* () {
     committed: { "a.txt": "a\n", "big.bin": "x".repeat(500_000) },
   });
   const files = yield* readWorkFolder(folder, 1_000_000);
-  writeFileSync(join(folder, "big.bin"), "x".repeat(5_000_000));
+  yield* (yield* FileSystem.FileSystem).writeFileString(
+    join(folder, "big.bin"),
+    "x".repeat(5_000_000),
+  );
   return { folder, files };
 });
 
@@ -589,9 +593,13 @@ describe("upload", () => {
           runCli(env, ["upload", id, folder]),
         );
         expect(first.exitCode).toBe(0);
-        writeFileSync(join(folder, "big.bin"), "x".repeat(500_000));
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(join(folder, "big.bin"), "x".repeat(500_000));
         const files = yield* readWorkFolder(folder, 1_000_000);
-        writeFileSync(join(folder, "big.bin"), "x".repeat(5_000_000));
+        yield* fs.writeFileString(
+          join(folder, "big.bin"),
+          "x".repeat(5_000_000),
+        );
         yield* Effect.flip(
           sendWorkFolder(id, folder, files, 1_000_000).pipe(
             Effect.provide(uploadLayers(env, "socket")),

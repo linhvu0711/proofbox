@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { NodeContext } from "@effect/platform-node";
+import { FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import {
   Chunk,
@@ -163,8 +163,8 @@ describe("Helper call time limits", () => {
         }),
       );
       // Then
-      expect(existsSync(out)).toBe(false);
-    }),
+      expect(yield* (yield* FileSystem.FileSystem).exists(out)).toBe(false);
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   it.scoped(
@@ -231,11 +231,12 @@ describe("Helper call time limits", () => {
           }),
         );
         // Then
-        expect({ err, png: new Uint8Array(readFileSync(out)) }).toEqual({
+        const png = yield* (yield* FileSystem.FileSystem).readFile(out);
+        expect({ err, png: new Uint8Array(png) }).toEqual({
           err: "",
           png: PNG_HEAD,
         });
-      }),
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   type Needs =
@@ -597,11 +598,9 @@ describe("Helper call time limits", () => {
           }),
         );
         // Then
-        expect({ bytes: readFileSync(dest).length, err }).toEqual({
-          bytes: 40,
-          err: "",
-        });
-      }),
+        const video = yield* (yield* FileSystem.FileSystem).readFile(dest);
+        expect({ bytes: video.length, err }).toEqual({ bytes: 40, err: "" });
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
   const stalledFetch = (dest: string) =>
@@ -677,7 +676,8 @@ describe("Helper call time limits", () => {
       // When
       yield* stalledFetch(dest);
       // Then
-      expect(existsSync(`${dest}.part`)).toBe(false);
-    }),
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* fs.exists(`${dest}.part`)).toBe(false);
+    }).pipe(Effect.provide(NodeContext.layer)),
   );
 });
