@@ -280,6 +280,35 @@ const running = (pattern: string) =>
 // from an earlier run never counts.
 const nap = `61.${process.pid}`;
 
+// A helper call `outcome` on a warm desktop Keeper that runs `sleep` for a
+// minute, forked once the command runs, with the clock where its 2 min
+// limit is next.
+const stalledDesktopCall = Effect.fn("keeperTest.stalledDesktopCall")(
+  function* (
+    env: { root: string; runtime: string },
+    outcome: "click" | "build",
+    stdin?: Stream.Stream<Uint8Array>,
+  ) {
+    const keeper = yield* warmKeeper(env, { desktop: true });
+    yield* TestClock.adjust("10 minutes");
+    const caller = yield* Effect.fork(
+      runHelper(
+        keeper.id,
+        { feature: "desktop", paths: { linux: "sleep" } },
+        [nap],
+        {
+          outcome,
+          ...(stdin === undefined ? {} : { stdin }),
+          limit: { _tag: "Act", name: outcome, extra: Duration.zero },
+        },
+      ).pipe(Effect.provide(keeper.layers), Effect.flip),
+    );
+    yield* eventually(running(`sleep ${nap}`));
+    yield* sleepsNear(720_000);
+    return { keeper, caller };
+  },
+);
+
 describe("Keeper", () => {
   afterEach(cleanupEnvs);
 
@@ -1377,21 +1406,7 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a helper call that runs for a minute through a warm Keeper
-      const keeper = yield* warmKeeper(env, { desktop: true });
-      yield* TestClock.adjust("10 minutes");
-      const caller = yield* Effect.fork(
-        runHelper(
-          keeper.id,
-          { feature: "desktop", paths: { linux: "sleep" } },
-          [nap],
-          {
-            outcome: "click",
-            limit: { _tag: "Act", name: "click", extra: Duration.zero },
-          },
-        ).pipe(Effect.provide(keeper.layers), Effect.flip),
-      );
-      yield* eventually(running(`sleep ${nap}`));
-      yield* sleepsNear(720_000);
+      const { caller } = yield* stalledDesktopCall(env, "click");
       // When: its time limit passes
       yield* TestClock.adjust("121 seconds");
       yield* Fiber.join(caller);
@@ -1406,22 +1421,11 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a helper call whose input is sent whole, then runs a minute
-        const keeper = yield* warmKeeper(env, { desktop: true });
-        yield* TestClock.adjust("10 minutes");
-        const caller = yield* Effect.fork(
-          runHelper(
-            keeper.id,
-            { feature: "desktop", paths: { linux: "sleep" } },
-            [nap],
-            {
-              outcome: "build",
-              stdin: Stream.make(new TextEncoder().encode("script\n")),
-              limit: { _tag: "Act", name: "build", extra: Duration.zero },
-            },
-          ).pipe(Effect.provide(keeper.layers), Effect.flip),
+        const { keeper, caller } = yield* stalledDesktopCall(
+          env,
+          "build",
+          Stream.make(new TextEncoder().encode("script\n")),
         );
-        yield* eventually(running(`sleep ${nap}`));
-        yield* sleepsNear(720_000);
         // When: its time limit passes
         yield* TestClock.adjust("121 seconds");
         yield* Fiber.join(caller);
