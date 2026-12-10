@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it as effectIt } from "@effect/vitest";
@@ -7,12 +7,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openLive } from "../src/commands/live.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { liveViewOn, type Provider } from "../src/provider.ts";
-import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
+import {
+  cleanupEnvs,
+  makeEnv,
+  makeSandbox,
+  runCli,
+  scopedTempDir,
+  trackTempDir,
+} from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
-
-const tempRoots: string[] = [];
 
 // A fake Provider that offers a Live view on Linux. Only Namespace has a
 // real one, so `openLive` is tested here with this stub.
@@ -59,22 +64,12 @@ const liveOutput = (provider: Provider, json: boolean) =>
   }).pipe(Effect.provide(testLayers(provider)));
 
 describe("live", () => {
-  afterEach(() => {
-    cleanupEnvs();
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: 50,
-      });
-    }
-  });
+  afterEach(cleanupEnvs);
 
   it("liveViewOn gives the Live view only on an OS that offers one", () => {
     // Given: the plain fake, the stub above, and a Live view with no offer
     const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-    tempRoots.push(root);
+    trackTempDir(root);
     const plain = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
     const live = withLiveView(root);
     const unoffered = { ...live, offers: plain.offers };
@@ -105,32 +100,33 @@ describe("live", () => {
     expect(result.exitCode).toBe(125);
   });
 
-  effectIt.live(
+  effectIt.scopedLive(
     "live --json prints the address and password as one JSON line and stays open",
-    () => {
+    () =>
       // Given: the stub Live view above
-      const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-      tempRoots.push(root);
-      return Effect.gen(function* () {
-        // When
-        const stdout = yield* liveOutput(withLiveView(root), true);
-        // Then
-        expect(stdout).toBe(
-          '{"address":"127.0.0.1:5901","password":"pw1234"}\n',
-        );
-      });
-    },
+      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) =>
+        Effect.gen(function* () {
+          // When
+          const stdout = yield* liveOutput(withLiveView(root), true);
+          // Then
+          expect(stdout).toBe(
+            '{"address":"127.0.0.1:5901","password":"pw1234"}\n',
+          );
+        }),
+      ),
   );
 
-  effectIt.live("live without --json prints the address, then password", () => {
-    // Given: the stub Live view above
-    const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-    tempRoots.push(root);
-    return Effect.gen(function* () {
-      // When
-      const stdout = yield* liveOutput(withLiveView(root), false);
-      // Then
-      expect(stdout).toBe("127.0.0.1:5901\npassword pw1234\n");
-    });
-  });
+  effectIt.scopedLive(
+    "live without --json prints the address, then password",
+    () =>
+      // Given: the stub Live view above
+      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) =>
+        Effect.gen(function* () {
+          // When
+          const stdout = yield* liveOutput(withLiveView(root), false);
+          // Then
+          expect(stdout).toBe("127.0.0.1:5901\npassword pw1234\n");
+        }),
+      ),
+  );
 });

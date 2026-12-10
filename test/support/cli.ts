@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Effect } from "effect";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -70,16 +71,21 @@ export const makeEnv = (
   };
 };
 
+// Deletes a test's temp folder. A Keeper still logging a command whose
+// Caller left, or a Deadline push already writing when its call ended, can
+// land a file in it after the test; the retries let that write finish.
+const removeTempDir = (dir: string): void => {
+  rmSync(dir, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 50,
+  });
+};
+
 export const cleanupEnvs = () => {
   for (const dir of made.splice(0)) {
-    // A Keeper still logging a command whose Caller left can land a file
-    // in the runtime dir; the retries let that write finish first.
-    rmSync(dir, {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 50,
-    });
+    removeTempDir(dir);
   }
 };
 
@@ -101,6 +107,19 @@ export const lockOfDeadProcess = (dir: string): void => {
 export const trackTempDir = (dir: string): void => {
   made.push(dir);
 };
+
+// An Effect test's temp folder, deleted when the test's scope closes. Not
+// `FileSystem.makeTempDirectoryScoped`: that deletes once, and a late write
+// (see removeTempDir) fails it. It needs only a Scope, so a test can make
+// it before its layers are provided.
+export const scopedTempDir = Effect.fn("cli.scopedTempDir")(function* (
+  prefix: string,
+) {
+  return yield* Effect.acquireRelease(
+    Effect.sync(() => mkdtempSync(join(tmpdir(), prefix))),
+    (dir) => Effect.sync(() => removeTempDir(dir)),
+  );
+});
 
 // A setup script holding `content`, in its own tracked folder.
 export const setupScript = (content: string): string => {
