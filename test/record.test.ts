@@ -9,6 +9,7 @@ import {
   Fiber,
   Layer,
   Ref,
+  type Scope,
   Stream,
   TestClock,
 } from "effect";
@@ -25,7 +26,6 @@ import {
   NothingChangedError,
   ProviderError,
 } from "../src/errors.ts";
-import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { Progress } from "../src/progress.ts";
 import type { ExecEvent, ExecOptions, Provider } from "../src/provider.ts";
 import {
@@ -36,9 +36,8 @@ import {
   scopedTempDir,
 } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
-import { commandOf, withCall } from "./support/connection.ts";
+import { fakeMac } from "./support/fake-mac.ts";
 import { testLayers } from "./support/layers.ts";
-import { nodeFs } from "./support/node-fs.ts";
 import {
   CapturedOutput,
   testOutput,
@@ -60,7 +59,6 @@ const blockedMac = (
     { _tag: "Exit" as const, code: 0 },
   ),
 ): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const answer = (argv: ReadonlyArray<string>) => {
     const [, action, remote] = argv;
     if (action === "stop") {
@@ -82,20 +80,7 @@ const blockedMac = (
     }
     return Stream.make({ _tag: "Exit" as const, code: 1 });
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv) => answer(commandOf(argv))),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // A fake Mac whose Recording ran 300 s (start 1000, stop 1300), whose check
@@ -112,7 +97,6 @@ const stoppingMac = (
     readonly scripts?: string[];
   } = {},
 ): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const dir = "/var/lib/proofbox/recordings/1";
   const answer = (
     argv: ReadonlyArray<string>,
@@ -183,28 +167,12 @@ const stoppingMac = (
     }
     return Stream.make({ _tag: "Exit" as const, code: 1 });
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv, options) =>
-          answer(commandOf(argv), options),
-        ),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // A fake Mac with one Step mark, whose Recording builds and downloads but
 // whose Step label cannot be read.
 const labelLessMac = (root: string): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const dir = "/var/lib/proofbox/recordings/1";
   const answer = (argv: ReadonlyArray<string>): Stream.Stream<ExecEvent> => {
     const [, action, remote] = argv;
@@ -242,44 +210,17 @@ const labelLessMac = (root: string): Provider => {
     // The Action log: no actions.
     return text("");
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv) => answer(commandOf(argv))),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // A fake Mac whose record helper takes every call with exit 0; `calls` gets
 // the argv of each one.
 const markingMac = (root: string, calls: string[][]): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const answer = (argv: ReadonlyArray<string>): Stream.Stream<ExecEvent> => {
     calls.push([...argv]);
     return Stream.make({ _tag: "Exit" as const, code: 0 });
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv) => answer(commandOf(argv))),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // `terminal`: the look is on. `hints` gets each hint line, and `warnings`
@@ -319,165 +260,60 @@ const layers = (
   });
 };
 
+// A stub Mac from make, in its own scoped temp folder, made with a 5 min
+// idle time and a 1 h life; body runs with its id under layers(mac, options).
+const onMac = Effect.fn("record.onMac")(function* (
+  make: (root: string) => Provider,
+  body: (
+    id: string,
+  ) => Effect.Effect<
+    unknown,
+    unknown,
+    Layer.Layer.Success<ReturnType<typeof layers>> | Scope.Scope
+  >,
+  options: Parameters<typeof layers>[1] = {},
+) {
+  const root = yield* scopedTempDir("proofbox-fake-");
+  const mac = make(root);
+  return yield* Effect.gen(function* () {
+    const info = yield* mac.create({
+      os: "macos",
+      idle: Duration.minutes(5),
+      maxLife: Duration.hours(1),
+    });
+    return yield* body(`fake:${info.name}`);
+  }).pipe(Effect.provide(layers(mac, options)));
+});
+
 describe("Recording and the Proof video", () => {
   afterEach(cleanupEnvs);
 
   effectIt.scoped(
     "click --mark sets the Step mark and clicks in one call",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const calls: string[][] = [];
-        const mac = markingMac(root, calls);
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          // When
-          yield* clickAt({
-            id,
-            x: 640,
-            y: 360,
-            button: "left",
-            pace: "fast",
-            mark: "step 3: Click Save",
-          });
-          // Then
-          expect(
-            calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
-          ).toEqual([
-            [
-              "/opt/proofbox/record",
-              "act",
-              "step 3: Click Save",
-              "click",
-              "640",
-              "360",
-              "1",
-              "0",
-              "0",
-              "0",
-            ],
-          ]);
-        }).pipe(Effect.provide(layers(mac)));
-      }),
-  );
-
-  effectIt.scoped("click --mark refuses an empty label and sends nothing", () =>
-    Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
+    () => {
       const calls: string[][] = [];
-      const mac = markingMac(root, calls);
-      return Effect.gen(function* () {
-        // Given: the stub Mac above
-        const info = yield* mac.create({
-          os: "macos",
-          idle: Duration.minutes(5),
-          maxLife: Duration.hours(1),
-        });
-        const id = `fake:${info.name}`;
-        // When
-        const error = yield* Effect.flip(
-          clickAt({
-            id,
-            x: 640,
-            y: 360,
-            button: "left",
-            pace: "fast",
-            mark: "",
-          }),
-        );
-        // Then
-        expect({
-          message: error.message,
-          calls: calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
-        }).toEqual({
-          message:
-            'Bad Step mark "": use one line of text, for example "step 3: save the post"',
-          calls: [],
-        });
-      }).pipe(Effect.provide(layers(mac)));
-    }),
-  );
-
-  effectIt.scoped(
-    "click --mark refuses a label with a line break and sends nothing",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const calls: string[][] = [];
-        const mac = markingMac(root, calls);
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          // When
-          const error = yield* Effect.flip(
-            clickAt({
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            // When
+            yield* clickAt({
               id,
               x: 640,
               y: 360,
               button: "left",
               pace: "fast",
-              mark: "step 1\nSave",
-            }),
-          );
-          // Then
-          expect({
-            message: error.message,
-            calls: calls.filter((argv) =>
-              argv[0]?.startsWith("/opt/proofbox/"),
-            ),
-          }).toEqual({
-            message:
-              'Bad Step mark "step 1\nSave": use one line of text, for example "step 3: save the post"',
-            calls: [],
-          });
-        }).pipe(Effect.provide(layers(mac)));
-      }),
-  );
-
-  effectIt.scoped(
-    "click --mark cuts a label over 60 characters as mark does",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const calls: string[][] = [];
-        const warnings: string[] = [];
-        const mac = markingMac(root, calls);
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          // When
-          yield* clickAt({
-            id,
-            x: 640,
-            y: 360,
-            button: "left",
-            pace: "fast",
-            mark: "a".repeat(61),
-          });
-          // Then
-          expect({
-            calls: calls.filter((argv) =>
-              argv[0]?.startsWith("/opt/proofbox/"),
-            ),
-            warnings,
-          }).toEqual({
-            calls: [
+              mark: "step 3: Click Save",
+            });
+            // Then
+            expect(
+              calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
+            ).toEqual([
               [
                 "/opt/proofbox/record",
                 "act",
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "step 3: Click Save",
                 "click",
                 "640",
                 "360",
@@ -486,220 +322,288 @@ describe("Recording and the Proof video", () => {
                 "0",
                 "0",
               ],
-            ],
-            warnings: [
-              'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
-            ],
-          });
-        }).pipe(Effect.provide(layers(mac, { warnings })));
-      }),
+            ]);
+          }),
+      );
+    },
+  );
+
+  effectIt.scoped(
+    "click --mark refuses an empty label and sends nothing",
+    () => {
+      const calls: string[][] = [];
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            // When
+            const error = yield* Effect.flip(
+              clickAt({
+                id,
+                x: 640,
+                y: 360,
+                button: "left",
+                pace: "fast",
+                mark: "",
+              }),
+            );
+            // Then
+            expect({
+              message: error.message,
+              calls: calls.filter((argv) =>
+                argv[0]?.startsWith("/opt/proofbox/"),
+              ),
+            }).toEqual({
+              message:
+                'Bad Step mark "": use one line of text, for example "step 3: save the post"',
+              calls: [],
+            });
+          }),
+      );
+    },
+  );
+
+  effectIt.scoped(
+    "click --mark refuses a label with a line break and sends nothing",
+    () => {
+      const calls: string[][] = [];
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            // When
+            const error = yield* Effect.flip(
+              clickAt({
+                id,
+                x: 640,
+                y: 360,
+                button: "left",
+                pace: "fast",
+                mark: "step 1\nSave",
+              }),
+            );
+            // Then
+            expect({
+              message: error.message,
+              calls: calls.filter((argv) =>
+                argv[0]?.startsWith("/opt/proofbox/"),
+              ),
+            }).toEqual({
+              message:
+                'Bad Step mark "step 1\nSave": use one line of text, for example "step 3: save the post"',
+              calls: [],
+            });
+          }),
+      );
+    },
+  );
+
+  effectIt.scoped(
+    "click --mark cuts a label over 60 characters as mark does",
+    () => {
+      const calls: string[][] = [];
+      const warnings: string[] = [];
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            // When
+            yield* clickAt({
+              id,
+              x: 640,
+              y: 360,
+              button: "left",
+              pace: "fast",
+              mark: "a".repeat(61),
+            });
+            // Then
+            expect({
+              calls: calls.filter((argv) =>
+                argv[0]?.startsWith("/opt/proofbox/"),
+              ),
+              warnings,
+            }).toEqual({
+              calls: [
+                [
+                  "/opt/proofbox/record",
+                  "act",
+                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "click",
+                  "640",
+                  "360",
+                  "1",
+                  "0",
+                  "0",
+                  "0",
+                ],
+              ],
+              warnings: [
+                'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+              ],
+            });
+          }),
+        { warnings },
+      );
+    },
   );
 
   effectIt.scoped(
     "type, key, scroll, and drag --mark each send one record act call",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const calls: string[][] = [];
-        const mac = markingMac(root, calls);
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          const common = { id, pace: "fast", mark: "step 1" } as const;
-          // When
-          yield* typeText({ ...common, text: "hi" });
-          yield* pressKey({ ...common, keys: "Return" });
-          yield* scrollAt({
-            ...common,
-            x: 640,
-            y: 360,
-            direction: "down",
-            steps: 3,
-          });
-          yield* dragFrom({ ...common, x1: 100, y1: 100, x2: 300, y2: 300 });
-          // Then
-          expect(
-            calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
-          ).toEqual([
-            [
-              "/opt/proofbox/record",
-              "act",
-              "step 1",
-              "type",
-              "12",
-              "0",
-              "0",
-              "hi",
-            ],
-            [
-              "/opt/proofbox/record",
-              "act",
-              "step 1",
-              "key",
-              "Return",
-              "0",
-              "0",
-            ],
-            [
-              "/opt/proofbox/record",
-              "act",
-              "step 1",
-              "scroll",
-              "640",
-              "360",
-              "5",
-              "3",
-              "0",
-              "0",
-              "0",
-            ],
-            [
-              "/opt/proofbox/record",
-              "act",
-              "step 1",
-              "drag",
-              "100",
-              "100",
-              "300",
-              "300",
-              "0",
-              "0",
-              "0",
-            ],
-          ]);
-        }).pipe(Effect.provide(layers(mac)));
-      }),
+    () => {
+      const calls: string[][] = [];
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            const common = { id, pace: "fast", mark: "step 1" } as const;
+            // When
+            yield* typeText({ ...common, text: "hi" });
+            yield* pressKey({ ...common, keys: "Return" });
+            yield* scrollAt({
+              ...common,
+              x: 640,
+              y: 360,
+              direction: "down",
+              steps: 3,
+            });
+            yield* dragFrom({ ...common, x1: 100, y1: 100, x2: 300, y2: 300 });
+            // Then
+            expect(
+              calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
+            ).toEqual([
+              [
+                "/opt/proofbox/record",
+                "act",
+                "step 1",
+                "type",
+                "12",
+                "0",
+                "0",
+                "hi",
+              ],
+              [
+                "/opt/proofbox/record",
+                "act",
+                "step 1",
+                "key",
+                "Return",
+                "0",
+                "0",
+              ],
+              [
+                "/opt/proofbox/record",
+                "act",
+                "step 1",
+                "scroll",
+                "640",
+                "360",
+                "5",
+                "3",
+                "0",
+                "0",
+                "0",
+              ],
+              [
+                "/opt/proofbox/record",
+                "act",
+                "step 1",
+                "drag",
+                "100",
+                "100",
+                "300",
+                "300",
+                "0",
+                "0",
+                "0",
+              ],
+            ]);
+          }),
+      );
+    },
   );
 
-  effectIt.scoped("mark cuts a label over 60 characters to 60 and warns", () =>
-    Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
+  effectIt.scoped(
+    "mark cuts a label over 60 characters to 60 and warns",
+    () => {
       const calls: string[][] = [];
       const warnings: string[] = [];
-      const mac = markingMac(root, calls);
-      return Effect.gen(function* () {
-        // Given: the stub Mac above
-        const info = yield* mac.create({
-          os: "macos",
-          idle: Duration.minutes(5),
-          maxLife: Duration.hours(1),
-        });
-        const id = `fake:${info.name}`;
-        // When
-        yield* setMark({ id, label: "a".repeat(61), wait: false });
-        // Then
-        expect({
-          marks: calls.filter((argv) => argv[1] === "mark"),
-          warnings,
-        }).toEqual({
-          marks: [
-            [
-              "/opt/proofbox/record",
-              "mark",
-              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            ],
-          ],
-          warnings: [
-            'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
-          ],
-        });
-      }).pipe(Effect.provide(layers(mac, { warnings })));
-    }),
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            // When
+            yield* setMark({ id, label: "a".repeat(61), wait: false });
+            // Then
+            expect({
+              marks: calls.filter((argv) => argv[1] === "mark"),
+              warnings,
+            }).toEqual({
+              marks: [
+                [
+                  "/opt/proofbox/record",
+                  "mark",
+                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                ],
+              ],
+              warnings: [
+                'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+              ],
+            });
+          }),
+        { warnings },
+      );
+    },
   );
 
   effectIt.scoped(
     "mark --wait cuts a reason over 60 characters to 60 and warns",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const calls: string[][] = [];
-        const warnings: string[] = [];
-        const mac = markingMac(root, calls);
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          // When
-          yield* setMark({ id, label: "a".repeat(61), wait: true });
-          // Then
-          expect({
-            waits: calls.filter((argv) => argv[1] === "wait"),
-            warnings,
-          }).toEqual({
-            waits: [
-              [
-                "/opt/proofbox/record",
-                "wait",
-                '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
-              ],
-            ],
-            warnings: [
-              'Wait mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
-            ],
-          });
-        }).pipe(Effect.provide(layers(mac, { warnings })));
-      }),
-  );
-
-  effectIt.scoped("mark cuts a label at a whole character", () =>
-    Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
+    () => {
       const calls: string[][] = [];
       const warnings: string[] = [];
-      const mac = markingMac(root, calls);
-      return Effect.gen(function* () {
-        // Given: the stub Mac above, and 61 characters that are 62 UTF-16 units
-        const info = yield* mac.create({
-          os: "macos",
-          idle: Duration.minutes(5),
-          maxLife: Duration.hours(1),
-        });
-        const id = `fake:${info.name}`;
-        // When
-        yield* setMark({ id, label: `${"a".repeat(58)}✔👍b`, wait: false });
-        // Then
-        expect({
-          marks: calls.filter((argv) => argv[1] === "mark"),
-          warnings,
-        }).toEqual({
-          marks: [
-            [
-              "/opt/proofbox/record",
-              "mark",
-              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa✔👍",
-            ],
-          ],
-          warnings: [
-            'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa✔👍"',
-          ],
-        });
-      }).pipe(Effect.provide(layers(mac, { warnings })));
-    }),
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            // When
+            yield* setMark({ id, label: "a".repeat(61), wait: true });
+            // Then
+            expect({
+              waits: calls.filter((argv) => argv[1] === "wait"),
+              warnings,
+            }).toEqual({
+              waits: [
+                [
+                  "/opt/proofbox/record",
+                  "wait",
+                  '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+                ],
+              ],
+              warnings: [
+                'Wait mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+              ],
+            });
+          }),
+        { warnings },
+      );
+    },
   );
 
-  effectIt.scoped(
-    "mark cuts before an emoji that would cross 60 characters",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const calls: string[][] = [];
-        const warnings: string[] = [];
-        const mac = markingMac(root, calls);
-        return Effect.gen(function* () {
-          // Given: the stub Mac above, and a thumbs-up with a skin tone, two
-          // code points, at characters 60 and 61
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
+  effectIt.scoped("mark cuts a label at a whole character", () => {
+    const calls: string[][] = [];
+    const warnings: string[] = [];
+    return onMac(
+      (root) => markingMac(root, calls),
+      (id) =>
+        Effect.gen(function* () {
+          // Given: the stub Mac above, and 61 characters that are 62 UTF-16 units
           // When
-          yield* setMark({ id, label: `${"a".repeat(59)}👍🏽`, wait: false });
+          yield* setMark({ id, label: `${"a".repeat(58)}✔👍b`, wait: false });
           // Then
           expect({
             marks: calls.filter((argv) => argv[1] === "mark"),
@@ -709,53 +613,86 @@ describe("Recording and the Proof video", () => {
               [
                 "/opt/proofbox/record",
                 "mark",
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa✔👍",
               ],
             ],
             warnings: [
-              'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+              'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa✔👍"',
             ],
           });
-        }).pipe(Effect.provide(layers(mac, { warnings })));
-      }),
+        }),
+      { warnings },
+    );
+  });
+
+  effectIt.scoped(
+    "mark cuts before an emoji that would cross 60 characters",
+    () => {
+      const calls: string[][] = [];
+      const warnings: string[] = [];
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above, and a thumbs-up with a skin tone, two
+            // code points, at characters 60 and 61
+            // When
+            yield* setMark({ id, label: `${"a".repeat(59)}👍🏽`, wait: false });
+            // Then
+            expect({
+              marks: calls.filter((argv) => argv[1] === "mark"),
+              warnings,
+            }).toEqual({
+              marks: [
+                [
+                  "/opt/proofbox/record",
+                  "mark",
+                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                ],
+              ],
+              warnings: [
+                'Step mark cut to 60 characters: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+              ],
+            });
+          }),
+        { warnings },
+      );
+    },
   );
 
   effectIt.scoped(
     "mark cuts by code point when one character is over 60 code points",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const calls: string[][] = [];
-        const warnings: string[] = [];
-        const mac = markingMac(root, calls);
-        return Effect.gen(function* () {
-          // Given: the stub Mac above, and an `a` with 60 combining accents,
-          // one character of 61 code points
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          // When
-          yield* setMark({
-            id,
-            label: `a${"\u0301".repeat(60)}`,
-            wait: false,
-          });
-          // Then: the mark keeps `a` and 59 accents, never an empty label
-          expect({
-            marks: calls.filter((argv) => argv[1] === "mark"),
-            warnings,
-          }).toEqual({
-            marks: [
-              ["/opt/proofbox/record", "mark", `a${"\u0301".repeat(59)}`],
-            ],
-            warnings: [
-              `Step mark cut to 60 characters: "a${"\u0301".repeat(59)}"`,
-            ],
-          });
-        }).pipe(Effect.provide(layers(mac, { warnings })));
-      }),
+    () => {
+      const calls: string[][] = [];
+      const warnings: string[] = [];
+      return onMac(
+        (root) => markingMac(root, calls),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above, and an `a` with 60 combining accents,
+            // one character of 61 code points
+            // When
+            yield* setMark({
+              id,
+              label: `a${"\u0301".repeat(60)}`,
+              wait: false,
+            });
+            // Then: the mark keeps `a` and 59 accents, never an empty label
+            expect({
+              marks: calls.filter((argv) => argv[1] === "mark"),
+              warnings,
+            }).toEqual({
+              marks: [
+                ["/opt/proofbox/record", "mark", `a${"\u0301".repeat(59)}`],
+              ],
+              warnings: [
+                `Step mark cut to 60 characters: "a${"\u0301".repeat(59)}"`,
+              ],
+            });
+          }),
+        { warnings },
+      );
+    },
   );
 
   it("mark refuses an empty label", async () => {
@@ -877,31 +814,27 @@ describe("Recording and the Proof video", () => {
 
   effectIt.scoped(
     "record stop on a blocked Mac capture names it and downloads the screen",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const mac = blockedMac(root, "the capture stopped");
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          const dir = yield* scopedTempDir("proofbox-out-");
-          // When
-          const error = yield* Effect.flip(
-            stopRecording({ id, out: join(dir, "proof.mp4") }),
-          );
-          // Then
-          const saved = join(dir, "proof-blocked.png");
-          expect(error).toBeInstanceOf(CaptureBlockedError);
-          expect(error.message).toBe(
-            `Recording on ${id} failed: the capture stopped, so no Proof video was made. Saved the screen to ${saved}. Record the walk again.`,
-          );
-          expect(new Uint8Array(readFileSync(saved))).toEqual(PNG_HEAD);
-        }).pipe(Effect.provide(layers(mac)));
-      }),
+    () => {
+      return onMac(
+        (root) => blockedMac(root, "the capture stopped"),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            const dir = yield* scopedTempDir("proofbox-out-");
+            // When
+            const error = yield* Effect.flip(
+              stopRecording({ id, out: join(dir, "proof.mp4") }),
+            );
+            // Then
+            const saved = join(dir, "proof-blocked.png");
+            expect(error).toBeInstanceOf(CaptureBlockedError);
+            expect(error.message).toBe(
+              `Recording on ${id} failed: the capture stopped, so no Proof video was made. Saved the screen to ${saved}. Record the walk again.`,
+            );
+            expect(new Uint8Array(readFileSync(saved))).toEqual(PNG_HEAD);
+          }),
+      );
+    },
   );
 
   effectIt.scoped.each([
@@ -937,90 +870,77 @@ describe("Recording and the Proof video", () => {
   ])(
     "record stop on a blocked Mac capture whose screen cannot be fetched says why ($case)",
     ({ screen, reason }) =>
-      Effect.gen(function* () {
-        // Given: the stub Mac above, whose blocked screen cannot be fetched
-        const root = yield* scopedTempDir("proofbox-fake-");
-        const dir = yield* scopedTempDir("proofbox-out-");
-        const mac = blockedMac(root, "the capture stopped", screen);
-        yield* Effect.gen(function* () {
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          // When
-          const error = yield* Effect.flip(
-            stopRecording({ id, out: join(dir, "proof.mp4") }),
-          );
-          // Then
-          expect(error.message).toBe(
-            `Recording on ${id} failed: the capture stopped, so no Proof video was made. Could not save the screen: ${reason}. Record the walk again.`,
-          );
-        }).pipe(Effect.provide(layers(mac)));
-      }),
+      // Given: the stub Mac above, whose blocked screen cannot be fetched
+      onMac(
+        (root) => blockedMac(root, "the capture stopped", screen),
+        (id) =>
+          Effect.gen(function* () {
+            const dir = yield* scopedTempDir("proofbox-out-");
+            // When
+            const error = yield* Effect.flip(
+              stopRecording({ id, out: join(dir, "proof.mp4") }),
+            );
+            // Then
+            expect(error.message).toBe(
+              `Recording on ${id} failed: the capture stopped, so no Proof video was made. Could not save the screen: ${reason}. Record the walk again.`,
+            );
+          }),
+      ),
   );
 
   effectIt.scoped(
     "at a terminal record stop names a Proof screenshot whose label it cannot read",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const mac = labelLessMac(root);
-        const hints: string[] = [];
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          const dir = yield* scopedTempDir("proofbox-out-");
-          const out = join(dir, "proof.mp4");
-          const shot = join(dir, "proof-1.png");
-          // When
-          yield* stopRecording({ id, out });
-          // Then: the paths print, and the screenshot's line has no label
-          const output = yield* CapturedOutput;
-          const stdout = yield* Ref.get(output.out);
-          expect({
-            stdout: Chunk.toReadonlyArray(stdout).join(""),
-            shot: hints.at(-1),
-          }).toEqual({
-            stdout: `${out}\n${shot}\n`,
-            shot: `Proof screenshot ${shot}, Step 1`,
-          });
-        }).pipe(Effect.provide(layers(mac, { terminal: true, hints })));
-      }),
+    () => {
+      const hints: string[] = [];
+      return onMac(
+        (root) => labelLessMac(root),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            const dir = yield* scopedTempDir("proofbox-out-");
+            const out = join(dir, "proof.mp4");
+            const shot = join(dir, "proof-1.png");
+            // When
+            yield* stopRecording({ id, out });
+            // Then: the paths print, and the screenshot's line has no label
+            const output = yield* CapturedOutput;
+            const stdout = yield* Ref.get(output.out);
+            expect({
+              stdout: Chunk.toReadonlyArray(stdout).join(""),
+              shot: hints.at(-1),
+            }).toEqual({
+              stdout: `${out}\n${shot}\n`,
+              shot: `Proof screenshot ${shot}, Step 1`,
+            });
+          }),
+        { terminal: true, hints },
+      );
+    },
   );
 
   effectIt.scoped(
     "record stop --discard on a blocked Mac capture still names it",
-    () =>
-      Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) => {
-        const mac = blockedMac(root, "the capture stalled");
-        return Effect.gen(function* () {
-          // Given: the stub Mac above
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          const id = `fake:${info.name}`;
-          // When
-          const error = yield* Effect.flip(
-            stopRecording({ id, discard: true }),
-          );
-          // Then
-          expect(error).toBeInstanceOf(CaptureBlockedError);
-          expect(
-            error.message.startsWith(
-              `Recording on ${id} failed: the capture stalled, so no Proof video was made.`,
-            ),
-          ).toBe(true);
-          rmSync(join(process.cwd(), "proof-blocked.png"), { force: true });
-        }).pipe(Effect.provide(layers(mac)));
-      }),
+    () => {
+      return onMac(
+        (root) => blockedMac(root, "the capture stalled"),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: the stub Mac above
+            // When
+            const error = yield* Effect.flip(
+              stopRecording({ id, discard: true }),
+            );
+            // Then
+            expect(error).toBeInstanceOf(CaptureBlockedError);
+            expect(
+              error.message.startsWith(
+                `Recording on ${id} failed: the capture stalled, so no Proof video was made.`,
+              ),
+            ).toBe(true);
+            rmSync(join(process.cwd(), "proof-blocked.png"), { force: true });
+          }),
+      );
+    },
   );
 
   effectIt.scoped(
@@ -1135,10 +1055,17 @@ describe("record stop counts the Action log as change", () => {
   // answers `probe`, whose short check answers `more.shortProbe`, and whose
   // Action log holds `actionLog`. `more.warnings` gets each warning, and
   // `more.scripts` each edit script.
-  const onStoppedMac = <A, E, R>(
+  const onStoppedMac = (
     probe: string,
     actionLog: string | null,
-    body: (id: string, out: string) => Effect.Effect<A, E, R>,
+    body: (
+      id: string,
+      out: string,
+    ) => Effect.Effect<
+      unknown,
+      unknown,
+      Layer.Layer.Success<ReturnType<typeof layers>> | Scope.Scope
+    >,
     more: {
       readonly shortProbe?: string;
       readonly warnings?: string[];
@@ -1147,36 +1074,26 @@ describe("record stop counts the Action log as change", () => {
   ) =>
     Effect.flatMap(
       Effect.all([
-        scopedTempDir("proofbox-fake-"),
         scopedTempDir("proofbox-runtime-"),
         scopedTempDir("proofbox-out-"),
       ]),
-      ([root, runtime, dir]) => {
+      ([runtime, dir]) => {
         const answer = (text: string) =>
           Stream.make(
             { _tag: "Stdout" as const, bytes: new TextEncoder().encode(text) },
             { _tag: "Exit" as const, code: 0 },
           );
-        const mac = stoppingMac(root, answer(probe), actionLog, {
-          ...(more.shortProbe === undefined
-            ? {}
-            : { shortProbe: answer(more.shortProbe) }),
-          ...(more.scripts === undefined ? {} : { scripts: more.scripts }),
-        });
-        return Effect.gen(function* () {
-          const info = yield* mac.create({
-            os: "macos",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          });
-          return yield* body(`fake:${info.name}`, join(dir, "proof.mp4"));
-        }).pipe(
-          Effect.provide(
-            layers(
-              mac,
-              more.warnings === undefined ? {} : { warnings: more.warnings },
-            ),
-          ),
+        return onMac(
+          (root) =>
+            stoppingMac(root, answer(probe), actionLog, {
+              ...(more.shortProbe === undefined
+                ? {}
+                : { shortProbe: answer(more.shortProbe) }),
+              ...(more.scripts === undefined ? {} : { scripts: more.scripts }),
+            }),
+          (id) => body(id, join(dir, "proof.mp4")),
+          more.warnings === undefined ? {} : { warnings: more.warnings },
+        ).pipe(
           Effect.withConfigProvider(
             ConfigProvider.fromMap(
               new Map([["PROOFBOX_RUNTIME_DIR", runtime]]),

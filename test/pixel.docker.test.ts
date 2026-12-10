@@ -22,13 +22,8 @@ import { readXev, startXev, type XevEvent } from "./support/xev.ts";
 const LETTERS_59 =
   "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456";
 
-// The KeyPress events after the first click, and the mean X server time in
-// ms from one to the next.
-const letterGap = (events: ReadonlyArray<XevEvent>) => {
-  const clickAt = events.findIndex((event) => event.type === "ButtonPress");
-  const keys = events
-    .slice(clickAt + 1)
-    .filter((event) => event.type === "KeyPress");
+// The mean X server time in ms from one key press to the next.
+const letterGap = (keys: ReadonlyArray<XevEvent>) => {
   const first = keys[0]?.time ?? 0;
   const last = keys.at(-1)?.time ?? 0;
   return { count: keys.length, gap: (last - first) / (keys.length - 1) };
@@ -47,6 +42,46 @@ describe("Pixel actions", () => {
     containers.push(containerOf(id));
     return id;
   };
+
+  // A Docker Sandbox with xev logging its pointer and key events, and its env.
+  const createWatched = async () => {
+    const env = makeEnv({ docker: true });
+    const id = await create(env);
+    await startXev(env, id);
+    return { env, id };
+  };
+
+  // As createWatched, then a fast click at 700,400 that gives the xev window
+  // the keys.
+  const createFocused = async () => {
+    const sandbox = await createWatched();
+    await runCli(sandbox.env, [
+      "click",
+      sandbox.id,
+      "700",
+      "400",
+      "--pace",
+      "fast",
+    ]);
+    return sandbox;
+  };
+
+  // The ButtonPress events xev saw.
+  const readPresses = async (env: CliEnv, id: string) =>
+    (await readXev(env, id)).filter((event) => event.type === "ButtonPress");
+
+  // The KeyPress events xev saw after the first click.
+  const readKeys = async (env: CliEnv, id: string) => {
+    const events = await readXev(env, id);
+    const clickAt = events.findIndex((event) => event.type === "ButtonPress");
+    return events
+      .slice(clickAt + 1)
+      .filter((event) => event.type === "KeyPress");
+  };
+
+  // The keys pressed after the first click, by name.
+  const readKeysyms = async (env: CliEnv, id: string) =>
+    (await readKeys(env, id)).map((event) => event.keysym);
 
   it("screenshot --out writes a full-size PNG of the desktop", async () => {
     // Given
@@ -182,16 +217,13 @@ describe("Pixel actions", () => {
 
   it("click presses the left button at the point", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["click", id, "700", "400"]);
     // Then
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe("");
-    const events = await readXev(env, id);
-    const presses = events.filter((event) => event.type === "ButtonPress");
+    const presses = await readPresses(env, id);
     expect(presses).toEqual([
       { type: "ButtonPress", root: [700, 400], button: 1 },
     ]);
@@ -199,9 +231,7 @@ describe("Pixel actions", () => {
 
   it("click glides at human pace by default", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const start = Date.now();
     const result = await runCli(env, ["click", id, "100", "100"]);
@@ -219,9 +249,7 @@ describe("Pixel actions", () => {
 
   it("click --pace fast jumps to the point", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "click",
@@ -271,9 +299,7 @@ describe("Pixel actions", () => {
 
   it("a click outside the screen is refused with the screen size", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["click", id, "1440", "100"]);
     // Then
@@ -281,42 +307,28 @@ describe("Pixel actions", () => {
     expect(result.stderr).toBe(
       "Point 1440,100 is outside the screen (1440x900); use x 0 to 1439 and y 0 to 899\n",
     );
-    const events = await readXev(env, id);
-    expect(events.filter((event) => event.type === "ButtonPress")).toHaveLength(
-      0,
-    );
+    expect(await readPresses(env, id)).toHaveLength(0);
   });
 
   it("type sends each letter", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["type", id, "hello", "--pace", "fast"]);
     // Then
     expect(result.exitCode).toBe(0);
-    const events = await readXev(env, id);
-    const clickAt = events.findIndex((event) => event.type === "ButtonPress");
-    const keys = events
-      .slice(clickAt + 1)
-      .filter((event) => event.type === "KeyPress")
-      .map((event) => event.keysym);
+    const keys = await readKeysyms(env, id);
     expect(keys).toEqual(["h", "e", "l", "l", "o"]);
   });
 
   it("type at human pace waits 100 ms between letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["type", id, LETTERS_59]);
     // Then
     expect(result.exitCode).toBe(0);
-    const { count, gap } = letterGap(await readXev(env, id));
+    const { count, gap } = letterGap(await readKeys(env, id));
     expect(count).toBe(59);
     expect(gap).toBeGreaterThanOrEqual(90);
     expect(gap).toBeLessThanOrEqual(110);
@@ -324,10 +336,7 @@ describe("Pixel actions", () => {
 
   it("type at --pace fast waits 12 ms between letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, [
       "type",
@@ -338,7 +347,7 @@ describe("Pixel actions", () => {
     ]);
     // Then
     expect(result.exitCode).toBe(0);
-    const { count, gap } = letterGap(await readXev(env, id));
+    const { count, gap } = letterGap(await readKeys(env, id));
     expect(count).toBe(59);
     // Each letter adds its own send work on top of the 12 ms wait, so the
     // gap runs over 12, never under. CI measured 13.2 (#263); 15 still
@@ -349,10 +358,7 @@ describe("Pixel actions", () => {
 
   it("type with --letter 40ms waits 40 ms between letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, [
       "type",
@@ -367,7 +373,7 @@ describe("Pixel actions", () => {
     ]);
     // Then
     expect(result.exitCode).toBe(0);
-    const { count, gap } = letterGap(await readXev(env, id));
+    const { count, gap } = letterGap(await readKeys(env, id));
     expect(count).toBe(59);
     expect(gap).toBeGreaterThanOrEqual(36);
     expect(gap).toBeLessThanOrEqual(44);
@@ -375,47 +381,29 @@ describe("Pixel actions", () => {
 
   it("type sends text that starts with a dash as letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["type", id, "-n", "--pace", "fast"]);
     // Then
     expect(result.exitCode).toBe(0);
-    const events = await readXev(env, id);
-    const clickAt = events.findIndex((event) => event.type === "ButtonPress");
-    const keys = events
-      .slice(clickAt + 1)
-      .filter((event) => event.type === "KeyPress")
-      .map((event) => event.keysym);
+    const keys = await readKeysyms(env, id);
     expect(keys).toEqual(["minus", "n"]);
   });
 
   it("key sends a key combo", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["key", id, "ctrl+s", "--pace", "fast"]);
     // Then
     expect(result.exitCode).toBe(0);
-    const events = await readXev(env, id);
-    const clickAt = events.findIndex((event) => event.type === "ButtonPress");
-    const keys = events
-      .slice(clickAt + 1)
-      .filter((event) => event.type === "KeyPress")
-      .map((event) => event.keysym);
+    const keys = await readKeysyms(env, id);
     expect(keys).toEqual(["Control_L", "s"]);
   });
 
   it("scroll turns the wheel at the point", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "scroll",
@@ -429,8 +417,7 @@ describe("Pixel actions", () => {
     ]);
     // Then
     expect(result.exitCode).toBe(0);
-    const events = await readXev(env, id);
-    expect(events.filter((event) => event.type === "ButtonPress")).toEqual([
+    expect(await readPresses(env, id)).toEqual([
       { type: "ButtonPress", root: [700, 400], button: 5 },
       { type: "ButtonPress", root: [700, 400], button: 5 },
       { type: "ButtonPress", root: [700, 400], button: 5 },
@@ -439,25 +426,18 @@ describe("Pixel actions", () => {
 
   it("a scroll with zero steps is refused", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["scroll", id, "700", "400", "down", "0"]);
     // Then
     expect(result.exitCode).toBe(125);
     expect(result.stderr).toBe("Bad steps 0: scroll needs at least 1\n");
-    const events = await readXev(env, id);
-    expect(events.filter((event) => event.type === "ButtonPress")).toHaveLength(
-      0,
-    );
+    expect(await readPresses(env, id)).toHaveLength(0);
   });
 
   it("drag presses, moves, and releases", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "drag",
@@ -485,9 +465,7 @@ describe("Pixel actions", () => {
 
   it("a drag that ends outside the screen does nothing", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["drag", id, "100", "200", "1500", "200"]);
     // Then
@@ -624,9 +602,7 @@ describe("Pixel actions", () => {
 
   it("click --screenshot writes the screen after the click", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
     // When
     const result = await runCli(env, [
@@ -645,8 +621,7 @@ describe("Pixel actions", () => {
     );
     expect(bytes.readUInt32BE(16)).toBe(1440);
     expect(bytes.readUInt32BE(20)).toBe(900);
-    const events = await readXev(env, id);
-    const presses = events.filter((event) => event.type === "ButtonPress");
+    const presses = await readPresses(env, id);
     expect(presses).toEqual([
       { type: "ButtonPress", root: [700, 400], button: 1 },
     ]);
@@ -654,9 +629,7 @@ describe("Pixel actions", () => {
 
   it("click --mark --screenshot writes the screen after the click", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     await runCli(env, ["record", "start", id]);
     const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
     // When
@@ -686,9 +659,7 @@ describe("Pixel actions", () => {
 
   it("the Pixel helper run through exec still clicks with its own arguments", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "exec",
@@ -704,10 +675,9 @@ describe("Pixel actions", () => {
       "0",
     ]);
     // Then
-    const events = await readXev(env, id);
     expect({
       code: result.exitCode,
-      presses: events.filter((event) => event.type === "ButtonPress").length,
+      presses: (await readPresses(env, id)).length,
     }).toEqual({ code: 0, presses: 1 });
   });
 });

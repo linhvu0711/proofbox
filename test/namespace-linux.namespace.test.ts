@@ -14,6 +14,7 @@ import {
   expectCatsUnder10s,
   expectQuietExec,
 } from "./support/namespace-live.ts";
+import { recordStop, rightClickCentre } from "./support/recording.ts";
 
 // Real Namespace hosts cost money, so the describe makes one Linux host,
 // shares it, and deletes it.
@@ -63,24 +64,13 @@ describe("Namespace Linux Provider over sshd", () => {
         `step ${n}: open the menu`,
       ]);
       expect(marked.exitCode, marked.stderr).toBe(0);
-      await runCli(env, [
-        "click",
-        id,
-        "720",
-        "450",
-        "--button",
-        "right",
-        "--pace",
-        "fast",
-      ]);
+      await rightClickCentre(env, id);
       await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
     }
     // When
-    const stopped = await runCli(
-      env,
-      ["record", "stop", id, "--out", join(dir, "proof.mp4")],
-      { timeout: 300_000 },
-    );
+    const stopped = await recordStop(env, id, join(dir, "proof.mp4"), [], {
+      timeout: 300_000,
+    });
     // Then
     expect(stopped.exitCode, stopped.stderr).toBe(0);
     expect(stopped.stderr).not.toContain("sent no bytes");
