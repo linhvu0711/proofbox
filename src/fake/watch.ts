@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
-import { Duration, Effect, Option, Schedule } from "effect";
+import { Clock, Duration, Effect, Option, Schedule } from "effect";
 import { parseDeadline } from "../deadline.ts";
 import { causeText, ProviderError } from "../errors.ts";
 
@@ -53,7 +53,8 @@ export const watchSandbox = Effect.fn("watch.watchSandbox")(function* (
       yield* Effect.sleep(Duration.seconds(1));
       continue;
     }
-    const remaining = deadline.value.getTime() - Date.now();
+    const now = yield* Clock.currentTimeMillis;
+    const remaining = deadline.value.getTime() - now;
     if (remaining <= 0) {
       yield* deleteSandbox(root, name);
       return;
