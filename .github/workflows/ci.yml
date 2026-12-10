@@ -59,7 +59,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm lint
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: pnpm test --maxWorkers=4
       - run: pnpm build
       - run: node dist/main.js --help
       - run: test "$(node dist/main.js --version)" = "proofbox 0.0.0 ($(git rev-parse --short=7 HEAD))"
