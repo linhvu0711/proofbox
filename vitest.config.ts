@@ -1,4 +1,5 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import { TimeSequencer } from "./scripts/test-shard.ts";
 
 export default defineConfig({
   test: {
@@ -15,5 +16,6 @@ export default defineConfig({
     // GitHub runner for a public repo has 4 cores and runs nothing else.
     testTimeout: 60_000,
     maxWorkers: "50%",
+    sequence: { sequencer: TimeSequencer },
   },
 });
