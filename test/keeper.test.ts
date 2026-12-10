@@ -58,8 +58,7 @@ import {
 } from "./support/keeper.ts";
 import { CapturedOutput } from "./support/output.ts";
 import { fakeSandbox, providerEntry } from "./support/providers.ts";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+import { folderHolds, untilFile, watchKeepers } from "./support/wait.ts";
 
 const keeperPid = (env: { runtime: string }, name: string) =>
   Number.parseInt(
@@ -375,31 +374,32 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given: a create held after its early Keeper started
         const env = makeEnv();
+        const keepers = yield* Effect.promise(() => watchKeepers());
         const hold = join(env.root, "release-create");
         let interrupt = () => {};
         const creating = runCli(
           env,
           ["create", "--os", "linux", "--provider", "fake"],
           {
-            set: { PROOFBOX_FAKE_CREATE_HOLD: hold },
+            set: { PROOFBOX_FAKE_CREATE_HOLD: hold, ...keepers.env },
             onSpawn: (send) => {
               interrupt = send;
             },
           },
         );
         const sandboxes = () =>
-          existsSync(env.root)
-            ? readdirSync(env.root).filter((f) => f !== "release-create")
-            : [];
-        yield* eventually(Effect.sync(() => sandboxes().length > 0));
+          readdirSync(env.root).filter((f) => f !== "release-create");
+        yield* Effect.promise(() =>
+          folderHolds(env.root, (names) =>
+            names.some((f) => f !== "release-create"),
+          ),
+        );
         const [name = ""] = sandboxes();
-        yield* eventually(running(`keeper-main.ts fake:${name}`));
+        const pid = yield* Effect.promise(() => keepers.started());
         // When
         interrupt();
         yield* Effect.promise(() => creating);
-        yield* eventually(
-          Effect.map(running(`keeper-main.ts fake:${name}`), (on) => !on),
-        );
+        yield* Effect.promise(() => keepers.ended(pid));
         // Then
         expect(yield* running(`keeper-main.ts fake:${name}`)).toBe(false);
       }),
@@ -433,15 +433,16 @@ describe("Keeper", () => {
   it("exec starts a new Keeper after the old one is killed", async () => {
     // Given
     const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
+    const keepers = await watchKeepers();
+    const id = await makeSandbox(env, "fake", [], { set: keepers.env });
     const name = id.slice("fake:".length);
     const oldPid = keeperPid(env, name);
     process.kill(oldPid, "SIGKILL");
-    for (let i = 0; i < 50 && alive(oldPid); i++) {
-      await sleep(100);
-    }
+    await keepers.ended(oldPid);
     // When
-    const result = await runCli(env, ["exec", id, "--", "echo", "back"]);
+    const result = await runCli(env, ["exec", id, "--", "echo", "back"], {
+      set: keepers.env,
+    });
     // Then
     expect(result.stdout).toBe("back\n");
     expect(result.stderr).toBe("");
@@ -455,13 +456,12 @@ describe("Keeper", () => {
     // Given: a Sandbox whose Keeper was killed, and a socket path that
     // links to itself, so a connect fails with ELOOP
     const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
+    const keepers = await watchKeepers();
+    const id = await makeSandbox(env, "fake", [], { set: keepers.env });
     const name = id.slice("fake:".length);
     const oldPid = keeperPid(env, name);
     process.kill(oldPid, "SIGKILL");
-    for (let i = 0; i < 50 && alive(oldPid); i++) {
-      await sleep(100);
-    }
+    await keepers.ended(oldPid);
     const socket = join(env.runtime, `fake-${name}.sock`);
     rmSync(socket, { force: true });
     symlinkSync(socket, socket);
@@ -480,18 +480,15 @@ describe("Keeper", () => {
   it("delete stops the Keeper", async () => {
     // Given
     const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
+    const keepers = await watchKeepers();
+    const id = await makeSandbox(env, "fake", [], { set: keepers.env });
     const name = id.slice("fake:".length);
     const pid = keeperPid(env, name);
     // When
     await runCli(env, ["delete", id]);
-    let gone = false;
-    for (let i = 0; i < 20 && !gone; i++) {
-      await sleep(100);
-      gone = !alive(pid);
-    }
+    await keepers.ended(pid);
     // Then
-    expect(gone).toBe(true);
+    expect(alive(pid)).toBe(false);
     expect(existsSync(join(env.runtime, `fake-${name}.sock`))).toBe(false);
     expect(existsSync(join(env.runtime, `fake-${name}.pid`))).toBe(false);
   });
@@ -502,6 +499,7 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given
         const { env, id, socket } = yield* openKeeperSocket();
+        const log = join(env.runtime, `fake-${id.slice("fake:".length)}.log`);
         // When: `true` exits at once while the Caller keeps writing input;
         // a write that fails, as on EPIPE, fails the test
         yield* writeFrame(
@@ -509,7 +507,7 @@ describe("Keeper", () => {
           "fake",
           encodeRequest({ exec: ["true"], stdin: true }),
         );
-        yield* Effect.sleep(Duration.millis(500));
+        yield* untilFile(log, (text) => text?.includes(" exec true ") === true);
         yield* writeFrame(
           socket,
           "fake",
@@ -520,7 +518,6 @@ describe("Keeper", () => {
           yield* Stream.runCollect(readReplies(socket, "fake")),
         );
         // Then: the exit frame came back, and the Keeper still serves
-        yield* Effect.sleep(Duration.millis(200));
         expect(replies).toEqual([{ exit: 0, kills: [0, 0] }]);
         const again = yield* Effect.promise(() =>
           runCli(env, ["exec", id, "--", "echo", "still"]),
@@ -555,12 +552,11 @@ describe("Keeper", () => {
         // this test checks that the Keeper closes it once the end marker
         // lands, so it counts the lines and waits for the close.
         let lines = 0;
-        let closed = false;
         socket.on("data", (data) => {
           lines += data.toString("utf8").split("\n").length - 1;
         });
-        socket.on("close", () => {
-          closed = true;
+        const closed = Effect.async<void>((resume) => {
+          socket.once("close", () => resume(Effect.void));
         });
         // When: the command sleeps 0.2s; the Caller pushes more input than
         // the Mailbox (16) and the process pipe can hold, so an offer is
@@ -578,12 +574,9 @@ describe("Keeper", () => {
         );
         // Then: the parked offer wakes, the end marker lands, the socket
         // closes
-        for (let i = 0; i < 40 && !closed; i++) {
-          yield* Effect.sleep(Duration.millis(100));
-        }
+        yield* closed;
         // The one reply is the exit frame — or an EPIPE fail frame when the
         // pipe fills before sleep exits. Either way the socket must close.
-        expect(closed).toBe(true);
         expect(lines).toBe(1);
         const again = yield* Effect.promise(() =>
           runCli(env, ["exec", id, "--", "echo", "still"]),
@@ -597,15 +590,19 @@ describe("Keeper", () => {
     Effect.gen(function* () {
       // Given
       const { env, id, socket } = yield* openKeeperSocket();
+      const started = join(env.root, "started");
+      const log = join(env.runtime, `fake-${id.slice("fake:".length)}.log`);
       // When: a client starts a long exec and disappears
       yield* writeFrame(
         socket,
         "fake",
-        encodeRequest({ exec: ["sleep", "5"] }),
+        encodeRequest({
+          exec: ["sh", "-c", `touch '${started}'; sleep 30`],
+        }),
       );
-      yield* Effect.sleep(Duration.millis(300));
+      yield* untilFile(started, (text) => text !== undefined);
       socket.destroy();
-      yield* Effect.sleep(Duration.millis(300));
+      yield* untilFile(log, (text) => text?.includes(" exec sh ") === true);
       // Then: the Keeper still serves
       const again = yield* Effect.promise(() =>
         runCli(env, ["exec", id, "--", "echo", "still"]),
@@ -619,7 +616,10 @@ describe("Keeper", () => {
     // Given: a Sandbox with the default idle, so its Keeper starts long
     // before the Deadline
     const env = makeEnv();
-    const name = (await makeSandbox(env, "fake")).slice("fake:".length);
+    const keepers = await watchKeepers();
+    const name = (
+      await makeSandbox(env, "fake", [], { set: keepers.env })
+    ).slice("fake:".length);
     const pid = keeperPid(env, name);
     // When: the Deadline passes. Write a temp file and rename it, like the
     // fake does, so the Keeper never reads a half-written Deadline file.
@@ -629,13 +629,9 @@ describe("Keeper", () => {
       `${Math.floor((Date.now() - 1000) / 1000)}\n`,
     );
     renameSync(`${deadlineFile}.tmp`, deadlineFile);
-    let gone = false;
-    for (let i = 0; i < 40 && !gone; i++) {
-      await sleep(200);
-      gone = !alive(pid);
-    }
+    await keepers.ended(pid);
     // Then
-    expect(gone).toBe(true);
+    expect(alive(pid)).toBe(false);
   });
 
   it.effect(
