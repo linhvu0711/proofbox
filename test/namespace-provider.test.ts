@@ -2256,6 +2256,11 @@ const warmNamespace = (
     return { runs, streams, spawned, calls, extended, ran, layers };
   });
 
+// Waits for the next 900 s Deadline push; the Keeper's own 120 s host
+// pushes may land before it.
+const deadlinePushed = (extended: Queue.Queue<number>) =>
+  Effect.repeat(Queue.take(extended), { until: (seconds) => seconds === 900 });
+
 describe("Namespace Provider through the Keeper", () => {
   it.scoped("a warm exec through the Keeper makes one call over the link", () =>
     Effect.gen(function* () {
@@ -2275,7 +2280,7 @@ describe("Namespace Provider through the Keeper", () => {
         stream: yield* Ref.get(ns.streams),
       }).toEqual({ run: 0, stream: 1 });
       expect(yield* Ref.get(ns.spawned)).toEqual([]);
-      yield* Queue.take(ns.extended);
+      yield* deadlinePushed(ns.extended);
       expect(yield* callLines(ns.calls)).toContain(
         "extend us abc123def4567 900",
       );
@@ -2294,7 +2299,7 @@ describe("Namespace Provider through the Keeper", () => {
           );
         const ns = yield* warmNamespace((_calls, extended) =>
           Stream.concat(
-            Stream.execute(Queue.take(extended)),
+            Stream.execute(deadlinePushed(extended)),
             Stream.fromIterable<ExecEvent>([
               stderrEvent(CHECKS_START),
               stderrEvent(checksTrailer(0, 0)),
@@ -2304,7 +2309,7 @@ describe("Namespace Provider through the Keeper", () => {
         );
         // When
         yield* execInSandbox(NS_ID, ["true"]).pipe(Effect.provide(ns.layers));
-        yield* Queue.take(ns.extended);
+        yield* deadlinePushed(ns.extended);
         // Then
         expect(yield* pushes(ns.calls)).toEqual([
           "extend us abc123def4567 900",
