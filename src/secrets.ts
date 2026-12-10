@@ -17,8 +17,10 @@ import { shellJoin } from "./shell.ts";
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+const SecretName = Schema.String.pipe(Schema.pattern(NAME));
+
 const Secret = Schema.Struct({
-  name: Schema.String.pipe(Schema.pattern(NAME)),
+  name: SecretName,
   value: Schema.RedactedFromSelf(Schema.String),
 });
 type Secret = typeof Secret.Type;
@@ -40,7 +42,7 @@ export const parseEnvLines = Effect.fn("secrets.parseEnvLines")(function* (
     }
     const at = line.indexOf("=");
     const name = line.slice(0, at).trim();
-    if (at === -1 || !NAME.test(name)) {
+    if (at === -1 || !Schema.is(SecretName)(name)) {
       return yield* new SecretsFileLineError({ path, line: lineNumber });
     }
     const rawValue = line.slice(at + 1);

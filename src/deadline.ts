@@ -1,4 +1,12 @@
-import { Clock, Duration, Effect, Option, Schedule, Schema } from "effect";
+import {
+  Clock,
+  Duration,
+  Effect,
+  Option,
+  ParseResult,
+  Schedule,
+  Schema,
+} from "effect";
 import { BadSpanError } from "./errors.ts";
 import type {
   Os,
@@ -108,10 +116,23 @@ export const deadlineSeconds = (deadline: Date): number =>
 export const deadlineText = (deadline: Date): string =>
   `${deadlineSeconds(deadline)}\n`;
 
+const DeadlineText = Schema.transformOrFail(
+  Schema.String,
+  Schema.DateFromSelf,
+  {
+    strict: true,
+    decode: (text, _, ast) => {
+      const match = /^([0-9]+)\n?$/.exec(text);
+      return match === null
+        ? ParseResult.fail(new ParseResult.Type(ast, text))
+        : ParseResult.succeed(new Date(Number(match[1]) * 1000));
+    },
+    encode: (deadline) => ParseResult.succeed(deadlineText(deadline)),
+  },
+);
+
 export const parseDeadline = (text: string): Option.Option<Date> =>
-  /^[0-9]+\n?$/.test(text)
-    ? Option.some(new Date(Number(text.trim()) * 1000))
-    : Option.none();
+  Schema.decodeUnknownOption(DeadlineText)(text);
 
 export const nextDeadline = (options: {
   readonly now: Date;

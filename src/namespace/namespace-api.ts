@@ -9,7 +9,7 @@ import {
 import { extractClaims, fromBearerToken } from "@namespacelabs/sdk/auth";
 import { InstanceMetadata_Status } from "@namespacelabs/sdk/proto/namespace/cloud/compute/v1beta/compute_pb";
 import { LabelFilterEntry_LabelFilterOp } from "@namespacelabs/sdk/proto/namespace/stdlib/labels_pb";
-import { Config, Effect, Option, Redacted } from "effect";
+import { Config, Effect, Option, Redacted, Schema } from "effect";
 import {
   type BadLoginsFileError,
   causeText,
@@ -37,6 +37,13 @@ import {
   unreachable,
 } from "./namespace-request.ts";
 import { DEFAULT_REGION } from "./regions.ts";
+
+const TenantClaims = Schema.Struct({
+  tenantId: Schema.propertySignature(Schema.String).pipe(
+    Schema.fromKey("tenant_id"),
+  ),
+  exp: Schema.Number,
+});
 
 export type ApiLoginError =
   | NotLoggedInError
@@ -349,12 +356,18 @@ export const makeNamespaceApi = (deps: {
           : unreachable(),
       ),
     );
-    const claims = extractClaims(Redacted.value(token));
-    const tenantId = claims?.tenant_id;
-    const exp = claims?.exp;
-    return typeof tenantId === "string" && typeof exp === "number"
-      ? { account: tenantId, expiresAt: new Date(exp * 1000) }
-      : ({} satisfies ProviderAccount);
+    return Option.match(
+      Schema.decodeUnknownOption(TenantClaims)(
+        extractClaims(Redacted.value(token)),
+      ),
+      {
+        onNone: () => ({}) satisfies ProviderAccount,
+        onSome: (claims) => ({
+          account: claims.tenantId,
+          expiresAt: new Date(claims.exp * 1000),
+        }),
+      },
+    );
   });
 
   const create = Effect.fn("NamespaceApi.create")(function* (

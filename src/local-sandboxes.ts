@@ -8,6 +8,7 @@ import {
   Either,
   Option,
   Schedule,
+  Schema,
 } from "effect";
 import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
@@ -21,6 +22,8 @@ import {
 import { envToken, envTokenName } from "./login/provider-login.ts";
 import type { Provider } from "./provider.ts";
 import { formatSandboxId } from "./sandbox-id.ts";
+
+const PidText = Schema.String.pipe(Schema.pattern(/^\d+$/));
 
 const runtimeEntries = Effect.fn("localSandboxes.runtimeEntries")(function* (
   prefix: string,
@@ -129,7 +132,7 @@ const liveCreates = Effect.fn("localSandboxes.liveCreates")(function* (
   const live: Array<string> = [];
   for (const mark of marks) {
     const [pid = "", started = ""] = mark.text.split("\n");
-    if (!/^\d+$/.test(pid)) {
+    if (!Schema.is(PidText)(pid)) {
       continue;
     }
     // With no start time to compare, a process id this user runs counts:

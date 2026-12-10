@@ -2,13 +2,23 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import type { PlatformError } from "@effect/platform/Error";
-import { Clock, Data, Duration, Effect, Option, Schedule } from "effect";
+import {
+  Clock,
+  Data,
+  Duration,
+  Effect,
+  Option,
+  Schedule,
+  Schema,
+} from "effect";
 import { isSystemError } from "./errors.ts";
 import { ownStart, stillRuns } from "./keeper/paths.ts";
 import { readOptionalFile } from "./optional-file.ts";
 
 // A held lock, inside this file only: it tells the retry to try again.
 class LockHeldError extends Data.TaggedError("LockHeldError") {}
+
+const Pid = Schema.Number.pipe(Schema.int(), Schema.positive());
 
 interface Owner {
   readonly pid: number;
@@ -129,9 +139,7 @@ const tryTake = Effect.fn("fileLock.tryTake")(function* (
     return yield* take(dir, token, started);
   }
   const live =
-    Number.isInteger(owner.pid) &&
-    owner.pid > 0 &&
-    (yield* stillRuns(owner.pid, owner.started));
+    Schema.is(Pid)(owner.pid) && (yield* stillRuns(owner.pid, owner.started));
   if (live) {
     return false;
   }

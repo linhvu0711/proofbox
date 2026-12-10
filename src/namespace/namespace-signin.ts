@@ -100,6 +100,8 @@ const CompletedLogin = Schema.Struct({
   ),
 });
 
+const SessionClaims = Schema.Struct({ exp: Schema.Number });
+
 // A 30-day login: opens the wait for a click on the login page and names
 // the page's URL.
 export const startLogin = Effect.fn("namespaceSignin.startLogin")(function* () {
@@ -149,14 +151,16 @@ export const completeLogin = Effect.fn("namespaceSignin.completeLogin")(
       return yield* badAnswer("CompleteTenantLogin");
     }
     const row = decoded.value[0];
-    const exp = extractClaims(row.sessionToken)?.exp;
-    if (typeof exp !== "number") {
+    const claims = Schema.decodeUnknownOption(SessionClaims)(
+      extractClaims(row.sessionToken),
+    );
+    if (Option.isNone(claims)) {
       return yield* badAnswer("CompleteTenantLogin");
     }
     return {
       session: Redacted.make(row.sessionToken),
       account: row.tenantName,
-      expiresAt: new Date(exp * 1000),
+      expiresAt: new Date(claims.value.exp * 1000),
     };
   },
 );
