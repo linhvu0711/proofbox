@@ -18,7 +18,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Test a platform error's reason: `isSystemError` from `src/errors.ts`.
 - Build a file path: `node:path`, with `path.posix` for a path on the Sandbox. Old way: string templates (#312).
 - Read the current time: `Clock.currentTimeMillis`.
-- Write a date as epoch seconds: `deadlineSeconds` from `src/deadline.ts`. Old way: own copies (#312).
+- Write a date as epoch seconds: `deadlineSeconds` from `src/deadline.ts`.
 - Cut text to a length: `Intl.Segmenter`. Old way: cuts by code point (#312).
 - Read an env file: `parseEnvLines` for a file a user wrote; `envBodyNames`, which #312 adds next to `envBody`, for a file proofbox wrote. Old way: the regex in `src/setup-env.ts` (#312).
 - Split a stream into lines: `Stream.splitLines`. Old way: an own decoder loop (#312).

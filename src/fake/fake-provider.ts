@@ -15,6 +15,7 @@ import {
 import type { ChecksShell } from "../command-checks.ts";
 import { commandEvents } from "../command-events.ts";
 import {
+  deadlineSeconds,
   deadlineText,
   firstDeadline,
   formatSpan,
@@ -306,11 +307,9 @@ export const makeFakeProvider = (options: {
         Effect.provideService(FileSystem.FileSystem, fs),
       )).maxLife;
       yield* fs
-        .writeFileString(
-          maxLife,
-          String(Math.floor(maxLifeAt.getTime() / 1000)),
-          { mode: 0o600 },
-        )
+        .writeFileString(maxLife, String(deadlineSeconds(maxLifeAt)), {
+          mode: 0o600,
+        })
         .pipe(Effect.mapError((error) => fail(causeText(error))));
     }
     yield* Effect.all(

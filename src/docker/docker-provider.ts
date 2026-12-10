@@ -200,7 +200,7 @@ const writeDeadline = Effect.fn("dockerProvider.writeDeadline")(function* <E>(
     "-c",
     'tmp=/run/proofbox/.deadline.$$; printf "%s\n" "$1" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
     "sh",
-    String(Math.floor(deadline.getTime() / 1000)),
+    String(deadlineSeconds(deadline)),
   ]);
   if (written.exitCode !== 0) {
     // A container that went is gone, as a read of it says.
@@ -332,7 +332,7 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       "--env",
       `PROOFBOX_DEADLINE=${deadlineSeconds(first)}`,
       "--env",
-      `PROOFBOX_MAX_LIFE_AT=${Math.floor(maxLifeAt.getTime() / 1000)}`,
+      `PROOFBOX_MAX_LIFE_AT=${deadlineSeconds(maxLifeAt)}`,
       ...(options.runArgs ?? []),
       tag,
     ]);
