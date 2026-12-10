@@ -12,6 +12,24 @@ import { keepSetupEnv, withProofboxEnv } from "./setup-env.ts";
 const KEEP_LINES = 50;
 const MAX_LINE = 65_536;
 
+// Drops each line's characters past MAX_LINE as the text comes, so a line
+// with no line end never grows without a bound while splitLines waits for
+// its end. `since` counts the characters since the last \n or \r.
+const capLines = (since: number, text: string): readonly [number, string] => {
+  let count = since;
+  let kept = "";
+  for (const part of text.split(/([\n\r])/)) {
+    if (part === "\n" || part === "\r") {
+      count = 0;
+      kept += part;
+    } else {
+      kept += part.slice(0, Math.max(0, MAX_LINE - count));
+      count += part.length;
+    }
+  }
+  return [count, kept];
+};
+
 class SetupScriptExit extends Data.TaggedError("SetupScriptExit")<{
   readonly code: number;
   readonly lines: ReadonlyArray<string>;
@@ -56,8 +74,6 @@ export const runSetupScript = Effect.fn("setupScript.runSetupScript")(
               withProofboxEnv(files, [setupPath]),
             );
             const exitCode = yield* Ref.make(0);
-            // Each kept line is cut to its tail: that is all "last 50 lines"
-            // needs.
             const lines = yield* ran.pipe(
               Stream.tap((event) =>
                 event._tag === "Exit"
@@ -70,9 +86,10 @@ export const runSetupScript = Effect.fn("setupScript.runSetupScript")(
                   : Option.some(event.bytes),
               ),
               Stream.decodeText(),
+              Stream.mapAccum(0, capLines),
               Stream.splitLines,
               Stream.runFold([] as ReadonlyArray<string>, (kept, line) =>
-                [...kept, `${line.slice(-MAX_LINE)}\n`].slice(-KEEP_LINES),
+                [...kept, `${line}\n`].slice(-KEEP_LINES),
               ),
             );
             const code = yield* Ref.get(exitCode);
