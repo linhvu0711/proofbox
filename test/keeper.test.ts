@@ -17,6 +17,7 @@ import { it } from "@effect/vitest";
 import {
   Chunk,
   ConfigProvider,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -100,8 +101,9 @@ const fakeKeeper = Effect.fn("keeperTest.fakeKeeper")(function* (
   fake: Provider,
   name: string,
   giveUpAt?: Date,
+  listening?: Deferred.Deferred<void>,
 ) {
-  return yield* runKeeper(`fake:${name}`, giveUpAt).pipe(
+  return yield* runKeeper(`fake:${name}`, giveUpAt, listening).pipe(
     Effect.provideService(Providers, new Map([["fake", providerEntry(fake)]])),
     Effect.provide(NodeContext.layer),
   );
@@ -703,11 +705,12 @@ describe("Keeper", () => {
         );
         staleStartLock(env, info.name);
         const socket = join(env.runtime, `fake-${info.name}.sock`);
+        const listening = yield* Deferred.make<void>();
         // When
-        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
-        for (let i = 0; i < 100 && !existsSync(socket); i++) {
-          yield* Effect.sleep("100 millis");
-        }
+        yield* Effect.forkScoped(
+          fakeKeeper(fake, info.name, undefined, listening),
+        );
+        yield* Deferred.await(listening);
         // Then
         expect(existsSync(socket)).toBe(true);
       }).pipe(runtimeConfig(env));
@@ -759,11 +762,12 @@ describe("Keeper", () => {
           `${process.pid}\nreused\nThu Jan  1 00:00:00 1970\n`,
         );
         const socket = join(env.runtime, `fake-${info.name}.sock`);
+        const listening = yield* Deferred.make<void>();
         // When
-        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
-        for (let i = 0; i < 20 && !existsSync(socket); i++) {
-          yield* Effect.sleep("100 millis");
-        }
+        yield* Effect.forkScoped(
+          fakeKeeper(fake, info.name, undefined, listening),
+        );
+        yield* Deferred.await(listening);
         // Then
         expect(existsSync(socket)).toBe(true);
       }).pipe(runtimeConfig(env));
@@ -803,17 +807,17 @@ describe("Keeper", () => {
           Duration.hours(1),
         );
         const socket = join(env.runtime, `fake-${info.name}.sock`);
-        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
-        // When: the socket shows up, the pid file is read at once
-        let text: string | undefined;
-        for (let i = 0; i < 5000 && text === undefined; i++) {
-          text = yield* Effect.sync(() =>
-            existsSync(socket)
-              ? readFileSync(join(env.runtime, `fake-${info.name}.pid`), "utf8")
-              : undefined,
-          );
-          yield* TestServices.provideLive(Effect.sleep("1 millis"));
-        }
+        const listening = yield* Deferred.make<void>();
+        yield* Effect.forkScoped(
+          fakeKeeper(fake, info.name, undefined, listening),
+        );
+        // When: the socket listens, the pid file is read at once
+        yield* Deferred.await(listening);
+        const text = yield* Effect.sync(() =>
+          existsSync(socket)
+            ? readFileSync(join(env.runtime, `fake-${info.name}.pid`), "utf8")
+            : undefined,
+        );
         // Then
         const started = yield* ownStart.pipe(Effect.provide(NodeContext.layer));
         expect({ text, known: started !== "" }).toEqual({

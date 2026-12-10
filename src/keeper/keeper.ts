@@ -3,6 +3,7 @@ import { type CommandExecutor, FileSystem } from "@effect/platform";
 import {
   Clock,
   Data,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -88,6 +89,9 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
   rawId: string,
   // Set for an early Keeper: it waits for the made mark until then.
   giveUpAt?: Date,
+  // Succeeded once the socket listens, so an in-process caller can wait
+  // for it.
+  listening?: Deferred.Deferred<void>,
 ) {
   const providers = yield* Providers;
   const id = yield* resolveSandboxId(rawId, providers);
@@ -419,6 +423,9 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
       const started = yield* holdKeeper(id, handleClient);
       if (!started) {
         return;
+      }
+      if (listening !== undefined) {
+        yield* Deferred.succeed(listening, undefined);
       }
       // The gone-watch reads over the Keeper's own link, first one interval
       // after the Keeper serves: connect has just read the Sandbox. A gone
