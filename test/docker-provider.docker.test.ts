@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -8,11 +8,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CommandExecutor } from "@effect/platform";
+import { Command, CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
 import { Effect, Option, Schema } from "effect";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { captureCommand } from "../src/command-events.ts";
 import { createSandbox } from "../src/commands/create.ts";
 import {
   BASE_IMAGE_DIR,
@@ -46,42 +47,51 @@ import {
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const waitUntil = async (
-  check: () => Promise<boolean>,
-  timeoutMs: number,
-): Promise<boolean> => {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (await check()) {
-      return true;
-    }
-    await sleep(500);
-  }
-  return false;
-};
-
 const containerExists = async (name: string): Promise<boolean> =>
   docker(["ps", "-a", "--format", "{{.Names}}"]).then((out) =>
     out.split("\n").includes(name),
   );
 
-const buildImage = (tag: string, dockerfile: string): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const child = execFile(
-      "docker",
-      ["build", "-t", tag, "-"],
-      (error, _stdout, stderr) => {
-        if (error === null) {
-          resolve();
-        } else {
-          reject(new Error(stderr.trim()));
-        }
-      },
+// Ends when the container is removed: Docker's destroy event, replayed
+// from the container's creation, so a removal that already happened ends
+// it too. docker wait ends at the stop, before the removal.
+const gone = async (name: string) => {
+  const created = await docker([
+    "inspect",
+    "--format",
+    "{{.Created}}",
+    name,
+  ]).then(
+    (out) => out.trim(),
+    (error: unknown) => {
+      if (!String(error).includes("No such object")) {
+        throw error;
+      }
+      return undefined;
+    },
+  );
+  if (created === undefined) {
+    return;
+  }
+  const events = spawn("docker", [
+    "events",
+    "--since",
+    created,
+    "--filter",
+    `container=${name}`,
+    "--filter",
+    "event=destroy",
+    "--format",
+    "{{.Action}}",
+  ]);
+  await new Promise<void>((resolve, reject) => {
+    events.stdout.once("data", () => resolve());
+    events.once("error", reject);
+    events.once("close", (code) =>
+      reject(new Error(`docker events ended with ${code}`)),
     );
-    child.stdin?.end(dockerfile);
-  });
+  }).finally(() => events.kill());
+};
 
 describe("Docker Provider", () => {
   const containers: string[] = [];
@@ -286,38 +296,45 @@ describe("Docker Provider", () => {
         // Given: the Base image with a tampered Tool bundle file
         const executor = yield* CommandExecutor.CommandExecutor;
         const version = yield* baseImageVersion(BASE_IMAGE_DIR, TOOL_BUNDLE);
-        yield* Effect.promise(() =>
-          buildImage(
-            tamperedTag,
-            `FROM ${baseImageTag(version)}\nRUN echo tampered >> /opt/proofbox/tools/ffmpeg\n`,
-          ),
-        );
-        // When
-        const error = yield* Effect.flip(
-          createSandbox({ os: "linux", provider: "docker" }).pipe(
-            Effect.provide(
-              testLayers(
-                makeDockerProvider({
-                  client: makeDockerClient(executor, localDockerHost(executor)),
-                  fs: nodeFs,
-                  imageTag: tamperedTag,
-                }),
-              ),
+        const built = yield* captureCommand(
+          Command.make("docker", "build", "-t", tamperedTag, "-").pipe(
+            Command.feed(
+              `FROM ${baseImageTag(version)}\nRUN echo tampered >> /opt/proofbox/tools/ffmpeg\n`,
             ),
           ),
         );
+        expect(built.exitCode, built.stderr).toBe(0);
+        // When
+        const error = yield* createSandbox({
+          os: "linux",
+          provider: "docker",
+        }).pipe(
+          Effect.provide(
+            testLayers(
+              makeDockerProvider({
+                client: makeDockerClient(executor, localDockerHost(executor)),
+                fs: nodeFs,
+                imageTag: tamperedTag,
+              }),
+            ),
+          ),
+          Effect.flip,
+          Effect.filterOrFail(
+            (failed): failed is ToolBundleHashError =>
+              failed instanceof ToolBundleHashError,
+            (other) => other,
+          ),
+        );
         // Then
-        expect(error._tag).toBe("ToolBundleHashError");
-        if (!(error instanceof ToolBundleHashError)) {
-          throw new Error(`unexpected error ${error._tag}`);
-        }
         expect(error.file).toBe("/opt/proofbox/tools/ffmpeg");
         expect(error.sandboxId).toMatch(/^docker:[a-z0-9]{6}$/);
         const container = containerOf(error.sandboxId);
         containers.push(container);
-        expect(yield* Effect.promise(() => containerExists(container))).toBe(
-          false,
+        const listed = yield* captureCommand(
+          Command.make("docker", "ps", "-a", "--format", "{{.Names}}"),
         );
+        expect(listed.exitCode, listed.stderr).toBe(0);
+        expect(listed.stdout.split("\n")).not.toContain(container);
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 
@@ -435,16 +452,17 @@ describe("Docker Provider", () => {
       env.runtime,
       `docker-${id.slice("docker:".length)}.pid`,
     );
-    expect(await waitUntil(async () => existsSync(pidPath), 10_000)).toBe(true);
+    expect(existsSync(pidPath)).toBe(true);
     // When: the Keeper dies without cleaning up
     const { pid } = Option.getOrThrow(
       parsePidFile(readFileSync(pidPath, "utf8")),
     );
     process.kill(pid, "SIGKILL");
     // Then: the in-container watchdog still kills the container
-    expect(
-      await waitUntil(async () => !(await containerExists(name)), 30_000),
-    ).toBe(true);
+    const started = performance.now();
+    await gone(name);
+    expect(performance.now() - started).toBeLessThan(30_000);
+    expect(await containerExists(name)).toBe(false);
   });
 
   it("each exec pushes the watchdog Deadline", async () => {
@@ -456,13 +474,16 @@ describe("Docker Provider", () => {
     for (let i = 0; i < 4; i++) {
       const ran = await runCli(env, ["exec", id, "--", "true"]);
       expect(ran.exitCode).toBe(0);
-      await sleep(2000);
+      // Real time: four execs 2 s apart outlast the 6 s idle, so only the
+      // pushes keep the Sandbox alive.
+      await new Promise((resolve) => setTimeout(resolve, 2000));
     }
     // Then: well past the first Deadline the Sandbox is alive, then dies
     expect(await containerExists(name)).toBe(true);
-    expect(
-      await waitUntil(async () => !(await containerExists(name)), 30_000),
-    ).toBe(true);
+    const started = performance.now();
+    await gone(name);
+    expect(performance.now() - started).toBeLessThan(30_000);
+    expect(await containerExists(name)).toBe(false);
   });
 
   it("the watchdog stops the container at the Max life", async () => {
@@ -473,14 +494,14 @@ describe("Docker Provider", () => {
     const ran = await runCli(env, ["exec", id, "--", "true"]);
     expect(ran.exitCode).toBe(0);
     // Then: the Max life still wins
-    expect(
-      await waitUntil(
-        async () => !(await containerExists(containerOf(id))),
-        30_000,
-      ),
-    ).toBe(true);
+    const started = performance.now();
+    await gone(containerOf(id));
+    expect(performance.now() - started).toBeLessThan(30_000);
+    expect(await containerExists(containerOf(id))).toBe(false);
   });
 
+  // Needs up to 5 min: create with Secrets, docker commit of the container,
+  // and a grep through the whole committed image.
   it("the Secrets live only in a tmpfs, and docker commit holds none", {
     timeout: 300_000,
   }, async () => {

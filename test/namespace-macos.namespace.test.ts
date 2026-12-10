@@ -48,15 +48,31 @@ const createMac = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {
   return { result, id: result.stdout.trim() };
 };
 
+// The Mac folder of the running Recording, so a test never reads another
+// one by number. The link lives until record stop
+// (images/macos/record.sh:80).
+const recordingFolder = async (env: CliEnv, id: string) => {
+  const link = await runCli(env, [
+    "exec",
+    id,
+    "--",
+    "readlink",
+    "/var/lib/proofbox/recordings/recording",
+  ]);
+  expect(link.exitCode, link.stderr).toBe(0);
+  return link.stdout.trim();
+};
+
 // Makes a tracked temp folder for the Proof, then starts a Recording on
-// the Mac. Gives the folder and the proof.mp4 path in it.
+// the Mac. Gives the folder, the proof.mp4 path in it, and the Mac folder
+// of this Recording.
 const startRecording = async (env: CliEnv, id: string) => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
   trackTempDir(dir);
   const out = join(dir, "proof.mp4");
   const started = await runCli(env, ["record", "start", id]);
   expect(started.exitCode, started.stderr).toBe(0);
-  return { dir, out };
+  return { dir, out, folder: await recordingFolder(env, id) };
 };
 
 // Right-clicks the middle of the Mac's screen at fast pace, to open a menu.
@@ -72,11 +88,42 @@ const rightClickMenu = (env: CliEnv, id: string) =>
     "fast",
   ]);
 
+// Counts the Mac's on-screen windows at a window level, from the window
+// server, so no Apple Event goes to an app: level 101 is a pop-up menu,
+// level 0 an app window (P3). macOS has no event a shell can block on for
+// it, so the Mac checks every 100 ms and the exec's exit is the signal.
+const WINDOWS =
+  'ObjC.import("CoreGraphics"); function run(argv) { const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0))); return list.filter((w) => w.kCGWindowLayer === Number(argv[0]) && (argv[1] === "" || w.kCGWindowOwnerName === argv[1])).length; }';
+
+const untilWindows = async (
+  env: CliEnv,
+  id: string,
+  level: number,
+  owner: string,
+  shown: boolean,
+) => {
+  const result = await runCli(env, [
+    "exec",
+    id,
+    "--",
+    "sh",
+    "-c",
+    `until [ "$(osascript -l JavaScript -e "$1" ${level} "$2")" ${shown ? "-gt" : "-eq"} 0 ]; do sleep 0.1; done`,
+    "sh",
+    WINDOWS,
+    owner,
+  ]);
+  expect(result.exitCode, result.stderr).toBe(0);
+};
+
 describe("Namespace macOS Provider", () => {
   let env: CliEnv;
   let created: Awaited<ReturnType<typeof createMac>>;
   let id: string;
 
+  // Real Namespace Macs cost money and the quota holds one 6x14 Mac: this
+  // describe pays for one Mac, made here and deleted in afterAll, in place of
+  // one Mac per test. Each test makes its own files on it.
   beforeAll(async () => {
     env = makeEnv({ namespace: true });
     created = await createMac(env);
@@ -157,11 +204,15 @@ describe("Namespace macOS Provider", () => {
     expect(found.stdout).toBe("4000-01-01T00:00:00Z\n");
   });
 
-  it("a quiet 600 s exec on a Mac ends with exit 0", async () => {
+  // Needs up to 12 min: the exec sleeps 600 s on the Mac and must end by
+  // 660 s.
+  it("a quiet 600 s exec on a Mac ends with exit 0", {
+    timeout: 720_000,
+  }, async () => {
     // Given: the Mac from beforeAll
     // When, Then
     await expectQuietExec(env, id);
-  }, 720_000);
+  });
 
   it("the Tool bundle on the Mac has the pinned hashes", async () => {
     // Given: the Mac from beforeAll
@@ -331,7 +382,9 @@ describe("Namespace macOS Provider", () => {
 
   it("screenshot --out writes a 1280x800 PNG", async () => {
     // Given: the Mac from beforeAll
-    const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
+    const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
+    const out = join(dir, "shot.png");
     // When
     const result = await runCli(env, ["screenshot", id, "--out", out]);
     // Then
@@ -359,14 +412,15 @@ describe("Namespace macOS Provider", () => {
 
     it("click glides at human pace and lands on the point", async () => {
       // Given: the events page open
-      const started = Date.now();
+      const before = (await readEvents(env, id)).length;
+      const started = performance.now();
       // When
       const result = await runCli(env, ["click", id, "640", "400"]);
       // Then
-      const elapsed = Date.now() - started;
+      const elapsed = performance.now() - started;
       expect(result.exitCode).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(1100);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "mousedown",
         x: 640,
@@ -384,32 +438,36 @@ describe("Namespace macOS Provider", () => {
     it("type enters the text", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      await runCli(env, ["key", id, "cmd+a"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["type", id, "hello mac"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const inputs = (await readEvents(env, id)).filter(
-        (event) => event.type === "input",
-      );
+      const inputs = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "input");
       expect(inputs.at(-1)).toEqual({ type: "input", value: "hello mac" });
     });
 
     it("type after a cmd combo enters the text", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       await runCli(env, ["key", id, "cmd+a"]);
       const result = await runCli(env, ["type", id, "after"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const inputs = (await readEvents(env, id)).filter(
-        (event) => event.type === "input",
-      );
+      const inputs = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "input");
       expect(inputs.at(-1)).toEqual({ type: "input", value: "after" });
     });
 
     it("key leaves no modifier held", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
       // When
       const result = await runCli(env, [
         "key",
@@ -423,13 +481,15 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends a combo and a named key", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const combo = await runCli(env, ["key", id, "ctrl+a"]);
       const named = await runCli(env, ["key", id, "Return"]);
       // Then
       expect(combo.exitCode).toBe(0);
       expect(named.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "keydown",
         key: "a",
@@ -446,11 +506,13 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends xdotool punctuation names", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["key", id, "ctrl+equal comma"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "keydown",
         key: "=",
@@ -467,15 +529,17 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends a lone modifier and a shifted symbol", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["key", id, "shift ctrl+plus"]);
       // Then
       expect(result.exitCode).toBe(0);
       // Chrome on a Mac names Control+Shift+Equal "=", as a real keyboard
       // does, so the Shift keydown inside the combo is what shows "plus".
-      const keydowns = (await readEvents(env, id)).filter(
-        (event) => event.type === "keydown",
-      );
+      const keydowns = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "keydown");
       expect(keydowns.slice(-4)).toEqual([
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
         { type: "keydown", key: "Control", ctrl: true, meta: false },
@@ -487,6 +551,7 @@ describe("Namespace macOS Provider", () => {
 
     it("key takes every xdotool modifier name alone", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
       // When
       const result = await runCli(env, [
         "key",
@@ -500,13 +565,15 @@ describe("Namespace macOS Provider", () => {
 
     it("key presses both sides of a left and right modifier chord", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["key", id, "Shift_L+Shift_R+a"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const keydowns = (await readEvents(env, id)).filter(
-        (event) => event.type === "keydown",
-      );
+      const keydowns = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "keydown");
       expect(keydowns.slice(-3)).toEqual([
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
@@ -517,6 +584,8 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends every US shifted-symbol name", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, [
         "key",
@@ -525,7 +594,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       for (const key of '+!@#$%^&*()_:"<>?{}|~') {
         expect(events).toContainEqual({
           type: "keydown",
@@ -538,6 +607,7 @@ describe("Namespace macOS Provider", () => {
 
     it("key refuses an unknown key name", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
       // When
       const result = await runCli(env, ["key", id, "nosuchkey"]);
       // Then
@@ -547,10 +617,9 @@ describe("Namespace macOS Provider", () => {
 
     it("click --screenshot writes a 1280x800 PNG", async () => {
       // Given: the events page open
-      const out = join(
-        mkdtempSync(join(tmpdir(), "proofbox-shot-")),
-        "shot.png",
-      );
+      const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+      trackTempDir(dir);
+      const out = join(dir, "shot.png");
       // When
       const result = await runCli(env, [
         "click",
@@ -571,19 +640,21 @@ describe("Namespace macOS Provider", () => {
 
     it("scroll sends wheel steps down and up", async () => {
       // Given: the events page open
+      const before = (await readEvents(env, id)).length;
       // When
       const down = await runCli(env, ["scroll", id, "640", "400", "down", "3"]);
       const up = await runCli(env, ["scroll", id, "640", "400", "up", "3"]);
       // Then
       expect(down.exitCode).toBe(0);
       expect(up.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({ type: "wheel", dir: "down" });
       expect(events).toContainEqual({ type: "wheel", dir: "up" });
     });
 
     it("drag presses at the start and releases at the end", async () => {
       // Given: the events page open
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, [
         "drag",
@@ -595,7 +666,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "mousedown",
         x: 200,
@@ -612,10 +683,9 @@ describe("Namespace macOS Provider", () => {
 
     it("a marker found in the screenshot's pixels is where click lands", async () => {
       // Given: the events page open (with the marker)
-      const out = join(
-        mkdtempSync(join(tmpdir(), "proofbox-shot-")),
-        "shot.png",
-      );
+      const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+      trackTempDir(dir);
+      const out = join(dir, "shot.png");
       const shot = await runCli(env, ["screenshot", id, "--out", out]);
       expect(shot.exitCode).toBe(0);
       const at = findColor(
@@ -626,6 +696,7 @@ describe("Namespace macOS Provider", () => {
       if (at === undefined) {
         throw new Error("no marker in the screenshot");
       }
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, [
         "click",
@@ -637,7 +708,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({ type: "marker" });
     });
   });
@@ -660,7 +731,7 @@ describe("Namespace macOS Provider", () => {
   it("an exec that controls Terminal answers at once with no dialog", async () => {
     // Given: the Mac from beforeAll, with a Terminal window open
     await runCli(env, ["exec", id, "--", "open", "-a", "Terminal"]);
-    await setTimeout(3000);
+    await untilWindows(env, id, 0, "Terminal", true);
     // When, Then
     await expectQuickAnswer(
       'tell application "Terminal" to get name of front window',
@@ -692,6 +763,9 @@ describe("Namespace macOS Recording on a fresh Mac", () => {
   let created: Awaited<ReturnType<typeof createMac>>;
   let id: string;
 
+  // Real Namespace Macs cost money and the quota holds one 6x14 Mac: this
+  // describe pays for one Mac, made here and deleted in afterAll, in place of
+  // one Mac per test. Each test makes its own files on it.
   beforeAll(async () => {
     env = makeEnv({ namespace: true });
     created = await createMac(env);
@@ -710,7 +784,6 @@ describe("Namespace macOS Recording on a fresh Mac", () => {
     for (let n = 1; n <= 8; n++) {
       const marked = await runCli(env, ["mark", id, `step ${n}: look`]);
       expect(marked.exitCode).toBe(0);
-      await setTimeout(1000);
     }
     const stopped = await recordStop(env, id, out);
     // Then
@@ -732,6 +805,9 @@ describe("Namespace macOS Recording", () => {
   let created: Awaited<ReturnType<typeof createMac>>;
   let id: string;
 
+  // Real Namespace Macs cost money and the quota holds one 6x14 Mac: this
+  // describe pays for one Mac, made here and deleted in afterAll, in place of
+  // one Mac per test. Each test makes its own files on it.
   beforeAll(async () => {
     env = makeEnv({ namespace: true });
     created = await createMac(env);
@@ -771,13 +847,13 @@ describe("Namespace macOS Recording", () => {
   it("record stop on a Mac downloads a 1440x972 H.264 MP4 with the index first and a caption bar", async () => {
     // Given: the Mac from beforeAll
     // When
-    const { out } = await startRecording(env, id);
+    const { out, folder } = await startRecording(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await rightClickMenu(env, id);
-    await setTimeout(2000);
+    await untilWindows(env, id, 101, "", true);
     await runCli(env, ["mark", id, "step 2: close the menu"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await setTimeout(2000);
+    await untilWindows(env, id, 101, "", false);
     const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode).toBe(0);
@@ -787,11 +863,7 @@ describe("Namespace macOS Recording", () => {
     const moov = bytes.indexOf("moov");
     expect(moov).toBeGreaterThan(-1);
     expect(moov).toBeLessThan(bytes.indexOf("mdat"));
-    const probe = await probeVideo(
-      env,
-      id,
-      "/var/lib/proofbox/recordings/1/proof.mp4",
-    );
+    const probe = await probeVideo(env, id, `${folder}/proof.mp4`);
     expect(probe.stderr).toContain("h264 (High)");
     expect(probe.stderr).toContain("yuv420p");
     expect(probe.stderr).toContain("1440x972");
@@ -824,13 +896,12 @@ describe("Namespace macOS Recording", () => {
     // Given: the Mac from beforeAll
     // When
     const { dir, out } = await startRecording(env, id);
-    await setTimeout(1000);
     await runCli(env, ["mark", id, "step 1: look"]);
-    await setTimeout(1000);
     await rightClickMenu(env, id);
+    await untilWindows(env, id, 101, "", true);
     await runCli(env, ["mark", id, "step 2: look"]);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await setTimeout(1000);
+    await untilWindows(env, id, 101, "", false);
     const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode).toBe(0);
@@ -878,8 +949,8 @@ describe("Namespace macOS Recording", () => {
   it("a 60 s Recording on a Mac runs at real speed with no drops", async () => {
     // Given: the Mac from beforeAll
     // When
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { folder } = await startRecording(env, id);
+    // Real time: the test checks 60 s of capture runs at real speed.
     await setTimeout(60_000);
     const stopped = await runCli(env, ["record", "stop", id, "--discard"]);
     // Then
@@ -890,7 +961,9 @@ describe("Namespace macOS Recording", () => {
       "--",
       "sh",
       "-c",
-      'd=/var/lib/proofbox/recordings/$(ls /var/lib/proofbox/recordings | grep -E "^[0-9]+$" | sort -n | tail -1); tr "\\r" "\\n" < "$d/ffmpeg.log" | grep "speed=" | tail -n 1',
+      'tr "\\r" "\\n" < "$1/ffmpeg.log" | grep "speed=" | tail -n 1',
+      "sh",
+      folder,
     ]);
     // avfoundation prints no drop= counter; the frame count is the proof:
     // 1868 frames over 62.26 s at 30 fps is every frame, no drops.
@@ -915,7 +988,6 @@ describe("Namespace macOS Recording", () => {
   it("record stop names a capture that stopped during the walk", async () => {
     // Given: a Recording on the Mac of the describe
     const { dir, out } = await startRecording(env, id);
-    await setTimeout(2000);
     await runCli(env, ["exec", id, "--", "pkill", "-9", "-x", "ffmpeg"]);
     // When
     const stopped = await recordStop(env, id, out);
@@ -936,8 +1008,9 @@ describe("Namespace macOS Recording", () => {
   it("record stop names a stalled capture", async () => {
     // Given: a Recording on the Mac of the describe
     const { out } = await startRecording(env, id);
-    await setTimeout(2000);
     await runCli(env, ["exec", id, "--", "pkill", "-STOP", "-x", "ffmpeg"]);
+    // Real time: over the 5 s with no new time= line that record stop calls a
+    // stall (images/macos/record.sh:121-126).
     await setTimeout(8000);
     // When
     const stopped = await recordStop(env, id, out);
@@ -973,12 +1046,12 @@ describe("Namespace macOS Recording", () => {
     try {
       await runCli(env, ["mark", id, "step 1: open the menu"]);
       await rightClickMenu(env, id);
-      await setTimeout(2000);
+      await untilWindows(env, id, 101, "", true);
       await stepClock(30);
       stepped = true;
       await runCli(env, ["mark", id, "step 2: close the menu"]);
       await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-      await setTimeout(2000);
+      await untilWindows(env, id, 101, "", false);
       // When
       const stopped = await recordStop(env, id, out);
       // Then
@@ -995,16 +1068,19 @@ describe("Namespace macOS Recording", () => {
     // Given: a Recording on the Mac of the describe, with the clock
     // stepped 30 s forward before the second mark and its click
     const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    expect(started.exitCode, started.stderr).toBe(0);
+    let folder = "";
     let stepped = false;
     try {
       await runCli(env, ["mark", id, "step 1: open the menu"]);
       await rightClickMenu(env, id);
-      await setTimeout(2000);
+      await untilWindows(env, id, 101, "", true);
       await stepClock(30);
       stepped = true;
       await runCli(env, ["mark", id, "step 2: close the menu"]);
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      // Read after the marks, so this exec adds no time before them
+      folder = await recordingFolder(env, id);
       await runCli(env, ["record", "stop", id, "--discard"]);
     } finally {
       if (stepped) {
@@ -1018,7 +1094,9 @@ describe("Namespace macOS Recording", () => {
       "--",
       "sh",
       "-c",
-      'd=/var/lib/proofbox/recordings/$(ls /var/lib/proofbox/recordings | grep -E "^[0-9]+$" | sort -n | tail -1); cat "$d/start"; echo; tail -2 /var/lib/proofbox/action-log.jsonl',
+      'cat "$1/start"; echo; tail -2 /var/lib/proofbox/action-log.jsonl',
+      "sh",
+      folder,
     ]);
     // Then: a wall clock would put both over 30 s after the start
     const [start, ...lines] = read.stdout.trim().split("\n");
@@ -1027,7 +1105,7 @@ describe("Namespace macOS Recording", () => {
     );
     expect(after.map(({ kind }) => kind)).toEqual(["mark", "click"]);
     for (const { t } of after) {
-      expect(t - Number(start)).toBeGreaterThanOrEqual(3);
+      expect(t - Number(start)).toBeGreaterThan(0);
       expect(t - Number(start)).toBeLessThanOrEqual(12);
     }
   });
@@ -1039,7 +1117,6 @@ describe("Namespace macOS Recording", () => {
     const hint =
       "/usr/libexec/sshd-keygen-wrapper.kScreenCapturePrivacyHintDate";
     const { out } = await startRecording(env, id);
-    await setTimeout(2000);
     try {
       await runCli(env, [
         "exec",
@@ -1077,17 +1154,18 @@ describe("Namespace macOS Recording", () => {
   });
 
   it("a Wait mark on a Mac puts its reason on the label", async () => {
-    // Given: the Mac from beforeAll; last so the recordings/<n> probes in
-    // the earlier tests keep their numbers.
+    // Given: the Mac from beforeAll
     // When
-    const { out } = await startRecording(env, id);
+    const { out, folder } = await startRecording(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
+    // Real time: a Still part of 3 s or more for the Wait mark to name
+    // (src/commands/record.ts:224, :236-238).
     await setTimeout(6000);
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
     await rightClickMenu(env, id);
-    await setTimeout(1000);
+    await untilWindows(env, id, 101, "", true);
     await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    await setTimeout(1000);
+    await untilWindows(env, id, 101, "", false);
     const stopped = await recordStop(env, id, out);
     // Then
     expect(stopped.exitCode, stopped.stderr).toBe(0);
@@ -1095,9 +1173,8 @@ describe("Namespace macOS Recording", () => {
       "exec",
       id,
       "--",
-      "sh",
-      "-c",
-      'cat "$(ls -dt /var/lib/proofbox/recordings/[0-9]*/ | head -n 1)edit.txt"',
+      "cat",
+      `${folder}/edit.txt`,
     ]);
     expect(edit.stdout).toMatch(
       /:text=» \d+ s later · waiting for the menu:expansion=none:/,
@@ -1118,7 +1195,6 @@ describe("Namespace macOS Recording", () => {
     for (const step of steps) {
       const done = await runCli(env, [...step, "--pace", "fast"]);
       codes.push(done.exitCode);
-      await setTimeout(1000);
     }
     // When
     const result = await recordStop(env, id, out, ["--json"]);
@@ -1134,16 +1210,22 @@ describe("Namespace macOS Secrets", () => {
   let env: CliEnv;
   let id: string;
 
+  // Real Namespace Macs cost money and the quota holds one 6x14 Mac: this
+  // describe pays for one Mac, made here and deleted in afterAll, in place of
+  // one Mac per test. Each test makes its own files on it.
   beforeAll(async () => {
     env = makeEnv({ namespace: true });
     const folder = mkdtempSync(join(tmpdir(), "proofbox-work-"));
+    trackTempDir(folder);
     execFileSync("git", ["init", "-q"], { cwd: folder });
     const scriptDir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
+    trackTempDir(scriptDir);
     const script = join(scriptDir, "setup.sh");
     writeFileSync(script, "#!/bin/sh\nenv > setup-env.txt\n", {
       mode: 0o755,
     });
     const envDir = mkdtempSync(join(tmpdir(), "proofbox-env-"));
+    trackTempDir(envDir);
     const file = join(envDir, "app.env");
     writeFileSync(file, "API_TOKEN=pb-secret-7f3a91\n", { mode: 0o600 });
     const created = await createMac(env, [
@@ -1265,8 +1347,10 @@ describe("Namespace macOS Setup env", () => {
     // on the Setup env PATH
     env = makeEnv({ namespace: true });
     const folder = mkdtempSync(join(tmpdir(), "proofbox-work-"));
+    trackTempDir(folder);
     execFileSync("git", ["init", "-q"], { cwd: folder });
     const scriptDir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
+    trackTempDir(scriptDir);
     const script = join(scriptDir, "setup.sh");
     writeFileSync(
       script,
