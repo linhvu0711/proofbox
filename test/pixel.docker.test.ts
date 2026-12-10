@@ -48,6 +48,29 @@ describe("Pixel actions", () => {
     return id;
   };
 
+  // A Docker Sandbox with xev logging its pointer and key events, and its env.
+  const createWatched = async () => {
+    const env = makeEnv({ docker: true });
+    const id = await create(env);
+    await startXev(env, id);
+    return { env, id };
+  };
+
+  // As createWatched, then a fast click at 700,400 that gives the xev window
+  // the keys.
+  const createFocused = async () => {
+    const sandbox = await createWatched();
+    await runCli(sandbox.env, [
+      "click",
+      sandbox.id,
+      "700",
+      "400",
+      "--pace",
+      "fast",
+    ]);
+    return sandbox;
+  };
+
   it("screenshot --out writes a full-size PNG of the desktop", async () => {
     // Given
     const env = makeEnv({ docker: true });
@@ -182,9 +205,7 @@ describe("Pixel actions", () => {
 
   it("click presses the left button at the point", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["click", id, "700", "400"]);
     // Then
@@ -199,9 +220,7 @@ describe("Pixel actions", () => {
 
   it("click glides at human pace by default", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const start = Date.now();
     const result = await runCli(env, ["click", id, "100", "100"]);
@@ -219,9 +238,7 @@ describe("Pixel actions", () => {
 
   it("click --pace fast jumps to the point", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "click",
@@ -271,9 +288,7 @@ describe("Pixel actions", () => {
 
   it("a click outside the screen is refused with the screen size", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["click", id, "1440", "100"]);
     // Then
@@ -289,10 +304,7 @@ describe("Pixel actions", () => {
 
   it("type sends each letter", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["type", id, "hello", "--pace", "fast"]);
     // Then
@@ -308,10 +320,7 @@ describe("Pixel actions", () => {
 
   it("type at human pace waits 100 ms between letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["type", id, LETTERS_59]);
     // Then
@@ -324,10 +333,7 @@ describe("Pixel actions", () => {
 
   it("type at --pace fast waits 12 ms between letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, [
       "type",
@@ -349,10 +355,7 @@ describe("Pixel actions", () => {
 
   it("type with --letter 40ms waits 40 ms between letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, [
       "type",
@@ -375,10 +378,7 @@ describe("Pixel actions", () => {
 
   it("type sends text that starts with a dash as letters", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["type", id, "-n", "--pace", "fast"]);
     // Then
@@ -394,10 +394,7 @@ describe("Pixel actions", () => {
 
   it("key sends a key combo", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
-    await runCli(env, ["click", id, "700", "400", "--pace", "fast"]);
+    const { env, id } = await createFocused();
     // When
     const result = await runCli(env, ["key", id, "ctrl+s", "--pace", "fast"]);
     // Then
@@ -413,9 +410,7 @@ describe("Pixel actions", () => {
 
   it("scroll turns the wheel at the point", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "scroll",
@@ -439,9 +434,7 @@ describe("Pixel actions", () => {
 
   it("a scroll with zero steps is refused", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["scroll", id, "700", "400", "down", "0"]);
     // Then
@@ -455,9 +448,7 @@ describe("Pixel actions", () => {
 
   it("drag presses, moves, and releases", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "drag",
@@ -485,9 +476,7 @@ describe("Pixel actions", () => {
 
   it("a drag that ends outside the screen does nothing", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, ["drag", id, "100", "200", "1500", "200"]);
     // Then
@@ -624,9 +613,7 @@ describe("Pixel actions", () => {
 
   it("click --screenshot writes the screen after the click", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
     // When
     const result = await runCli(env, [
@@ -654,9 +641,7 @@ describe("Pixel actions", () => {
 
   it("click --mark --screenshot writes the screen after the click", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     await runCli(env, ["record", "start", id]);
     const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
     // When
@@ -686,9 +671,7 @@ describe("Pixel actions", () => {
 
   it("the Pixel helper run through exec still clicks with its own arguments", async () => {
     // Given
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    await startXev(env, id);
+    const { env, id } = await createWatched();
     // When
     const result = await runCli(env, [
       "exec",
