@@ -1,5 +1,7 @@
+import { readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { Option, Schema } from "effect";
+import { makeEnv, runCli } from "./cli.ts";
 
 export interface FakeNamespaceCall {
   readonly region: string;
@@ -259,3 +261,45 @@ export const startFakeNamespace = (
       });
     });
   });
+
+// Answers ListInstances with one Mac host, abc123def4567, by its OS label,
+// and every other call with an empty answer.
+export const listsOneMac = (call: FakeNamespaceCall): FakeNamespaceAnswer =>
+  call.method === "ListInstances"
+    ? {
+        json: {
+          instances: [
+            {
+              instanceId: "abc123def4567",
+              labels: [{ name: "proofbox.os", value: "macos" }],
+            },
+          ],
+        },
+      }
+    : { json: {} };
+
+// Runs the CLI once with args against a fake Namespace that answers answer,
+// logged in as TENANT_1 by env token, with set on top; gives the result, the
+// calls the fake got, and the names in the run's runtime folder. The fake
+// stops before it returns; the test file's `afterEach(cleanupEnvs)` removes
+// the run's folders.
+export const runOnFakeNamespace = async (
+  answer: (call: FakeNamespaceCall) => FakeNamespaceAnswer,
+  args: ReadonlyArray<string>,
+  set: Readonly<Record<string, string>> = {},
+) => {
+  const ns = await startFakeNamespace(answer);
+  const env = makeEnv();
+  try {
+    const result = await runCli(env, args, {
+      set: {
+        PROOFBOX_NAMESPACE_TOKEN: TENANT_1,
+        PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url,
+        ...set,
+      },
+    });
+    return { result, calls: ns.calls, runtimeFiles: readdirSync(env.runtime) };
+  } finally {
+    await ns.close();
+  }
+};

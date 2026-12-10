@@ -22,16 +22,12 @@ import {
   Stream,
   TestClock,
 } from "effect";
-import { describe, expect } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { CHECKS_START, runCommand } from "../src/command-checks.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import { macKillCount, makeMacHost } from "../src/namespace/mac-host.ts";
-import type {
-  CreateReq,
-  InstanceListed,
-  NamespaceApi,
-} from "../src/namespace/namespace-api.ts";
+import type { InstanceListed } from "../src/namespace/namespace-api.ts";
 import { makeNamespaceProvider } from "../src/namespace/namespace-provider.ts";
 import type {
   HostResult,
@@ -44,15 +40,22 @@ import { Progress } from "../src/progress.ts";
 import type { ExecEvent } from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer } from "./support/checks.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
-import { startFakeNamespace, TENANT_1 } from "./support/fake-namespace-api.ts";
+import {
+  listsOneMac,
+  runOnFakeNamespace,
+} from "./support/fake-namespace-api.ts";
 import { noProgress } from "./support/layers.ts";
+import {
+  callLines,
+  fakeNamespaceApi,
+  hostAnswers,
+  type NamespaceCall,
+} from "./support/namespace-api.ts";
 import { unusedHost } from "./support/namespace-hosts.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
-
-type CreateRequest = CreateReq;
 
 interface Answer {
   readonly exitCode?: number;
@@ -62,153 +65,137 @@ interface Answer {
   readonly events?: ReadonlyArray<ExecEvent>;
 }
 
+interface MacOptions {
+  readonly answer?: (line: string) => Answer | undefined;
+  // Runs as the Link runs a line, e.g. to let a step take time.
+  readonly during?: (line: string) => Effect.Effect<void>;
+  // The ssh forward a Mac Live view asks for; `forwards` notes it.
+  readonly portForward?: SshForward;
+  readonly sshdDown?: true;
+  // The hosts the Compute API lists, each under its labels and region.
+  readonly instances?: ReadonlyArray<
+    InstanceListed & { readonly region?: string }
+  >;
+}
+
 // A Namespace Mac behind fakes: the Compute API records its calls, the
 // Link records each command line it runs and answers it from `answer`
 // (exit 0 by default).
-const makeMac = (
-  answer: (line: string) => Answer | undefined = () => undefined,
-  // Runs as the Link runs a line, e.g. to let a step take time.
-  during: (line: string) => Effect.Effect<void> = () => Effect.void,
-  // The ssh forward a Mac Live view asks for; `calls` still notes it.
-  portForward: SshForward = () => Effect.die("unused"),
-  sshdDown?: true,
-  // The hosts the Compute API lists, each under its labels and region.
-  instances: ReadonlyArray<InstanceListed & { readonly region?: string }> = [],
-) =>
-  Effect.gen(function* () {
-    const calls = yield* Ref.make<ReadonlyArray<string>>([]);
-    const requests = yield* Ref.make<ReadonlyArray<CreateRequest>>([]);
-    const commands = yield* Ref.make<ReadonlyArray<string>>([]);
-    const links = yield* Ref.make<ReadonlyArray<string>>([]);
-    const routed = yield* Ref.make<
-      ReadonlyArray<readonly [LinkRoute["to"], string]>
-    >([]);
-    const detached = yield* Ref.make<
-      ReadonlyArray<readonly [string, ReadonlyArray<string>]>
-    >([]);
-    const note = (all: Ref.Ref<ReadonlyArray<string>>, line: string) =>
-      Ref.update(all, (list) => [...list, line]);
-    const api: NamespaceApi = {
-      create: (region, req) =>
-        Ref.update(requests, (all) => [...all, req]).pipe(
-          Effect.zipRight(note(calls, `create ${region}`)),
-          Effect.as("abc123def4567"),
-        ),
-      wait: (region, instanceId) => note(calls, `wait ${region} ${instanceId}`),
-      destroy: (region, instanceId) =>
-        note(calls, `destroy ${region} ${instanceId}`),
-      extend: (region, instanceId) =>
-        note(calls, `extend ${region} ${instanceId}`),
-      list: (region, labels) =>
-        note(calls, `list ${region}`).pipe(
-          Effect.as(
-            instances.filter(
-              (instance) =>
-                (instance.region === undefined || instance.region === region) &&
-                labels.every(
-                  (label) => instance.labels[label.name] === label.value,
-                ),
-            ),
-          ),
-        ),
-      sshConfig: () => Effect.die("unused"),
-      ensureImageExpiry: () => Effect.die("unused"),
-      checkToken: () => Effect.die("unused"),
-      makeToken: () => Effect.die("unused"),
+const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
+  options: MacOptions = {},
+) {
+  const answer = options.answer ?? (() => undefined);
+  const during = options.during ?? (() => Effect.void);
+  const portForward: SshForward =
+    options.portForward ?? (() => Effect.die("unused"));
+  const sshdDown = options.sshdDown;
+  const instances = options.instances ?? [];
+  const { api, calls } = yield* fakeNamespaceApi({
+    instances,
+    answers: hostAnswers,
+  });
+  const commands = yield* Ref.make<ReadonlyArray<string>>([]);
+  const links = yield* Ref.make<ReadonlyArray<string>>([]);
+  const forwards = yield* Ref.make<ReadonlyArray<string>>([]);
+  const routed = yield* Ref.make<
+    ReadonlyArray<readonly [LinkRoute["to"], string]>
+  >([]);
+  const detached = yield* Ref.make<
+    ReadonlyArray<readonly [string, ReadonlyArray<string>]>
+  >([]);
+  const note = (all: Ref.Ref<ReadonlyArray<string>>, line: string) =>
+    Ref.update(all, (list) => [...list, line]);
+  const reply = (line: string) => {
+    const found = answer(line) ?? defaultAnswer(line) ?? {};
+    const stdout = found.stdout ?? "";
+    return {
+      exitCode: found.exitCode ?? 0,
+      stdout,
+      stderr: found.stderr ?? "",
     };
-    const reply = (line: string) => {
-      const found = answer(line) ?? defaultAnswer(line) ?? {};
-      const stdout = found.stdout ?? "";
-      return {
-        exitCode: found.exitCode ?? 0,
-        stdout,
-        stderr: found.stderr ?? "",
-      };
-    };
-    const link = (via: LinkRoute["to"]): Link => ({
-      ssh: [],
-      run: (line) =>
+  };
+  const link = (via: LinkRoute["to"]): Link => ({
+    ssh: [],
+    run: (line) =>
+      note(commands, line).pipe(
+        Effect.zipRight(
+          Ref.update(routed, (all) => [...all, [via, line] as const]),
+        ),
+        Effect.zipRight(during(line)),
+        Effect.map((): HostResult => {
+          const { exitCode, stdout, stderr } = reply(line);
+          return {
+            exitCode,
+            stdout:
+              typeof stdout === "string"
+                ? stdout
+                : Buffer.from(stdout).toString("utf8"),
+            stderr,
+          };
+        }),
+      ),
+    stream: (line) =>
+      Stream.fromEffect(
         note(commands, line).pipe(
           Effect.zipRight(
             Ref.update(routed, (all) => [...all, [via, line] as const]),
           ),
-          Effect.zipRight(during(line)),
-          Effect.map((): HostResult => {
-            const { exitCode, stdout, stderr } = reply(line);
-            return {
-              exitCode,
-              stdout:
-                typeof stdout === "string"
-                  ? stdout
-                  : Buffer.from(stdout).toString("utf8"),
-              stderr,
-            };
-          }),
         ),
-      stream: (line) =>
-        Stream.fromEffect(
-          note(commands, line).pipe(
-            Effect.zipRight(
-              Ref.update(routed, (all) => [...all, [via, line] as const]),
-            ),
-          ),
-        ).pipe(
-          Stream.flatMap(() => {
-            const given = (answer(line) ?? defaultAnswer(line))?.events;
-            if (given !== undefined) {
-              return Stream.fromIterable(given);
-            }
-            const { exitCode, stdout } = reply(line);
-            const bytes =
-              typeof stdout === "string"
-                ? new TextEncoder().encode(stdout)
-                : stdout;
-            const events: ExecEvent[] = [
-              ...(bytes.length === 0
-                ? []
-                : [{ _tag: "Stdout" as const, bytes }]),
-              { _tag: "Exit", code: exitCode },
-            ];
-            return Stream.fromIterable(events);
-          }),
-        ),
-    });
-    const openLink: OpenLink = (_ref, _paths, owner, route) =>
-      note(links, `${owner} ${route.to}`).pipe(
-        Effect.zipRight(
-          route.to === "sshd" && sshdDown === true
-            ? Effect.fail(
-                new ProviderUnavailableError({
-                  provider: "namespace",
-                  reason:
-                    "Could not connect to Sandbox ns:us:abc123def4567 over SSH (ssh exited). Try again in a minute.",
-                }),
-              )
-            : Effect.succeed(link(route.to)),
-        ),
-      );
-    const provider = makeNamespaceProvider({
-      executor: nodeExecutor,
-      fs: nodeFs,
-      api,
-      login: Effect.succeed({
-        token: Redacted.make("token"),
-        region: Option.none(),
-      }),
-      openLink,
-      forward: (ref, port) =>
-        note(calls, `portForward ${ref.region}:${ref.name} ${port}`).pipe(
-          Effect.zipRight(portForward(ref, port)),
-        ),
-      spawnDetached: (_provider, rel, args) =>
-        Ref.update(detached, (all) => [...all, [rel, args] as const]),
-      hosts: {
-        linux: unusedHost("linux"),
-        macos: makeMacHost({ fs: nodeFs }),
-      },
-    });
-    return { provider, calls, requests, commands, detached, links, routed };
+      ).pipe(
+        Stream.flatMap(() => {
+          const given = (answer(line) ?? defaultAnswer(line))?.events;
+          if (given !== undefined) {
+            return Stream.fromIterable(given);
+          }
+          const { exitCode, stdout } = reply(line);
+          const bytes =
+            typeof stdout === "string"
+              ? new TextEncoder().encode(stdout)
+              : stdout;
+          const events: ExecEvent[] = [
+            ...(bytes.length === 0 ? [] : [{ _tag: "Stdout" as const, bytes }]),
+            { _tag: "Exit", code: exitCode },
+          ];
+          return Stream.fromIterable(events);
+        }),
+      ),
   });
+  const openLink: OpenLink = (_ref, _paths, owner, route) =>
+    note(links, `${owner} ${route.to}`).pipe(
+      Effect.zipRight(
+        route.to === "sshd" && sshdDown === true
+          ? Effect.fail(
+              new ProviderUnavailableError({
+                provider: "namespace",
+                reason:
+                  "Could not connect to Sandbox ns:us:abc123def4567 over SSH (ssh exited). Try again in a minute.",
+              }),
+            )
+          : Effect.succeed(link(route.to)),
+      ),
+    );
+  const provider = makeNamespaceProvider({
+    executor: nodeExecutor,
+    fs: nodeFs,
+    api,
+    login: Effect.succeed({
+      token: Redacted.make("token"),
+      region: Option.none(),
+    }),
+    openLink,
+    forward: (ref, port) =>
+      note(forwards, `portForward ${ref.region}:${ref.name} ${port}`).pipe(
+        Effect.zipRight(portForward(ref, port)),
+      ),
+    spawnDetached: (_provider, rel, args) =>
+      Ref.update(detached, (all) => [...all, [rel, args] as const]),
+    hosts: {
+      linux: unusedHost("linux"),
+      macos: makeMacHost({ fs: nodeFs }),
+    },
+  });
+  return { provider, calls, commands, detached, links, routed, forwards };
+});
 
 // The Mac's own answer to `shasum -a 256 <paths>`: the pinned hashes.
 const pinnedShasum = (line: string) =>
@@ -224,6 +211,20 @@ const pinnedShasum = (line: string) =>
 // replayd keeps the far-future hint date proofbox wrote when no alert
 // showed; when it shows one it moves the date to 30 days out.
 const replaydKept = { stdout: "4000-01-01T00:00:00Z\n" };
+
+// The Sandbox state a made Mac answers its labels read with.
+const madeMacState = (line: string): Answer | undefined =>
+  line.startsWith("cat /var/lib/proofbox/labels.json")
+    ? {
+        stdout: `${JSON.stringify({
+          "proofbox.name": "abc123def4567",
+          "proofbox.os": "macos",
+          "proofbox.created-at": "1970-01-01T00:00:00Z",
+          "proofbox.idle-seconds": "300",
+          "proofbox.max-life-at": "2099-01-01T00:00:00Z",
+        })}\n300\n`,
+      }
+    : undefined;
 
 const defaultAnswer = (line: string): Answer | undefined =>
   line.includes("cat /etc/ssh/ssh_host_ed25519_key.pub")
@@ -247,6 +248,22 @@ const JETSAM_LINES = [
 
 const runtimeDir = () => mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
 
+// The sshd host key pin create writes for a Mac.
+const SSHD_PIN =
+  "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n";
+
+// A runtime folder that knows Mac us:abc123def4567 as create left it: its OS
+// file and its sshd host key pin.
+const madeMacRuntime = () => {
+  const runtime = runtimeDir();
+  writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
+  writeFileSync(
+    join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
+    SSHD_PIN,
+  );
+  return runtime;
+};
+
 const withRuntime =
   (runtime: string) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -266,6 +283,43 @@ const createMac = (size?: { cpu: number; ramGb: number }) => ({
   size,
 });
 
+// Makes a Mac behind fakes and runs one create on it; gives the Mac, what
+// create returned, and the lines its link ran.
+const createdMac = Effect.fn("namespaceMacosTest.createdMac")(function* (
+  options: MacOptions & { readonly size?: { cpu: number; ramGb: number } } = {},
+) {
+  const mac = yield* makeMac(options);
+  const info = yield* mac.provider.create(createMac(options.size));
+  return { ...mac, info, lines: yield* Ref.get(mac.commands) };
+});
+
+// Runs one create that fails on a Mac behind fakes; gives its message, the
+// API calls, the lines the link ran, and the links it opened.
+const failedMacCreate = Effect.fn("namespaceMacosTest.failedMacCreate")(
+  function* (options: MacOptions = {}) {
+    const mac = yield* makeMac(options);
+    const error = yield* Effect.flip(mac.provider.create(createMac()));
+    return {
+      message: error.message,
+      calls: yield* callLines(mac.calls),
+      lines: yield* Ref.get(mac.commands),
+      links: yield* Ref.get(mac.links),
+    };
+  },
+);
+
+// The request the first create sent Namespace.
+const createRequest = Effect.fn("namespaceMacosTest.createRequest")(
+  (calls: Ref.Ref<ReadonlyArray<NamespaceCall>>) =>
+    Effect.map(
+      Ref.get(calls),
+      (all) =>
+        all.flatMap((call) =>
+          call.method === "create" ? [call.args[1]] : [],
+        )[0],
+    ),
+);
+
 // A Mac host a create started and never finished, as ListInstances lists it.
 const UNFINISHED_MAC = {
   id: "mac000000000a",
@@ -275,13 +329,13 @@ const UNFINISHED_MAC = {
 };
 
 describe("Namespace macOS Provider", () => {
+  afterEach(cleanupEnvs);
+
   it.effect("macOS create pins the sshd host key in an owner-only file", () => {
     const runtime = runtimeDir();
     return Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
       // When
-      yield* mac.provider.create(createMac());
+      yield* createdMac();
       // Then
       expect(
         statSync(join(runtime, "ns-us:abc123def4567.sshd-known-hosts")).mode &
@@ -295,10 +349,8 @@ describe("Namespace macOS Provider", () => {
     () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac());
+        const mac = yield* createdMac();
         // Then
         expect(yield* Ref.get(mac.links)).toEqual(["cli gateway", "cli sshd"]);
         const routed = yield* Ref.get(mac.routed);
@@ -330,23 +382,22 @@ describe("Namespace macOS Provider", () => {
     "a Mac whose sshd cannot be started fails create and deletes the Sandbox",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("launchctl bootstrap system")
-            ? {
-                exitCode: 5,
-                stderr: "Bootstrap failed: 5: Input/output error\n",
-              }
-            : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("launchctl bootstrap system")
+              ? {
+                  exitCode: 5,
+                  stderr: "Bootstrap failed: 5: Input/output error\n",
+                }
+              : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be started); deleted the Sandbox",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
-        expect(yield* Ref.get(mac.links)).toEqual(["cli gateway"]);
+        expect(failed.calls).toContain("destroy us abc123def4567");
+        expect(failed.links).toEqual(["cli gateway"]);
       }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -355,15 +406,13 @@ describe("Namespace macOS Provider", () => {
     () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac(undefined, undefined, undefined, true);
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({ sshdDown: true });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be reached); deleted the Sandbox",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
         expect(
           existsSync(join(runtime, "ns-us:abc123def4567.sshd-known-hosts")),
         ).toBe(false);
@@ -371,27 +420,10 @@ describe("Namespace macOS Provider", () => {
     },
   );
   it.scoped("every call on a made Mac opens its link through sshd", () => {
-    const runtime = runtimeDir();
-    writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-    writeFileSync(
-      join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
+    const runtime = madeMacRuntime();
     return Effect.gen(function* () {
       // Given
-      const mac = yield* makeMac((line) =>
-        line.startsWith("cat /var/lib/proofbox/labels.json")
-          ? {
-              stdout: `${JSON.stringify({
-                "proofbox.name": "abc123def4567",
-                "proofbox.os": "macos",
-                "proofbox.created-at": "1970-01-01T00:00:00Z",
-                "proofbox.idle-seconds": "300",
-                "proofbox.max-life-at": "2099-01-01T00:00:00Z",
-              })}\n300\n`,
-            }
-          : undefined,
-      );
+      const mac = yield* makeMac({ answer: madeMacState });
       // When
       yield* mac.provider.get({ name: "abc123def4567", region: "us" });
       yield* mac.provider.connect({ name: "abc123def4567", region: "us" });
@@ -428,12 +460,10 @@ describe("Namespace macOS Provider", () => {
   );
   it.effect("macOS create asks Namespace for a 4 CPU 7168 MB arm64 Mac", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
       // When
-      const info = yield* mac.provider.create(createMac());
+      const mac = yield* createdMac();
       // Then
-      const [request] = yield* Ref.get(mac.requests);
+      const request = yield* createRequest(mac.calls);
       expect(request?.shape).toEqual({
         os: "macos",
         machineArch: "arm64",
@@ -449,12 +479,12 @@ describe("Namespace macOS Provider", () => {
         name: "proofbox.size",
         value: "4x7",
       });
-      expect({ name: info.name, region: info.region }).toEqual({
+      expect({ name: mac.info.name, region: mac.info.region }).toEqual({
         name: "abc123def4567",
         region: "us",
       });
-      expect(info.os).toBe("macos");
-      expect(info.size).toEqual({ cpu: 4, ramGb: 7 });
+      expect(mac.info.os).toBe("macos");
+      expect(mac.info.size).toEqual({ cpu: 4, ramGb: 7 });
     }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -462,12 +492,10 @@ describe("Namespace macOS Provider", () => {
     "macOS create --size 6x14 asks Namespace for a 6 CPU 14336 MB Mac",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac({ cpu: 6, ramGb: 14 }));
+        const mac = yield* createdMac({ size: { cpu: 6, ramGb: 14 } });
         // Then
-        const [request] = yield* Ref.get(mac.requests);
+        const request = yield* createRequest(mac.calls);
         expect(request?.shape.virtualCpu).toBe(6);
         expect(request?.shape.memoryMegabytes).toBe(14336);
       }).pipe(withRuntime(runtimeDir())),
@@ -476,14 +504,13 @@ describe("Namespace macOS Provider", () => {
   it.effect("macOS create asks for idle plus 60 s and arms the Max life", () =>
     Effect.gen(function* () {
       // Given
-      const mac = yield* makeMac();
       yield* TestClock.setTime(0);
       // When
-      const info = yield* mac.provider.create(createMac());
+      const mac = yield* createdMac();
       // Then
-      const [request] = yield* Ref.get(mac.requests);
+      const request = yield* createRequest(mac.calls);
       expect(request?.deadline).toEqual(new Date(360_000));
-      expect(info.idleSeconds).toBe(300);
+      expect(mac.info.idleSeconds).toBe(300);
       const expire = (yield* Ref.get(mac.detached)).find(
         ([rel]) => rel === "namespace/expire-main",
       );
@@ -494,12 +521,7 @@ describe("Namespace macOS Provider", () => {
   it.effect(
     "extend on a Mac writes the Deadline file and pushes the host",
     () => {
-      const runtime = runtimeDir();
-      writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-      writeFileSync(
-        join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-        "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-      );
+      const runtime = madeMacRuntime();
       return Effect.gen(function* () {
         // Given
         const mac = yield* makeMac();
@@ -525,12 +547,9 @@ describe("Namespace macOS Provider", () => {
     "macOS create fetches ffmpeg through nsc artifact cache-url and checks every hash",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac());
+        const { lines } = yield* createdMac();
         // Then
-        const lines = yield* Ref.get(mac.commands);
         expect(
           lines.some((line) =>
             line.includes(
@@ -548,22 +567,21 @@ describe("Namespace macOS Provider", () => {
 
   it.effect("a Tool bundle file with the wrong hash deletes the Mac", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac((line) =>
-        line.startsWith("shasum -a 256")
-          ? {
-              stdout:
-                "0000000000000000000000000000000000000000000000000000000000000000  /opt/proofbox/tools/ffmpeg\n",
-            }
-          : undefined,
-      );
       // When
-      const error = yield* Effect.flip(mac.provider.create(createMac()));
+      const failed = yield* failedMacCreate({
+        answer: (line) =>
+          line.startsWith("shasum -a 256")
+            ? {
+                stdout:
+                  "0000000000000000000000000000000000000000000000000000000000000000  /opt/proofbox/tools/ffmpeg\n",
+              }
+            : undefined,
+      });
       // Then
-      expect(error.message).toBe(
+      expect(failed.message).toBe(
         "Tool bundle file /opt/proofbox/tools/ffmpeg has the wrong hash; deleted ns:us:abc123def4567. Run create again",
       );
-      expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+      expect(failed.calls).toContain("destroy us abc123def4567");
     }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -571,12 +589,9 @@ describe("Namespace macOS Provider", () => {
     "macOS create fetches tools before it deletes the token and writes labels last",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac());
+        const { lines } = yield* createdMac();
         // Then
-        const lines = yield* Ref.get(mac.commands);
         const at = (text: string) =>
           lines.findIndex((line) => line.includes(text));
         // Order is the behavior here: the tool download needs the workload
@@ -608,19 +623,18 @@ describe("Namespace macOS Provider", () => {
     "macOS create refuses and deletes the Mac when the token file is still there",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("test ! -e /var/run/nsc/token.json")
-            ? { exitCode: 3 }
-            : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("test ! -e /var/run/nsc/token.json")
+              ? { exitCode: 3 }
+              : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 can reach the Namespace workload token (the token file); deleted the host and refused the Sandbox",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -628,32 +642,30 @@ describe("Namespace macOS Provider", () => {
     "macOS create refuses and deletes the Mac when the Docker config is still there",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("test ! -e /Users/runner/.docker/config.json")
-            ? { exitCode: 5 }
-            : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("test ! -e /Users/runner/.docker/config.json")
+              ? { exitCode: 5 }
+              : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 can reach the Namespace workload token (the Docker config token); deleted the host and refused the Sandbox",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect("refuses and deletes the host when the token service answers", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac((line) =>
-        line.includes("169.254.169.42") ? { exitCode: 4 } : undefined,
-      );
       // When
-      const error = yield* Effect.flip(mac.provider.create(createMac()));
+      const failed = yield* failedMacCreate({
+        answer: (line) =>
+          line.includes("169.254.169.42") ? { exitCode: 4 } : undefined,
+      });
       // Then
-      expect(error.message).toBe(
+      expect(failed.message).toBe(
         "Sandbox ns:us:abc123def4567 can reach the Namespace workload token (the token service); deleted the host and refused the Sandbox",
       );
     }).pipe(withRuntime(runtimeDir())),
@@ -661,12 +673,9 @@ describe("Namespace macOS Provider", () => {
 
   it.effect("the macOS token check is one host call", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
       // When
-      yield* mac.provider.create(createMac());
+      const { lines } = yield* createdMac();
       // Then
-      const lines = yield* Ref.get(mac.commands);
       expect(
         lines.filter(
           (line) =>
@@ -678,12 +687,8 @@ describe("Namespace macOS Provider", () => {
 
   it.effect("macOS create prints checking the login password", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
       // When
-      yield* mac.provider
-        .create(createMac())
-        .pipe(Effect.provide(Progress.Default));
+      yield* createdMac().pipe(Effect.provide(Progress.Default));
       // Then
       const output = yield* CapturedOutput;
       const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
@@ -695,17 +700,16 @@ describe("Namespace macOS Provider", () => {
     "a login that rejects runner fails create and deletes the Mac",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("dscl . -authonly") ? { exitCode: 1 } : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("dscl . -authonly") ? { exitCode: 1 } : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 failed the macOS prepare check (the login password is not runner); deleted the Mac",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -713,33 +717,31 @@ describe("Namespace macOS Provider", () => {
     "a login keychain that rejects runner fails create and deletes the Mac",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("unlock-keychain") ? { exitCode: 51 } : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("unlock-keychain") ? { exitCode: 51 } : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 failed the macOS prepare check (the login keychain does not unlock with runner); deleted the Mac",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect("a blocked test screenshot fails create and deletes the Mac", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac((line) =>
-        line.includes("/tmp/proofbox-test.png") ? { exitCode: 1 } : undefined,
-      );
       // When
-      const error = yield* Effect.flip(mac.provider.create(createMac()));
+      const failed = yield* failedMacCreate({
+        answer: (line) =>
+          line.includes("/tmp/proofbox-test.png") ? { exitCode: 1 } : undefined,
+      });
       // Then
-      expect(error.message).toBe(
+      expect(failed.message).toBe(
         "Sandbox ns:us:abc123def4567 failed the macOS prepare check (the test screenshot is blocked); deleted the Mac",
       );
-      expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+      expect(failed.calls).toContain("destroy us abc123def4567");
     }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -747,12 +749,9 @@ describe("Namespace macOS Provider", () => {
     "macOS create turns off display sleep before the test screenshot",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac());
+        const { lines } = yield* createdMac();
         // Then
-        const lines = yield* Ref.get(mac.commands);
         const at = (text: string) =>
           lines.findIndex((line) => line.includes(text));
         const pmset = at("sudo -n pmset -a displaysleep 0 sleep 0 disksleep 0");
@@ -766,17 +765,16 @@ describe("Namespace macOS Provider", () => {
     "a Mac whose display can still sleep fails create and deletes the Mac",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("pmset -a") ? { exitCode: 1 } : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("pmset -a") ? { exitCode: 1 } : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 failed the macOS prepare check (the display can still sleep); deleted the Mac",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -789,23 +787,22 @@ describe("Namespace macOS Provider", () => {
     () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("/tmp/proofbox-test.mov")
-            ? { exitCode: 1 }
-            : line.includes("/tmp/proofbox-fail.png")
-              ? { stdout: PngHead }
-              : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("/tmp/proofbox-test.mov")
+              ? { exitCode: 1 }
+              : line.includes("/tmp/proofbox-fail.png")
+                ? { stdout: PngHead }
+                : undefined,
+        });
         // Then
         const saved = join(runtime, "ns-abc123def4567-prepare.png");
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           `Sandbox ns:us:abc123def4567 failed the macOS prepare check (the test capture is blocked); saved the screen to ${saved} and deleted the Mac`,
         );
         expect(new Uint8Array(readFileSync(saved))).toEqual(PngHead);
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtime));
     },
   );
@@ -815,21 +812,20 @@ describe("Namespace macOS Provider", () => {
     () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
-        // Given: the saving screencapture is blocked too
-        const mac = yield* makeMac((line) =>
-          line.includes("/tmp/proofbox-test.mov")
-            ? { exitCode: 1 }
-            : line.includes("/tmp/proofbox-fail.png")
+        // When: the saving screencapture is blocked too
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("/tmp/proofbox-test.mov")
               ? { exitCode: 1 }
-              : undefined,
-        );
-        // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+              : line.includes("/tmp/proofbox-fail.png")
+                ? { exitCode: 1 }
+                : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 failed the macOS prepare check (the test capture is blocked); deleted the Mac",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtime));
     },
   );
@@ -839,22 +835,21 @@ describe("Namespace macOS Provider", () => {
     () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
-        // Given: the capture is killed by its 15 s timer
-        const mac = yield* makeMac((line) =>
-          line.includes("/tmp/proofbox-test.mov")
-            ? { exitCode: 137 }
-            : line.includes("/tmp/proofbox-fail.png")
-              ? { stdout: PngHead }
-              : undefined,
-        );
-        // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        // When: the capture is killed by its 15 s timer
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("/tmp/proofbox-test.mov")
+              ? { exitCode: 137 }
+              : line.includes("/tmp/proofbox-fail.png")
+                ? { stdout: PngHead }
+                : undefined,
+        });
         // Then
         const saved = join(runtime, "ns-abc123def4567-prepare.png");
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           `Sandbox ns:us:abc123def4567 failed the macOS prepare check (an alert is on screen); saved the screen to ${saved} and deleted the Mac`,
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtime));
     },
   );
@@ -864,22 +859,21 @@ describe("Namespace macOS Provider", () => {
     () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
-        // Given: replayd showed its alert and moved the hint date
-        const mac = yield* makeMac((line) =>
-          line.startsWith("plutil -extract")
-            ? { stdout: "2026-10-28T17:49:21Z\n" }
-            : line.includes("/tmp/proofbox-fail.png")
-              ? { stdout: PngHead }
-              : undefined,
-        );
-        // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        // When: replayd showed its alert and moved the hint date
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.startsWith("plutil -extract")
+              ? { stdout: "2026-10-28T17:49:21Z\n" }
+              : line.includes("/tmp/proofbox-fail.png")
+                ? { stdout: PngHead }
+                : undefined,
+        });
         // Then
         const saved = join(runtime, "ns-abc123def4567-prepare.png");
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           `Sandbox ns:us:abc123def4567 failed the macOS prepare check (an alert is on screen); saved the screen to ${saved} and deleted the Mac`,
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtime));
     },
   );
@@ -889,23 +883,22 @@ describe("Namespace macOS Provider", () => {
     () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
-        // Given: the check is killed by its 10 s timer
-        const mac = yield* makeMac((line) =>
-          line.includes('tell application "System Events"')
-            ? { exitCode: 137 }
-            : line.includes("/tmp/proofbox-fail.png")
-              ? { stdout: PngHead }
-              : undefined,
-        );
-        // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        // When: the check is killed by its 10 s timer
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes('tell application "System Events"')
+              ? { exitCode: 137 }
+              : line.includes("/tmp/proofbox-fail.png")
+                ? { stdout: PngHead }
+                : undefined,
+        });
         // Then
         const saved = join(runtime, "ns-abc123def4567-prepare.png");
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           `Sandbox ns:us:abc123def4567 failed the macOS prepare check (Apple Events to System Events are blocked); saved the screen to ${saved} and deleted the Mac`,
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
-        const lines = yield* Ref.get(mac.commands);
+        expect(failed.calls).toContain("destroy us abc123def4567");
+        const lines = failed.lines;
         expect(lines.some((line) => line.includes("labels.json"))).toBe(false);
       }).pipe(withRuntime(runtime));
     },
@@ -915,12 +908,9 @@ describe("Namespace macOS Provider", () => {
     "macOS create checks Apple Events to System Events after the grant",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac());
+        const { lines } = yield* createdMac();
         // Then
-        const lines = yield* Ref.get(mac.commands);
         const at = (text: string) =>
           lines.findIndex((line) => line.includes(text));
         expect(at("kTCCServiceAppleEvents")).toBeGreaterThanOrEqual(0);
@@ -936,32 +926,28 @@ describe("Namespace macOS Provider", () => {
     "macOS create refuses and deletes the Mac when the RAM disk cannot be made",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("hdiutil attach -nomount ram://16384")
-            ? { exitCode: 1 }
-            : undefined,
-        );
         // When
-        const error = yield* Effect.flip(mac.provider.create(createMac()));
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("hdiutil attach -nomount ram://16384")
+              ? { exitCode: 1 }
+              : undefined,
+        });
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Sandbox ns:us:abc123def4567 failed the macOS prepare check (the Secrets RAM disk cannot be made); deleted the Mac",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
-        const lines = yield* Ref.get(mac.commands);
+        expect(failed.calls).toContain("destroy us abc123def4567");
+        const lines = failed.lines;
         expect(lines.some((line) => line.includes("labels.json"))).toBe(false);
       }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect("macOS create restarts replayd before the test capture", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
       // When
-      yield* mac.provider.create(createMac());
+      const { lines } = yield* createdMac();
       // Then
-      const lines = yield* Ref.get(mac.commands);
       const restart = lines.findIndex((line) =>
         line.includes("killall -9 replayd"),
       );
@@ -979,12 +965,9 @@ describe("Namespace macOS Provider", () => {
     "macOS create grants sshd Apple Events to System Events, Terminal, and Finder",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac());
+        const { lines } = yield* createdMac();
         // Then
-        const lines = yield* Ref.get(mac.commands);
         const grants = lines.filter((line) =>
           line.includes("kTCCServiceAppleEvents"),
         );
@@ -1017,12 +1000,9 @@ describe("Namespace macOS Provider", () => {
     "macOS create grants screen and input access to the three sshd programs",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac();
         // When
-        yield* mac.provider.create(createMac());
+        const { lines } = yield* createdMac();
         // Then
-        const lines = yield* Ref.get(mac.commands);
         const grants = lines.filter((line) =>
           line.includes("kTCCServiceScreenCapture"),
         );
@@ -1067,12 +1047,9 @@ describe("Namespace macOS Provider", () => {
 
   it.effect("macOS create pre-answers replayd for sshd-keygen-wrapper", () =>
     Effect.gen(function* () {
-      // Given
-      const mac = yield* makeMac();
       // When
-      yield* mac.provider.create(createMac());
+      const { lines } = yield* createdMac();
       // Then
-      const lines = yield* Ref.get(mac.commands);
       const approval = lines.find((line) =>
         line.includes("kScreenCaptureApprovalLastAlerted"),
       );
@@ -1092,20 +1069,15 @@ describe("Namespace macOS Provider", () => {
     "a failed Apple Events grant fails create at setting up screen access",
     () =>
       Effect.gen(function* () {
-        // Given
-        const mac = yield* makeMac((line) =>
-          line.includes("kTCCServiceAppleEvents")
-            ? { exitCode: 1, stderr: "Error: unable to open database file\n" }
-            : undefined,
-        );
         // When
-        const error = yield* Effect.flip(
-          mac.provider
-            .create(createMac())
-            .pipe(Effect.provide(Progress.Default)),
-        );
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
+            line.includes("kTCCServiceAppleEvents")
+              ? { exitCode: 1, stderr: "Error: unable to open database file\n" }
+              : undefined,
+        }).pipe(Effect.provide(Progress.Default));
         // Then
-        expect(error.message).toBe(
+        expect(failed.message).toBe(
           "Provider namespace failed: granting Apple Events failed on the Mac: Error: unable to open database file",
         );
         const output = yield* CapturedOutput;
@@ -1113,7 +1085,7 @@ describe("Namespace macOS Provider", () => {
         expect(err).toBe(
           "proofbox: starting sshd\nproofbox: installing the Tool bundle\nproofbox: checking the Namespace token is out of reach\nproofbox: setting up screen access\n",
         );
-        expect(yield* Ref.get(mac.calls)).toContain("destroy us abc123def4567");
+        expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime(runtimeDir())),
   );
 
@@ -1121,20 +1093,23 @@ describe("Namespace macOS Provider", () => {
     "a Mac whose prepare outlasts the idle time gets its Deadline from the end of prepare",
     () =>
       Effect.gen(function* () {
-        // Given: the Tool bundle check takes 10 minutes, past idle plus 60 s
-        const mac = yield* makeMac(undefined, (line) =>
-          line.startsWith("shasum -a 256")
-            ? TestClock.adjust(Duration.minutes(10))
-            : Effect.void,
-        );
+        // Given
         yield* TestClock.setTime(0);
-        // When
-        const info = yield* mac.provider.create(createMac());
+        // When: the Tool bundle check takes 10 minutes, past idle plus 60 s
+        const mac = yield* createdMac({
+          during: (line) =>
+            line.startsWith("shasum -a 256")
+              ? TestClock.adjust(Duration.minutes(10))
+              : Effect.void,
+        });
         // Then
-        expect(info.createdAt.toISOString()).toBe("1970-01-01T00:00:00.000Z");
-        expect(info.deadline.toISOString()).toBe("1970-01-01T00:16:00.000Z");
-        const lines = yield* Ref.get(mac.commands);
-        expect(lines.find((line) => line.includes("/deadline"))).toContain(
+        expect(mac.info.createdAt.toISOString()).toBe(
+          "1970-01-01T00:00:00.000Z",
+        );
+        expect(mac.info.deadline.toISOString()).toBe(
+          "1970-01-01T00:16:00.000Z",
+        );
+        expect(mac.lines.find((line) => line.includes("/deadline"))).toContain(
           "960",
         );
       }).pipe(withRuntime(runtimeDir())),
@@ -1155,30 +1130,17 @@ describe("Namespace macOS Provider", () => {
   );
 
   it.scoped("a warm exec on a Mac makes one call over the link", () => {
-    const runtime = runtimeDir();
-    writeFileSync(join(runtime, "ns-us:abc123def4567.os"), "macos");
-    writeFileSync(
-      join(runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
+    const runtime = madeMacRuntime();
     const text = (bytes: string): ExecEvent => ({
       _tag: "Stderr",
       bytes: new TextEncoder().encode(bytes),
     });
     return Effect.gen(function* () {
       // Given
-      const mac = yield* makeMac((line) =>
-        line.startsWith("cat /var/lib/proofbox/labels.json")
-          ? {
-              stdout: `${JSON.stringify({
-                "proofbox.name": "abc123def4567",
-                "proofbox.os": "macos",
-                "proofbox.created-at": "1970-01-01T00:00:00Z",
-                "proofbox.idle-seconds": "300",
-                "proofbox.max-life-at": "2099-01-01T00:00:00Z",
-              })}\n300\n`,
-            }
-          : line.includes("proofbox-start")
+      const mac = yield* makeMac({
+        answer: (line) =>
+          madeMacState(line) ??
+          (line.includes("proofbox-start")
             ? {
                 events: [
                   text(CHECKS_START),
@@ -1190,8 +1152,8 @@ describe("Namespace macOS Provider", () => {
                   { _tag: "Exit", code: 0 },
                 ],
               }
-            : undefined,
-      );
+            : undefined),
+      });
       const connection = yield* mac.provider.connect({
         name: "abc123def4567",
         region: "us",
@@ -1226,15 +1188,14 @@ describe("Namespace macOS Provider", () => {
       const runtime = runtimeDir();
       return Effect.gen(function* () {
         // Given: the VNC password script prints the settled password
-        const mac = yield* makeMac(
-          (line) =>
+        const mac = yield* createdMac({
+          answer: (line) =>
             line.includes("-setvnclegacy")
               ? { stdout: "Xy7kQ2mA\n" }
               : undefined,
-          undefined,
-          () => Effect.succeed({ port: 50123, gone: Effect.never }),
-        );
-        yield* mac.provider.create(createMac());
+          portForward: () =>
+            Effect.succeed({ port: 50123, gone: Effect.never }),
+        });
         // When
         const liveView = mac.provider.liveView;
         const view = yield* liveView === undefined
@@ -1243,7 +1204,7 @@ describe("Namespace macOS Provider", () => {
         // Then
         expect(view.address).toBe("127.0.0.1:50123");
         expect(view.password).toBe("Xy7kQ2mA");
-        expect(yield* Ref.get(mac.calls)).toContain(
+        expect(yield* Ref.get(mac.forwards)).toContain(
           "portForward us:abc123def4567 5900",
         );
       }).pipe(Effect.scoped, withRuntime(runtime));
@@ -1254,13 +1215,11 @@ describe("Namespace macOS Provider", () => {
     const runtime = runtimeDir();
     return Effect.gen(function* () {
       // Given: the VNC password script prints the settled password
-      const mac = yield* makeMac(
-        (line) =>
+      const mac = yield* createdMac({
+        answer: (line) =>
           line.includes("-setvnclegacy") ? { stdout: "Xy7kQ2mA\n" } : undefined,
-        undefined,
-        () => Effect.succeed({ port: 50123, gone: Effect.never }),
-      );
-      yield* mac.provider.create(createMac());
+        portForward: () => Effect.succeed({ port: 50123, gone: Effect.never }),
+      });
       // When: a Live view opens and its scope closes
       const liveView = mac.provider.liveView;
       yield* (
@@ -1277,51 +1236,26 @@ describe("Namespace macOS Provider", () => {
   });
 
   it("exec on a Mac from another machine exits 125 without opening the gateway", async () => {
-    // Given: the API labels the Mac, but this machine has no local files.
-    const ns = await startFakeNamespace((call) =>
-      call.method === "ListInstances"
-        ? {
-            json: {
-              instances: [
-                {
-                  instanceId: "abc123def4567",
-                  labels: [{ name: "proofbox.os", value: "macos" }],
-                },
-              ],
-            },
-          }
-        : { json: {} },
+    // When: the API labels the Mac, but this machine has no local files.
+    const run = await runOnFakeNamespace(listsOneMac, [
+      "exec",
+      "ns:us:abc123def4567",
+      "--",
+      "true",
+    ]);
+    // Then
+    expect(run.result).toEqual({
+      stdout: "",
+      stderr:
+        "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567\n",
+      exitCode: 125,
+    });
+    expect(run.calls.some((call) => call.method === "ListInstances")).toBe(
+      true,
     );
-    const env = makeEnv();
-    try {
-      // When
-      const result = await runCli(
-        env,
-        ["exec", "ns:us:abc123def4567", "--", "true"],
-        {
-          set: {
-            PROOFBOX_NAMESPACE_TOKEN: TENANT_1,
-            PROOFBOX_NAMESPACE_COMPUTE_URL: ns.url,
-          },
-        },
-      );
-      // Then
-      expect(result).toEqual({
-        stdout: "",
-        stderr:
-          "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567\n",
-        exitCode: 125,
-      });
-      expect(ns.calls.some((call) => call.method === "ListInstances")).toBe(
-        true,
-      );
-      expect(ns.calls.some((call) => call.method === "GetSSHConfig")).toBe(
-        false,
-      );
-    } finally {
-      cleanupEnvs();
-      await ns.close();
-    }
+    expect(run.calls.some((call) => call.method === "GetSSHConfig")).toBe(
+      false,
+    );
   });
 
   it.effect("a local Mac OS file needs no API lookup", () => {
@@ -1350,20 +1284,14 @@ describe("Namespace macOS Provider", () => {
         provider: "ns",
         name: "us:mac000000000a",
       }).pipe(Effect.provide(NodeContext.layer));
-      writeFileSync(
-        paths.sshdKnownHosts,
-        "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-      );
-      const mac = yield* makeMac(
-        () => ({
+      writeFileSync(paths.sshdKnownHosts, SSHD_PIN);
+      const mac = yield* makeMac({
+        answer: () => ({
           exitCode: 1,
           stderr: "cat: /var/proofbox/labels.json: No such file or directory",
         }),
-        undefined,
-        undefined,
-        undefined,
-        [UNFINISHED_MAC],
-      );
+        instances: [UNFINISHED_MAC],
+      });
       // When
       const listed = yield* mac.provider.list;
       // Then
@@ -1384,9 +1312,7 @@ describe("Namespace macOS Provider", () => {
   it.effect("list names a Mac with no pinned sshd host key as unreached", () =>
     Effect.gen(function* () {
       // Given
-      const mac = yield* makeMac(undefined, undefined, undefined, undefined, [
-        UNFINISHED_MAC,
-      ]);
+      const mac = yield* makeMac({ instances: [UNFINISHED_MAC] });
       // When
       const listed = yield* mac.provider.list;
       // Then
@@ -1413,9 +1339,9 @@ describe("Namespace macOS Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: Namespace still makes the Mac host; the link notes each read
-        const mac = yield* makeMac(undefined, undefined, undefined, undefined, [
-          { ...UNFINISHED_MAC, starting: true },
-        ]);
+        const mac = yield* makeMac({
+          instances: [{ ...UNFINISHED_MAC, starting: true }],
+        });
         // When
         const listed = yield* mac.provider.list;
         // Then
