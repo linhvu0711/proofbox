@@ -1,9 +1,9 @@
 name: ci
 
 # Every PR and every push to main starts this workflow, so ci-ok always
-# reports. The changes job reads which files changed; check and the Docker
-# jobs run or skip on its answer, so a docs-only change skips both. ci-ok
-# fails when any job failed or was cancelled.
+# reports. The changes job reads which files changed; check, the two test
+# shards, and the Docker jobs run or skip on its answer, so a docs-only
+# change skips them all. ci-ok fails when any job failed or was cancelled.
 on:
   pull_request:
   push:
@@ -66,10 +66,28 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm lint
       - run: pnpm typecheck
-      - run: pnpm test --maxWorkers=4
       - run: pnpm build
       - run: node dist/main.js --help
       - run: test "$(node dist/main.js --version)" = "proofbox 0.0.0 ($(git rev-parse --short=7 HEAD))"
+
+  test:
+    name: test (shard ${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.check == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: pnpm test
+        run: pnpm test --maxWorkers=2 --shard=${{ matrix.shard }}/2 --reporter=default --reporter=json --outputFile.json=test-times.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-times-${{ matrix.shard }}
+          path: test-times.json
 
   docker:
     name: docker (${{ matrix.file }})
@@ -89,7 +107,7 @@ jobs:
       - run: pnpm test:docker ${{ matrix.file }}
 
   ci-ok:
-    needs: [changes, check, docker]
+    needs: [changes, check, test, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
