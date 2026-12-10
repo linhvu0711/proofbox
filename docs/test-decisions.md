@@ -49,3 +49,5 @@ Settled 2026-09-27 in the tool grill, after the Namespace live test (`docs/resea
 ## No nsc on the Caller
 
 14. Decided 2026-09-30: `nsc` leaves the Caller. Snapshot expiry calls `ContainerRegistryService.UpdateImageLifetime` with `ensureMinimumRemaining` 336h, the same only-extend rule as `--ensure-minimum`. The Live view stays on the `ssh -L` gateway forward of 12: `GetVNCConfig` answers a WebSocket endpoint that needs an `x-nsc-ingress-auth` header, which no VNC app sends, and the SDK documents it for Macs only.
+
+<!-- ci-ok docs-only demo for #333; this PR is closed, never merged -->
