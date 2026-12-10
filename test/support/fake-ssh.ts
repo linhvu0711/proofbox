@@ -1,14 +1,16 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CommandExecutor, FileSystem } from "@effect/platform";
+import type { PlatformError } from "@effect/platform/Error";
 import { NodeContext } from "@effect/platform-node";
 import { ConfigProvider, Effect, type Scope } from "effect";
+import { isSystemError } from "../../src/errors.ts";
 import { keeperPaths } from "../../src/keeper/paths.ts";
 import type {
   InstanceListed,
   SshConfig,
 } from "../../src/namespace/namespace-api.ts";
 import { makeOpenLink } from "../../src/namespace/ssh-link.ts";
+import { scopedTempDir } from "./cli.ts";
 import { fakeNamespaceApi } from "./namespace-api.ts";
 import { nodeFs } from "./node-fs.ts";
 
@@ -16,16 +18,11 @@ import { nodeFs } from "./node-fs.ts";
 // `alive` stands for every master's link, so `-O check` answers 0 only
 // while it and the `-S` socket that master made exist; `refuse` makes a
 // new master fail as an unreachable gateway does;
-// `hold` makes a new master wait for `go` before it comes up; `cut` makes
-// every command exit 255, as a mux client does when its master dies.
-export const fakeSshMaster = (dir: string) => {
-  const binDir = join(dir, "bin");
-  mkdirSync(binDir, { recursive: true });
-  const path = join(binDir, "ssh");
-  const log = join(dir, "ssh.log");
-  writeFileSync(
-    path,
-    `#!/bin/sh
+// `hold` makes a new master wait for a line on the fifo `go`, which the
+// test makes, before it comes up; `cut` makes every command exit 255, as
+// a mux client does when its master dies.
+const sshScript = (dir: string) => `#!/bin/sh
+set -eu
 d='${dir}'
 printf '%s\\n' "$*" >> "$d/ssh.log"
 ctl=''
@@ -43,7 +40,7 @@ case " $* " in
       exit 255
     fi
     if [ -e "$d/hold" ]; then
-      while [ ! -e "$d/go" ]; do sleep 0.05; done
+      read _ < "$d/go"
     fi
     touch "$d/alive" "$ctl"
     exec sleep 600 ;;
@@ -51,38 +48,55 @@ esac
 if [ -e "$d/cut" ]; then exit 255; fi
 cat > "$d/stdin"
 echo ok
-`,
-    { mode: 0o755 },
+`;
+
+export interface FakeSsh {
+  readonly binDir: string;
+  readonly path: string;
+  readonly log: string;
+  // The masters started and the plain commands run, read from the log.
+  readonly masterStarts: Effect.Effect<number, PlatformError>;
+  readonly plainCalls: Effect.Effect<number, PlatformError>;
+}
+
+export const fakeSshMaster = Effect.fn("fakeSsh.fakeSshMaster")(function* (
+  dir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const binDir = join(dir, "bin");
+  yield* fs.makeDirectory(binDir, { recursive: true });
+  const path = join(binDir, "ssh");
+  const log = join(dir, "ssh.log");
+  yield* fs.writeFileString(path, sshScript(dir), { mode: 0o755 });
+  // No ssh call has run yet when the log is not made.
+  const lines = fs.readFileString(log).pipe(
+    Effect.map((text) => text.split("\n")),
+    Effect.catchIf(
+      (error) => isSystemError(error, "NotFound"),
+      () => Effect.succeed([]),
+    ),
   );
-  const lines = () => {
-    try {
-      return readFileSync(log, "utf8").split("\n");
-    } catch (error) {
-      // No ssh call has run yet, so the log is not made.
-      if (
-        error instanceof Error &&
-        "code" in error &&
-        error.code === "ENOENT"
-      ) {
-        return [];
-      }
-      throw error;
-    }
-  };
-  return {
+  const fake: FakeSsh = {
     binDir,
     path,
     log,
-    masterStarts: () => lines().filter((line) => line.startsWith("-M ")).length,
-    plainCalls: () =>
-      lines().filter(
-        (line) =>
-          line !== "" && !line.startsWith("-M ") && !line.includes(" -O "),
-      ).length,
+    masterStarts: Effect.map(
+      lines,
+      (all) => all.filter((line) => line.startsWith("-M ")).length,
+    ),
+    plainCalls: Effect.map(
+      lines,
+      (all) =>
+        all.filter(
+          (line) =>
+            line !== "" && !line.startsWith("-M ") && !line.includes(" -O "),
+        ).length,
+    ),
   };
-};
+  return fake;
+});
 
-export const PEM = Buffer.from(
+export const PEM = new TextEncoder().encode(
   "-----BEGIN OPENSSH PRIVATE KEY-----\nZm9v\n-----END OPENSSH PRIVATE KEY-----\n",
 );
 export const HOST_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY=";
@@ -116,10 +130,7 @@ export const inRuntime = Effect.fn("fakeSsh.inRuntime")(
     config: Readonly<Record<string, string>> = {},
   ) =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const runtime = yield* fs.makeTempDirectoryScoped({
-        prefix: "proofbox-runtime-",
-      });
+      const runtime = yield* scopedTempDir("proofbox-runtime-");
       return yield* body(runtime).pipe(
         Effect.withConfigProvider(
           ConfigProvider.fromMap(
@@ -145,29 +156,27 @@ export const inSandbox = Effect.fn("fakeSsh.inSandbox")(
 
 // A fakeSshMaster in a folder the caller's scope removes.
 export const tempSshMaster = Effect.fn("fakeSsh.tempSshMaster")(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "proofbox-ssh-" });
-  return { dir, fake: fakeSshMaster(dir) };
+  const dir = yield* scopedTempDir("proofbox-ssh-");
+  return { dir, fake: yield* fakeSshMaster(dir) };
 });
 
 // A Keeper link on `fake`, over sshd as root, to Sandbox
 // ns:us:abc123def4567, with the Namespace list answering `listed`.
-export const openKeeperLink = (
-  fake: ReturnType<typeof fakeSshMaster>,
+export const openKeeperLink = Effect.fn("fakeSsh.openKeeperLink")(function* (
+  fake: FakeSsh,
   listed: ReadonlyArray<InstanceListed>,
-) =>
-  Effect.gen(function* () {
-    const { api } = yield* sandboxApi(listed);
-    const executor = yield* CommandExecutor.CommandExecutor;
-    const paths = yield* keeperPaths({
-      provider: "ns",
-      name: "abc123def4567",
-    });
-    const link = yield* makeOpenLink(api, executor, nodeFs, fake.path)(
-      { name: "abc123def4567", region: "us" },
-      paths,
-      "keeper",
-      { to: "sshd", user: "root" },
-    );
-    return { link, paths };
+) {
+  const { api } = yield* sandboxApi(listed);
+  const executor = yield* CommandExecutor.CommandExecutor;
+  const paths = yield* keeperPaths({
+    provider: "ns",
+    name: "abc123def4567",
   });
+  const link = yield* makeOpenLink(api, executor, nodeFs, fake.path)(
+    { name: "abc123def4567", region: "us" },
+    paths,
+    "keeper",
+    { to: "sshd", user: "root" },
+  );
+  return { link, paths };
+});

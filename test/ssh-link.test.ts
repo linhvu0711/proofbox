@@ -9,9 +9,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CommandExecutor } from "@effect/platform";
+import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { it } from "@effect/vitest";
-import { Effect, Fiber, Ref, Schedule, Stream } from "effect";
+import { Effect, Fiber, Ref, Stream } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import type { InstanceListed } from "../src/namespace/namespace-api.ts";
@@ -28,6 +28,7 @@ import {
 } from "./support/fake-ssh.ts";
 import type { NamespaceCall } from "./support/namespace-api.ts";
 import { nodeFs } from "./support/node-fs.ts";
+import { untilFile } from "./support/wait.ts";
 
 // The [region, instance] of each GetSSHConfig call the fake API got.
 const askedSshConfig = Effect.fn("sshLink.askedSshConfig")(
@@ -123,7 +124,9 @@ describe("ssh link", () => {
           expect(link.ssh).toContain(`UserKnownHostsFile=${paths.knownHosts}`);
           expect(link.ssh).not.toContain("StrictHostKeyChecking=no");
           // The key file holds the returned key, owner-only
-          expect(readFileSync(sshKey, "utf8")).toBe(PEM.toString("utf8"));
+          expect(readFileSync(sshKey, "utf8")).toBe(
+            new TextDecoder().decode(PEM),
+          );
           expect(statSync(sshKey).mode & 0o777).toBe(0o600);
           // ... and the known_hosts file pins the returned host keys, owner-only
           expect(readFileSync(paths.knownHosts, "utf8")).toBe(
@@ -348,7 +351,7 @@ describe("Keeper link reopen", () => {
           // Then
           expect({
             asked: yield* askedSshConfig(calls),
-            masterStarts: fake.masterStarts(),
+            masterStarts: yield* fake.masterStarts,
           }).toEqual({
             asked: [
               ["us", "abc123def4567"],
@@ -374,7 +377,7 @@ describe("Keeper link reopen", () => {
           rmSync(join(dir, "alive"));
           const result = yield* link.run("true");
           // Then
-          expect({ masterStarts: fake.masterStarts(), result }).toEqual({
+          expect({ masterStarts: yield* fake.masterStarts, result }).toEqual({
             masterStarts: 2,
             result: { exitCode: 0, stdout: "ok\n", stderr: "" },
           });
@@ -400,7 +403,7 @@ describe("Keeper link reopen", () => {
           // Then
           expect({
             first: first.message,
-            masterStarts: fake.masterStarts(),
+            masterStarts: yield* fake.masterStarts,
           }).toEqual({
             first:
               "Could not connect to Sandbox ns:us:abc123def4567 over SSH (ssh: connect to host ssh.iad4.namespace.so port 22: Operation timed out). Try again in a minute.",
@@ -481,7 +484,7 @@ describe("Keeper link reopen", () => {
           expect({
             tag: error._tag,
             message: error.message,
-            plainCalls: fake.plainCalls(),
+            plainCalls: yield* fake.plainCalls,
           }).toEqual({
             tag: "LinkDroppedError",
             message:
@@ -497,30 +500,35 @@ describe("Keeper link reopen", () => {
     return inSandbox(() =>
       Effect.gen(function* () {
         const { dir, fake } = yield* tempSshMaster();
-        // Given: a new master waits for `go` between its start and its socket
+        // Given: a new master waits for a line on the fifo `go` between its
+        // start and its socket
         const { link } = yield* openKeeperLink(fake, here);
         yield* link.run("true");
+        const go = join(dir, "go");
+        yield* Command.exitCode(Command.make("mkfifo", go));
         writeFileSync(join(dir, "hold"), "");
-        // When: two runs find the master dropped at once
+        // When: two runs find the master dropped at once, and the new
+        // master goes on once its start is in the log. The run that waits
+        // blocks on the open permit before it runs a check, so it logs
+        // nothing to wait on.
         rmSync(join(dir, "alive"));
         const runs = yield* Effect.fork(
           Effect.all([link.run("true"), link.run("true")], {
             concurrency: "unbounded",
           }),
         );
-        yield* Effect.sync(() => fake.masterStarts() >= 2).pipe(
-          Effect.repeat({
-            until: (started) => started,
-            schedule: Schedule.spaced("20 millis"),
-          }),
-          Effect.timeout("10 seconds"),
+        yield* untilFile(
+          fake.log,
+          (text) =>
+            (text ?? "").split("\n").filter((line) => line.startsWith("-M "))
+              .length >= 2,
         );
-        yield* Effect.sleep("300 millis");
-        writeFileSync(join(dir, "go"), "");
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(go, "go\n");
         const results = yield* Fiber.join(runs);
         // Then
         expect({
-          masterStarts: fake.masterStarts(),
+          masterStarts: yield* fake.masterStarts,
           results: results.map((result) => result.stdout),
         }).toEqual({ masterStarts: 2, results: ["ok\n", "ok\n"] });
       }),

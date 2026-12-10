@@ -23,7 +23,7 @@ import { ProviderUnavailableError } from "../src/errors.ts";
 import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { cleanupEnvs, trackTempDir } from "./support/cli.ts";
 import {
-  type fakeSshMaster,
+  type FakeSsh,
   inSandbox,
   openKeeperLink,
   tempSshMaster,
@@ -32,7 +32,7 @@ import {
 // A docker client over a Keeper link whose master dropped after its first
 // run, on `fake`'s ssh.
 const droppedLinkDocker = Effect.fn("dockerClient.droppedLinkDocker")(
-  function* (dir: string, fake: ReturnType<typeof fakeSshMaster>) {
+  function* (dir: string, fake: FakeSsh) {
     const { link } = yield* openKeeperLink(fake, [
       { id: "abc123def4567", labels: {} },
     ]);
@@ -102,7 +102,7 @@ describe("Docker client over a Namespace link", () => {
           );
           // Then
           expect({
-            masterStarts: fake.masterStarts(),
+            masterStarts: yield* fake.masterStarts,
             events: Chunk.toReadonlyArray(events).map((event) =>
               event._tag === "Exit"
                 ? { _tag: event._tag, code: event.code }
@@ -139,7 +139,7 @@ describe("Docker client over a Namespace link", () => {
           buildArgs: {},
         });
         // Then
-        expect(fake.masterStarts()).toBe(2);
+        expect(yield* fake.masterStarts).toBe(2);
       }),
     );
   });
