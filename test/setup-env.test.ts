@@ -16,6 +16,8 @@ import {
   makeGitFolder,
   makeSandbox,
   runCli,
+  setupScript,
+  snapshotsDir,
   trackTempDir,
 } from "./support/cli.ts";
 
@@ -27,26 +29,12 @@ const workFixture = () =>
     },
   });
 
-const setupScript = (content: string) => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
-  trackTempDir(dir);
-  const path = join(dir, "setup.sh");
-  writeFileSync(path, content);
-  return path;
-};
-
 const secretsFile = (content: string) => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-env-"));
   trackTempDir(dir);
   const path = join(dir, "app.env");
   writeFileSync(path, content, { mode: 0o600 });
   return path;
-};
-
-const snapshotsDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-snapshots-"));
-  trackTempDir(dir);
-  return dir;
 };
 
 const create = (

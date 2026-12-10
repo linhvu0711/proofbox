@@ -102,6 +102,22 @@ export const trackTempDir = (dir: string): void => {
   made.push(dir);
 };
 
+// A setup script holding `content`, in its own tracked folder.
+export const setupScript = (content: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
+  trackTempDir(dir);
+  const path = join(dir, "setup.sh");
+  writeFileSync(path, content);
+  return path;
+};
+
+// An empty tracked folder for a test's Snapshots.
+export const snapshotsDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "proofbox-snapshots-"));
+  trackTempDir(dir);
+  return dir;
+};
+
 // Runs git in `dir` as the test author with signing off, so the user's git
 // config cannot change a commit. Throws when git fails.
 export const runGit = (
