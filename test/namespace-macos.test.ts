@@ -748,27 +748,21 @@ describe("Namespace macOS Provider", () => {
       }).pipe(withRuntime(runtimeDir())),
   );
 
-  it.scoped(
+  it.effect(
     "a Chrome quarantine flag that cannot be cleared fails create and deletes the Mac",
     () =>
       Effect.gen(function* () {
-        const runtime = yield* nodeFs.makeTempDirectoryScoped();
-        yield* Effect.gen(function* () {
-          // Given
-          const mac = yield* makeMac((line) =>
+        // When
+        const failed = yield* failedMacCreate({
+          answer: (line) =>
             line.includes("com.apple.quarantine") ? { exitCode: 1 } : undefined,
-          );
-          // When
-          const error = yield* Effect.flip(mac.provider.create(createMac()));
-          // Then
-          expect(error.message).toBe(
-            "Sandbox ns:us:abc123def4567 failed the macOS prepare check (Chrome's quarantine flag cannot be cleared); deleted the Mac",
-          );
-          expect(yield* Ref.get(mac.calls)).toContain(
-            "destroy us abc123def4567",
-          );
-        }).pipe(withRuntime(runtime));
-      }),
+        });
+        // Then
+        expect(failed.message).toBe(
+          "Sandbox ns:us:abc123def4567 failed the macOS prepare check (Chrome's quarantine flag cannot be cleared); deleted the Mac",
+        );
+        expect(failed.calls).toContain("destroy us abc123def4567");
+      }).pipe(withRuntime(runtimeDir())),
   );
 
   it.effect("a blocked test screenshot fails create and deletes the Mac", () =>
