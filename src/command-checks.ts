@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Fiber, Stream } from "effect";
+import { Clock, Duration, Effect, Fiber, Schedule, Stream } from "effect";
 import { pushedDeadline, pushInterval } from "./deadline.ts";
 import type {
   LinkDroppedError,
@@ -237,9 +237,7 @@ const withRunningPush =
     // that drains after the command exits depends on that.
     return Stream.unwrapScoped(
       Effect.map(
-        Effect.forkScoped(
-          Effect.forever(Effect.zipRight(Effect.sleep(every), push)),
-        ),
+        Effect.forkScoped(Effect.schedule(push, Schedule.spaced(every))),
         (pushing) => Stream.interruptWhen(events, Fiber.join(pushing)),
       ),
     );

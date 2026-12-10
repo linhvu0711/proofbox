@@ -1,9 +1,9 @@
 import { FileSystem } from "@effect/platform";
-import { Config, Duration, Effect, Exit, Stream } from "effect";
+import { Config, Duration, Effect, Exit, Schedule, Stream } from "effect";
 import { parseSpan } from "./deadline.ts";
 import {
   ActCutOffError,
-  type AnswerTimeoutError,
+  AnswerTimeoutError,
   causeText,
   LinkDroppedError,
   MissingCapabilityError,
@@ -143,9 +143,16 @@ const withHelperLimit = Effect.fn("helper.withHelperLimit")(function* <A, E, R>(
           ? `the ${limit.name} did not answer in ${formatElapsed(wait)}; trying once more`
           : `the ${limit.name} sent no bytes for ${formatElapsed(wait)}; trying once more`;
       return yield* attempt(answer).pipe(
-        Effect.catchTag("AnswerTimeoutError", () =>
-          progress.warn(again).pipe(Effect.zipRight(attempt(answer))),
-        ),
+        Effect.retry({
+          while: (error) => error instanceof AnswerTimeoutError,
+          // tapOutput also runs on the step that gives up, so only the
+          // first step warns.
+          schedule: Schedule.recurs(1).pipe(
+            Schedule.tapOutput((tries) =>
+              tries === 0 ? progress.warn(again) : Effect.void,
+            ),
+          ),
+        }),
         Effect.catchTag("AnswerTimeoutError", () =>
           Effect.fail(
             noAnswer(limit._tag === "Read" ? "read" : "download", wait),

@@ -172,22 +172,31 @@ describe("Helper call time limits", () => {
         // When
         const printed = yield* sandbox.provide(
           Effect.gen(function* () {
-            const fiber = yield* Effect.fork(takeScreenshot(sandbox.id, out));
+            const fiber = yield* Effect.fork(
+              Effect.flip(takeScreenshot(sandbox.id, out)),
+            );
             yield* sleepsNear(120_000);
             yield* TestClock.adjust("121 seconds");
             yield* sleepsNear(240_000);
-            const printed = {
+            const beforeSecondEnds = yield* captured("err");
+            yield* TestClock.adjust("130 seconds");
+            const error = yield* Fiber.join(fiber);
+            return {
+              beforeSecondEnds,
               err: yield* captured("err"),
               out: yield* captured("out"),
+              error: error.message,
             };
-            yield* Fiber.interrupt(fiber);
-            return printed;
           }),
         );
         // Then
+        const retry =
+          "proofbox: the screenshot did not answer in 2m; trying once more\n";
         expect(printed).toEqual({
-          err: "proofbox: the screenshot did not answer in 2m; trying once more\n",
+          beforeSecondEnds: retry,
+          err: retry,
           out: "",
+          error: `Sandbox ${sandbox.id} did not answer the screenshot in 2m, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
         });
       }),
   );

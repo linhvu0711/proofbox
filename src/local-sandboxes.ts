@@ -14,7 +14,6 @@ import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
 import { ownStart, runtimeDir, stillRuns } from "./keeper/paths.ts";
 import {
-  type LoginsFile,
   readLogins,
   rewriteLogins,
   withLoginsLock,
@@ -304,27 +303,28 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
   // The last look for running creates and the login's removal share the
   // logins lock with each create's mark: a create that marked itself in
   // the meantime sends logout back to wait for it.
-  let before: Option.Option<LoginsFile> = Option.none();
-  while (Option.isNone(before)) {
-    yield* sweep;
-    before = yield* withLoginsLock(
-      Effect.gen(function* () {
-        const running = yield* liveCreates(provider.idPrefix).pipe(
-          Effect.orElseSucceed(() => []),
-        );
-        if (running.length > 0) {
-          return Option.none();
-        }
-        return Option.some(
-          yield* rewriteLogins((saved) => {
-            const rest = { ...saved };
-            delete rest[provider.name];
-            return rest;
-          }),
-        );
-      }),
-    );
-  }
+  const before = yield* sweep.pipe(
+    Effect.zipRight(
+      withLoginsLock(
+        Effect.gen(function* () {
+          const running = yield* liveCreates(provider.idPrefix).pipe(
+            Effect.orElseSucceed(() => []),
+          );
+          if (running.length > 0) {
+            return Option.none();
+          }
+          return Option.some(
+            yield* rewriteLogins((saved) => {
+              const rest = { ...saved };
+              delete rest[provider.name];
+              return rest;
+            }),
+          );
+        }),
+      ),
+    ),
+    Effect.repeat({ until: (result) => Option.isSome(result) }),
+  );
   if (before.value[provider.name] === undefined) {
     return { _tag: "NoLogin" } as const satisfies LogoutResult;
   }

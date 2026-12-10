@@ -240,22 +240,20 @@ export const makeFakeProvider = (options: {
     yield* fs
       .makeDirectory(root, { recursive: true })
       .pipe(Effect.mapError((error) => fail(causeText(error))));
-    let name: string | undefined;
-    for (let i = 0; i < 5 && name === undefined; i++) {
+    const name = yield* Effect.suspend(() => {
       const candidate = makeSandboxName();
-      const made = yield* fs.makeDirectory(join(root, candidate)).pipe(
-        Effect.as(true),
-        Effect.catchAll((error) =>
-          isSystemError(error, "AlreadyExists")
-            ? Effect.succeed(false)
-            : Effect.fail(fail(causeText(error))),
-        ),
-      );
-      if (made) name = candidate;
-    }
-    if (name === undefined) {
-      return yield* fail("could not make a Sandbox name after 5 tries");
-    }
+      return fs.makeDirectory(join(root, candidate)).pipe(Effect.as(candidate));
+    }).pipe(
+      Effect.retry({
+        while: (error) => isSystemError(error, "AlreadyExists"),
+        times: 4,
+      }),
+      Effect.mapError((error) =>
+        isSystemError(error, "AlreadyExists")
+          ? fail("could not make a Sandbox name after 5 tries")
+          : fail(causeText(error)),
+      ),
+    );
     const dir = join(root, name);
     const createdAt = yield* now;
     const maxLifeAt = new Date(
