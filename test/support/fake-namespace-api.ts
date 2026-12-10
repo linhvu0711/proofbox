@@ -18,6 +18,8 @@ export type FakeNamespaceAnswer =
 export interface FakeNamespace {
   readonly url: string;
   readonly calls: ReadonlyArray<FakeNamespaceCall>;
+  // The first call of `method`, once it arrives.
+  readonly called: (method: string) => Promise<FakeNamespaceCall>;
   readonly close: () => Promise<void>;
 }
 
@@ -206,6 +208,27 @@ export const startFakeNamespace = (
   new Promise((resolve) => {
     let bound = 0;
     const calls: FakeNamespaceCall[] = [];
+    // The first call of each method, kept until a test asks for it.
+    const firsts = new Map<
+      string,
+      {
+        readonly promise: Promise<FakeNamespaceCall>;
+        readonly resolve: (call: FakeNamespaceCall) => void;
+      }
+    >();
+    const firstOf = (method: string) => {
+      const known = firsts.get(method);
+      if (known !== undefined) {
+        return known;
+      }
+      let resolve: (call: FakeNamespaceCall) => void = () => {};
+      const promise = new Promise<FakeNamespaceCall>((done) => {
+        resolve = done;
+      });
+      const first = { promise, resolve };
+      firsts.set(method, first);
+      return first;
+    };
     const server = createServer((req, res) => {
       const page = LOGIN_PAGE.exec(req.url ?? "")?.[1];
       if (signin !== undefined && page !== undefined) {
@@ -236,6 +259,7 @@ export const startFakeNamespace = (
           authorization: req.headers.authorization,
         };
         calls.push(call);
+        firstOf(call.method).resolve(call);
         void Promise.resolve(
           match !== null &&
             match[2] === "nsl.signin.SigninService" &&
@@ -257,6 +281,7 @@ export const startFakeNamespace = (
       resolve({
         url: `http://127.0.0.1:${bound}/{region}`,
         calls,
+        called: (method) => firstOf(method).promise,
         close: () => new Promise<void>((done) => server.close(() => done())),
       });
     });

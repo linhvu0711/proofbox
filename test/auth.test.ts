@@ -17,6 +17,7 @@ import {
   Chunk,
   ConfigProvider,
   Deferred,
+  Duration,
   Effect,
   Fiber,
   Layer,
@@ -26,6 +27,7 @@ import {
   TestClock,
 } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+import { CliOutput } from "../src/cli-output.ts";
 import {
   loginToProvider,
   logoutOfProvider,
@@ -38,6 +40,7 @@ import {
   Providers,
   type TokenRequest,
 } from "../src/provider.ts";
+import { ProvidersLive } from "../src/provider-registry.ts";
 import {
   type CliEnv,
   cleanupEnvs,
@@ -46,6 +49,7 @@ import {
   makeSandbox,
   type RunCliOptions,
   runCli,
+  scopedTempDir,
   trackTempDir,
 } from "./support/cli.ts";
 import {
@@ -95,8 +99,6 @@ const loginsFile = (home: string) =>
 
 const readSaved = (home: string) =>
   JSON.parse(readFileSync(loginsFile(home), "utf8")) as unknown;
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A fake Sandbox id is `fake:<name>`; its files are named by the name.
 const nameOf = (id: string) => id.slice("fake:".length);
@@ -316,16 +318,8 @@ const tokenLogin = async (answer: FakeNamespaceAnswer) => {
 const clickWhenWaiting = async (
   server: FakeNamespace,
   loginId = "L1",
-  heldFor = 0,
 ): Promise<void> => {
-  const deadline = Date.now() + 30_000;
-  while (!server.calls.some((call) => call.method === "CompleteTenantLogin")) {
-    if (Date.now() > deadline) {
-      throw new Error("CompleteTenantLogin never arrived");
-    }
-    await pause(50);
-  }
-  await pause(heldFor);
+  await server.called("CompleteTenantLogin");
   const res = await fetch(`${iamUrl(server)}/login/${loginId}`, {
     method: "POST",
   });
@@ -2071,7 +2065,6 @@ describe("auth", () => {
         PROOFBOX_NS_REQUEST_TIMEOUT: "1s",
         PROOFBOX_OPEN: makeFakeOpen("true"),
       },
-      timeout: 20_000,
     });
     // Then
     expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
@@ -2080,26 +2073,59 @@ describe("auth", () => {
     });
   });
 
-  it("a held browser login outlasts the request limit", async () => {
-    // Given: the login page is clicked 2s after CompleteTenantLogin
-    // arrives; the request limit is 1s
-    const { env, ns, set } = await browserLogin({
-      open: "true",
-      extra: { PROOFBOX_NS_REQUEST_TIMEOUT: "1s" },
-    });
-    // When
-    const run = runCli(env, ["auth", "login", "namespace"], {
-      set,
-    });
-    await clickWhenWaiting(ns, "L1", 2_000);
-    const result = await run;
-    // Then
-    expect({ stderr: result.stderr, exitCode: result.exitCode }).toEqual({
-      stderr:
-        "Waiting for you to log in in the browser... (Ctrl+C to stop)\nLogged in to namespace as team-1.\n",
-      exitCode: 0,
-    });
-  });
+  effectIt.scoped("a held browser login outlasts the request limit", () =>
+    Effect.gen(function* () {
+      // Given: the fake holds CompleteTenantLogin until the login page is
+      // clicked; the request limit is 1s
+      const ns = yield* Effect.promise(() => fakeNamespaceSignin());
+      const home = makeHome();
+      const runtime = yield* scopedTempDir("proofbox-runtime-");
+      yield* Effect.gen(function* () {
+        // When: the clock moves 2s past the held call, then the page is
+        // clicked
+        const login = yield* Effect.fork(
+          loginToProvider({
+            provider: "namespace",
+            token: false,
+            region: Option.none(),
+          }),
+        );
+        yield* Effect.promise(() => ns.called("CompleteTenantLogin"));
+        yield* TestClock.adjust(Duration.seconds(2));
+        yield* Effect.promise(() => clickWhenWaiting(ns));
+        yield* Fiber.join(login);
+        // Then
+        const output = yield* CapturedOutput;
+        expect({
+          stderr: Chunk.join(yield* Ref.get(output.err), ""),
+          exitCode: yield* (yield* CliOutput).exitCode,
+        }).toEqual({
+          stderr:
+            "Waiting for you to log in in the browser... (Ctrl+C to stop)\nLogged in to namespace as team-1.\n",
+          exitCode: 0,
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            testOutput,
+            ProvidersLive.pipe(Layer.provide(NodeContext.layer)),
+          ),
+        ),
+        Effect.withConfigProvider(
+          ConfigProvider.fromMap(
+            new Map([
+              ["HOME", home],
+              ["PROOFBOX_RUNTIME_DIR", runtime],
+              ["PROOFBOX_NAMESPACE_IAM_URL", iamUrl(ns)],
+              ["PROOFBOX_NS_REQUEST_TIMEOUT", "1s"],
+              ["PROOFBOX_OPEN", makeFakeOpen("true")],
+            ]),
+          ),
+        ),
+        Effect.provide(NodeContext.layer),
+      );
+    }),
+  );
 
   it("a browser login with no browser prints the link and keeps waiting", async () => {
     // Given
