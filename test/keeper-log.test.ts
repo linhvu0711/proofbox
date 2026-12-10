@@ -1,30 +1,20 @@
-import {
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 import {
   type KeeperLogEntry,
   keeperLogLine,
   programOf,
   writeKeeperLog,
 } from "../src/keeper/keeper-log.ts";
+import { scopedTempDir } from "./support/cli.ts";
 
-const dirs: string[] = [];
-
-const tempLog = () => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-log-"));
-  dirs.push(dir);
-  return join(dir, "fake-abc123.log");
-};
+const tempLog = Effect.map(scopedTempDir("proofbox-log-"), (dir) =>
+  join(dir, "fake-abc123.log"),
+);
 
 const entry: KeeperLogEntry = {
   at: new Date("2026-10-01T08:28:54.960Z"),
@@ -39,16 +29,10 @@ const entry: KeeperLogEntry = {
 };
 
 describe("Keeper log", () => {
-  afterEach(() => {
-    for (const dir of dirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it.effect("a log line holds the program, bytes, exit, times, and end", () =>
+  it.scoped("a log line holds the program, bytes, exit, times, and end", () =>
     Effect.gen(function* () {
       // Given
-      const path = tempLog();
+      const path = yield* tempLog;
       // When
       yield* writeKeeperLog(path, entry);
       // Then
@@ -94,10 +78,10 @@ describe("Keeper log", () => {
     expect(program).toBe("pixel type");
   });
 
-  it.effect("the log file is mode 600", () =>
+  it.scoped("the log file is mode 600", () =>
     Effect.gen(function* () {
       // Given: no log yet
-      const path = tempLog();
+      const path = yield* tempLog;
       // When
       yield* writeKeeperLog(path, entry);
       // Then
@@ -105,10 +89,10 @@ describe("Keeper log", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a log past 1 MB moves to .log.1 and a new one starts", () =>
+  it.scoped("a log past 1 MB moves to .log.1 and a new one starts", () =>
     Effect.gen(function* () {
       // Given: a full log
-      const path = tempLog();
+      const path = yield* tempLog;
       writeFileSync(path, "x".repeat(1_048_576));
       // When
       yield* writeKeeperLog(path, entry);
@@ -120,10 +104,10 @@ describe("Keeper log", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("two writes at a full log keep both lines and the old file", () =>
+  it.scoped("two writes at a full log keep both lines and the old file", () =>
     Effect.gen(function* () {
       // Given: a full log
-      const path = tempLog();
+      const path = yield* tempLog;
       writeFileSync(path, "x".repeat(1_048_576));
       // When: two requests end together
       yield* Effect.all(

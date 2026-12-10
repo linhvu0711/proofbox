@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { chdir, cwd } from "node:process";
 import { it as effectIt } from "@effect/vitest";
 import {
   Chunk,
@@ -925,7 +926,18 @@ describe("Recording and the Proof video", () => {
         (root) => blockedMac(root, "the capture stalled"),
         (id) =>
           Effect.gen(function* () {
-            // Given: the stub Mac above
+            // Given: the stub Mac above. A discard writes the blocked screen
+            // to the current folder and refuses --out, so the test runs from
+            // a temp one; the old folder is back before the temp one goes.
+            const dir = yield* scopedTempDir("proofbox-out-");
+            yield* Effect.acquireRelease(
+              Effect.sync(() => {
+                const back = cwd();
+                chdir(dir);
+                return back;
+              }),
+              (back) => Effect.sync(() => chdir(back)),
+            );
             // When
             const error = yield* Effect.flip(
               stopRecording({ id, discard: true }),
@@ -937,7 +949,9 @@ describe("Recording and the Proof video", () => {
                 `Recording on ${id} failed: the capture stalled, so no Proof video was made.`,
               ),
             ).toBe(true);
-            rmSync(join(process.cwd(), "proof-blocked.png"), { force: true });
+            expect(
+              new Uint8Array(readFileSync(join(dir, "proof-blocked.png"))),
+            ).toEqual(PNG_HEAD);
           }),
       );
     },

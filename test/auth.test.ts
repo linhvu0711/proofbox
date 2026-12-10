@@ -1856,15 +1856,13 @@ describe("auth", () => {
     expect(readSaved(home)).toEqual({});
   });
 
-  effectIt.effect(
+  effectIt.scoped(
     "logout lists Sandboxes before it takes the logins lock",
     () =>
       Effect.gen(function* () {
         // Given
-        const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-        trackTempDir(root);
-        const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-        trackTempDir(runtime);
+        const root = yield* scopedTempDir("proofbox-fake-");
+        const runtime = yield* scopedTempDir("proofbox-runtime-");
         const home = makeHome(ADA);
         const listing = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -2339,11 +2337,10 @@ describe("auth", () => {
     expect(readSaved(home)).toEqual({});
   });
 
-  effectIt.effect("the browser login waits 10 minutes by default", () =>
+  effectIt.scoped("the browser login waits 10 minutes by default", () =>
     Effect.gen(function* () {
       // Given
-      const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-      trackTempDir(root);
+      const root = yield* scopedTempDir("proofbox-fake-");
       const home = makeHome();
       const waiting = yield* Deferred.make<void>();
       const providers = browserProvider(
@@ -2479,11 +2476,10 @@ describe("auth", () => {
       expiresAt: "1971-01-01T00:00:00.000Z",
     },
   ]) {
-    effectIt.effect(name, () =>
+    effectIt.scoped(name, () =>
       Effect.gen(function* () {
         // Given
-        const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-        trackTempDir(root);
+        const root = yield* scopedTempDir("proofbox-fake-");
         const home = makeHome(
           '{"robot":{"way":"browser","session":"s1","account":"team-1","expiresAt":"3000-01-01T00:00:00.000Z"}}',
         );

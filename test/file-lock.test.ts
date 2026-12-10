@@ -1,30 +1,17 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  utimesSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Deferred, Duration, Effect, Fiber, TestClock } from "effect";
 import { describe, expect } from "vitest";
 import { withFileLock } from "../src/file-lock.ts";
-import { lockOfDeadProcess, trackTempDir } from "./support/cli.ts";
-
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-lock-"));
-  trackTempDir(dir);
-  return dir;
-};
+import { lockOfDeadProcess, scopedTempDir } from "./support/cli.ts";
 
 describe("file-lock", () => {
-  it.effect("a lock is released when the locked effect fails", () =>
+  it.scoped("a lock is released when the locked effect fails", () =>
     Effect.gen(function* () {
       // Given
-      const lock = join(tempDir(), "x.lock");
+      const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
       const options = {
         dir: lock,
         wait: "1 second",
@@ -41,10 +28,10 @@ describe("file-lock", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a lock is released when the locked effect is interrupted", () =>
+  it.scoped("a lock is released when the locked effect is interrupted", () =>
     Effect.gen(function* () {
       // Given
-      const lock = join(tempDir(), "x.lock");
+      const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
       const options = {
         dir: lock,
         wait: "1 second",
@@ -69,10 +56,10 @@ describe("file-lock", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a held lock fails with the busy error after the wait", () =>
+  it.scoped("a held lock fails with the busy error after the wait", () =>
     Effect.gen(function* () {
       // Given: a lock held for good
-      const lock = join(tempDir(), "x.lock");
+      const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
       mkdirSync(lock);
       const waiting = yield* Deferred.make<void>();
       // When: the take has lost once, and the wait is up
@@ -94,13 +81,13 @@ describe("file-lock", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect(
+  it.scoped(
     "a lock whose owner is gone waits while another taker reclaims it",
     () =>
       Effect.gen(function* () {
         // Given: a lock a killed proofbox left, and a reclaim guard another
         // taker holds right now
-        const lock = join(tempDir(), "x.lock");
+        const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
         lockOfDeadProcess(lock);
         mkdirSync(`${lock}.reclaim`);
         const waiting = yield* Deferred.make<void>();
@@ -122,11 +109,11 @@ describe("file-lock", () => {
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.live("a reclaim guard a killed taker left is cleared", () =>
+  it.scopedLive("a reclaim guard a killed taker left is cleared", () =>
     Effect.gen(function* () {
       // Given: a lock a killed proofbox left, and a reclaim guard a minute
       // old
-      const lock = join(tempDir(), "x.lock");
+      const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
       lockOfDeadProcess(lock);
       const guard = `${lock}.reclaim`;
       mkdirSync(guard);
@@ -162,11 +149,11 @@ describe("file-lock", () => {
       ],
     },
   ]) {
-    it.live(name, () =>
+    it.scopedLive(name, () =>
       Effect.gen(function* () {
         // Given: a free lock, and work that counts who is inside at once
         // and stays inside until the other taker has lost a try
-        const lock = join(tempDir(), "x.lock");
+        const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
         const waiting = yield* Deferred.make<void>();
         let inside = 0;
         let most = 0;
@@ -204,33 +191,37 @@ describe("file-lock", () => {
     );
   }
 
-  it.live("a busy lock inside a traced function waits for the holder", () =>
-    Effect.gen(function* () {
-      // Given: the lock is held, and the holder lets go once the taker
-      // has lost a try
-      const lock = join(tempDir(), "x.lock");
-      mkdirSync(lock);
-      const waiting = yield* Deferred.make<void>();
-      const options = {
-        dir: lock,
-        wait: Duration.seconds(5),
-        busy: () => new Error("busy"),
-        failed: () => new Error("failed"),
-        onBusy: Deferred.succeed(waiting, undefined).pipe(Effect.asVoid),
-      };
-      yield* Effect.fork(
-        Deferred.await(waiting).pipe(
-          Effect.zipRight(Effect.sync(() => rmSync(lock, { recursive: true }))),
-        ),
-      );
-      const locked = Effect.fn("test.locked")(function* () {
-        return yield* withFileLock(options)(Effect.succeed("ran"));
-      });
-      // When
-      const result = yield* locked();
-      // Then
-      expect(result).toBe("ran");
-      expect(existsSync(lock)).toBe(false);
-    }).pipe(Effect.provide(NodeContext.layer)),
+  it.scopedLive(
+    "a busy lock inside a traced function waits for the holder",
+    () =>
+      Effect.gen(function* () {
+        // Given: the lock is held, and the holder lets go once the taker
+        // has lost a try
+        const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
+        mkdirSync(lock);
+        const waiting = yield* Deferred.make<void>();
+        const options = {
+          dir: lock,
+          wait: Duration.seconds(5),
+          busy: () => new Error("busy"),
+          failed: () => new Error("failed"),
+          onBusy: Deferred.succeed(waiting, undefined).pipe(Effect.asVoid),
+        };
+        yield* Effect.fork(
+          Deferred.await(waiting).pipe(
+            Effect.zipRight(
+              Effect.sync(() => rmSync(lock, { recursive: true })),
+            ),
+          ),
+        );
+        const locked = Effect.fn("test.locked")(function* () {
+          return yield* withFileLock(options)(Effect.succeed("ran"));
+        });
+        // When
+        const result = yield* locked();
+        // Then
+        expect(result).toBe("ran");
+        expect(existsSync(lock)).toBe(false);
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 });

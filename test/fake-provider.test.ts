@@ -1,41 +1,27 @@
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, Duration, Effect, Stream } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 import { runCommand } from "../src/command-checks.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { Progress } from "../src/progress.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import { noProgress } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { fakeSandbox } from "./support/providers.ts";
 
-const tempRoots: string[] = [];
-const makeRoot = () => {
-  const parent = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-  tempRoots.push(parent);
-  return join(parent, "root");
-};
+// A root the fake has not made yet, in a temp folder gone with the test.
+const makeRoot = Effect.map(scopedTempDir("proofbox-fake-"), (parent) =>
+  join(parent, "root"),
+);
 
 describe("fake Provider", () => {
-  afterEach(() => {
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it.effect("create refuses an idle time that is not whole seconds", () =>
+  it.scoped("create refuses an idle time that is not whole seconds", () =>
     Effect.gen(function* () {
       // Given
-      const root = makeRoot();
+      const root = yield* makeRoot;
       const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
       // When
       const error = yield* fake
@@ -54,10 +40,10 @@ describe("fake Provider", () => {
     }),
   );
 
-  it.effect("list of a root that does not exist gives no Sandboxes", () =>
+  it.scoped("list of a root that does not exist gives no Sandboxes", () =>
     Effect.gen(function* () {
       // Given: a root no create has made yet
-      const root = makeRoot();
+      const root = yield* makeRoot;
       const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
       // When
       const result = yield* fake.list;
@@ -66,10 +52,10 @@ describe("fake Provider", () => {
     }),
   );
 
-  it.effect("get reads a whole Sandbox while an extend rewrites it", () =>
+  it.scoped("get reads a whole Sandbox while an extend rewrites it", () =>
     Effect.gen(function* () {
       // Given: a fake Sandbox
-      const root = makeRoot();
+      const root = yield* makeRoot;
       const { fake, info: sandbox } = yield* fakeSandbox(
         root,
         Duration.minutes(15),
@@ -100,10 +86,10 @@ describe("fake Provider", () => {
     }),
   );
 
-  it.effect("extend writes the Deadline that get reads, in whole seconds", () =>
+  it.scoped("extend writes the Deadline that get reads, in whole seconds", () =>
     Effect.gen(function* () {
       // Given: a fake Sandbox
-      const root = makeRoot();
+      const root = yield* makeRoot;
       const { fake, info: sandbox } = yield* fakeSandbox(
         root,
         Duration.minutes(15),
@@ -122,10 +108,10 @@ describe("fake Provider", () => {
     }),
   );
 
-  it.effect("fake exec feeds stdin to the command", () =>
+  it.scoped("fake exec feeds stdin to the command", () =>
     Effect.gen(function* () {
       // Given: a fake Sandbox
-      const root = makeRoot();
+      const root = yield* makeRoot;
       const { fake, info: sandbox } = yield* fakeSandbox(
         root,
         Duration.minutes(15),
@@ -161,11 +147,11 @@ describe("fake Provider", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a command on the fake pushes the Deadline that get reads", () =>
+  it.scoped("a command on the fake pushes the Deadline that get reads", () =>
     Effect.gen(function* () {
       // Given: a fake Sandbox idle 15 min, made at TestClock second 0, so
       // its Deadline is second 900
-      const root = makeRoot();
+      const root = yield* makeRoot;
       const { fake, info: sandbox } = yield* fakeSandbox(
         root,
         Duration.minutes(15),
@@ -194,46 +180,48 @@ describe("fake Provider", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.live("fake exec gives a command with no stdin end of input at once", () =>
-    Effect.gen(function* () {
-      // Given: a fake Sandbox
-      const root = makeRoot();
-      const { fake, info: sandbox } = yield* fakeSandbox(
-        root,
-        Duration.minutes(15),
-        Duration.hours(3),
-      );
-      // When: a command that reads stdin runs with no stdin given
-      const collected = yield* fake
-        .connect({ name: sandbox.name, region: undefined })
-        .pipe(
-          Effect.flatMap((connection) =>
-            Stream.runCollect(
-              runCommand(connection, ["sh", "-c", 'read x; echo "rc:$?"']),
-            ),
-          ),
-          Effect.scoped,
+  it.scopedLive(
+    "fake exec gives a command with no stdin end of input at once",
+    () =>
+      Effect.gen(function* () {
+        // Given: a fake Sandbox
+        const root = yield* makeRoot;
+        const { fake, info: sandbox } = yield* fakeSandbox(
+          root,
+          Duration.minutes(15),
+          Duration.hours(3),
         );
-      // Then: `read` sees end of input at once and the exit is clean
-      const events = Chunk.toReadonlyArray(collected);
-      const decoder = new TextDecoder();
-      const stdout = events
-        .filter((event) => event._tag === "Stdout")
-        .map((event) => decoder.decode(event.bytes))
-        .join("");
-      expect({ stdout, last: events[events.length - 1] }).toEqual({
-        stdout: "rc:1\n",
-        last: { _tag: "Exit", code: 0, kills: { before: 0, after: 0 } },
-      });
-    }).pipe(Effect.provide(NodeContext.layer)),
+        // When: a command that reads stdin runs with no stdin given
+        const collected = yield* fake
+          .connect({ name: sandbox.name, region: undefined })
+          .pipe(
+            Effect.flatMap((connection) =>
+              Stream.runCollect(
+                runCommand(connection, ["sh", "-c", 'read x; echo "rc:$?"']),
+              ),
+            ),
+            Effect.scoped,
+          );
+        // Then: `read` sees end of input at once and the exit is clean
+        const events = Chunk.toReadonlyArray(collected);
+        const decoder = new TextDecoder();
+        const stdout = events
+          .filter((event) => event._tag === "Stdout")
+          .map((event) => decoder.decode(event.bytes))
+          .join("");
+        expect({ stdout, last: events[events.length - 1] }).toEqual({
+          stdout: "rc:1\n",
+          last: { _tag: "Exit", code: 0, kills: { before: 0, after: 0 } },
+        });
+      }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect(
+  it.scoped(
     "fake exec fails with a ProviderError when the command cannot start",
     () =>
       Effect.gen(function* () {
         // Given: a fake Sandbox whose home folder is gone
-        const root = makeRoot();
+        const root = yield* makeRoot;
         const { fake, info: sandbox } = yield* fakeSandbox(
           root,
           Duration.minutes(15),

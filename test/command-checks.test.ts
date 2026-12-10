@@ -2,18 +2,15 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command, CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, Effect, Fiber, Stream, TestClock } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 import {
   CHECKS_START,
   type ChecksShell,
@@ -27,14 +24,7 @@ import {
   SandboxInfo,
 } from "../src/provider.ts";
 import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
-
-const tempRoots: string[] = [];
-
-afterEach(() => {
-  for (const root of tempRoots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+import { scopedTempDir } from "./support/cli.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const err = (text: string): ExecEvent => ({
@@ -78,8 +68,7 @@ const localSandbox = (
 ) =>
   Effect.gen(function* () {
     const executor = yield* CommandExecutor.CommandExecutor;
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-checks-"));
-    tempRoots.push(dir);
+    const dir = yield* scopedTempDir("proofbox-checks-");
     mkdirSync(join(dir, "bin"));
     writeFileSync(join(dir, "bin", "date"), "#!/bin/sh\necho 1000\n");
     chmodSync(join(dir, "bin", "date"), 0o755);
@@ -152,7 +141,7 @@ const longRun = Stream.fromEffect(
 );
 
 describe("command run", () => {
-  it.effect(
+  it.scoped(
     "a command pushes the Deadline by the idle time before and after it",
     () =>
       Effect.gen(function* () {
@@ -167,7 +156,7 @@ describe("command run", () => {
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a command never pushes the Deadline past Max life", () =>
+  it.scoped("a command never pushes the Deadline past Max life", () =>
     Effect.gen(function* () {
       // Given: Max life 60 s from now
       const sandbox = yield* localSandbox({ maxLifeAt: new Date(60_000) });
@@ -180,7 +169,7 @@ describe("command run", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect(
+  it.scoped(
     "a command's output and exit code pass through, with the kill counts on Exit",
     () =>
       Effect.gen(function* () {
@@ -213,7 +202,7 @@ describe("command run", () => {
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a memory kill during the command lands on its Exit", () =>
+  it.scoped("a memory kill during the command lands on its Exit", () =>
     Effect.gen(function* () {
       // Given
       const sandbox = yield* localSandbox();
@@ -230,7 +219,7 @@ describe("command run", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a failed Deadline push before the command stops it", () =>
+  it.scoped("a failed Deadline push before the command stops it", () =>
     Effect.gen(function* () {
       // Given: a push that fails
       const sandbox = yield* localSandbox({
@@ -252,7 +241,7 @@ describe("command run", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("a failed Deadline push after the command ends the run", () =>
+  it.scoped("a failed Deadline push after the command ends the run", () =>
     Effect.gen(function* () {
       // Given: the first push writes, the second fails
       const sandbox = yield* localSandbox({

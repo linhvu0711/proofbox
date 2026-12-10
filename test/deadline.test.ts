@@ -1,6 +1,5 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { it } from "@effect/vitest";
 import {
   Chunk,
@@ -24,31 +23,30 @@ import {
 } from "../src/deadline.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { Providers } from "../src/provider.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
+import { cleanupEnvs, makeEnv, runCli, scopedTempDir } from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
-const tempRoots: string[] = [];
-const layers = () => {
-  // Its own runtime dir and no HOME: create marks itself nowhere real,
-  // and takes no logins lock in the developer's HOME.
-  const runtime = mkdtempSync(
-    join(
-      process.platform === "darwin" ? "/tmp" : tmpdir(),
-      "proofbox-runtime-",
-    ),
+// Its folders go when the layer's scope closes.
+const layers = () =>
+  Layer.unwrapScoped(
+    Effect.gen(function* () {
+      // Its own runtime dir and no HOME: create marks itself nowhere real,
+      // and takes no logins lock in the developer's HOME.
+      const runtime = yield* scopedTempDir(
+        "proofbox-runtime-",
+        process.platform === "darwin" ? "/tmp" : tmpdir(),
+      );
+      const root = yield* scopedTempDir("proofbox-fake-");
+      return Layer.mergeAll(
+        Layer.setConfigProvider(
+          ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
+        ),
+        testLayers(makeFakeProvider({ fs: nodeFs, root, watch: "none" })),
+      );
+    }),
   );
-  tempRoots.push(runtime);
-  const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-  tempRoots.push(root);
-  return Layer.mergeAll(
-    Layer.setConfigProvider(
-      ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-    ),
-    testLayers(makeFakeProvider({ fs: nodeFs, root, watch: "none" })),
-  );
-};
 
 const sandboxName = Effect.gen(function* () {
   const output = yield* CapturedOutput;
@@ -64,12 +62,7 @@ const fake = Effect.flatMap(Providers, (providers) => {
 });
 
 describe("Deadline", () => {
-  afterEach(() => {
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
-    cleanupEnvs();
-  });
+  afterEach(cleanupEnvs);
 
   it("nextDeadline adds the idle time", () => {
     // Given: now, idle 15 minutes, max life at 13:00

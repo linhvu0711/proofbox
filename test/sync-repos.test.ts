@@ -5,23 +5,20 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { runGit } from "./support/cli.ts";
+import { cleanupEnvs, runGit, trackTempDir } from "./support/cli.ts";
 
 const script = fileURLToPath(
   new URL("../scripts/sync-repos.sh", import.meta.url),
 );
-const made: string[] = [];
-
 const tempDir = () => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-sync-"));
-  made.push(dir);
+  trackTempDir(dir);
   return dir;
 };
 
@@ -54,11 +51,7 @@ const sync = (root: string) => {
 };
 
 describe("sync-repos", () => {
-  afterEach(() => {
-    for (const dir of made.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  afterEach(cleanupEnvs);
 
   it("a folder with no .git skips the source sync", () => {
     // Given: a manifest with one library, and no .git

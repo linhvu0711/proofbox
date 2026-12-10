@@ -1,22 +1,20 @@
 import {
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { it } from "@effect/vitest";
 import { Effect, Fiber, Ref, Stream } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import type { InstanceListed } from "../src/namespace/namespace-api.ts";
 import { makeOpenLink, makeSshForward } from "../src/namespace/ssh-link.ts";
-import { cleanupEnvs, trackTempDir } from "./support/cli.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import {
   HOST_KEY,
   inRuntime,
@@ -42,20 +40,22 @@ const askedSshConfig = Effect.fn("sshLink.askedSshConfig")(
 
 // An `ssh` on PATH that answers every ctl probe with exit 0, so the link
 // comes back without a real handshake.
-const fakeSsh = () => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-ssh-"));
+const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* () {
+  const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
   mkdirSync(binDir);
   const path = join(binDir, "ssh");
   writeFileSync(path, "#!/bin/sh\nexit 0\n");
   chmodSync(path, 0o755);
   return { binDir, path };
-};
+});
 
 // An `ssh` that logs its argv, reports a bound local port like a real
 // `ssh -v -L` does on stderr, then stays up for the scope.
-const fakeSshForward = (log: string) => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-ssh-"));
+const fakeSshForward = Effect.fn("sshLink.fakeSshForward")(function* (
+  log: string,
+) {
+  const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
   mkdirSync(binDir);
   const path = join(binDir, "ssh");
@@ -65,13 +65,12 @@ const fakeSshForward = (log: string) => {
   );
   chmodSync(path, 0o755);
   return { binDir, path };
-};
+});
 
 // An `ssh` that answers every ctl probe (`-O`) with exit 0 and runs any
 // other call as a remote command that reads one line of stdin.
-const fakeSshReading = () => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-ssh-"));
-  trackTempDir(dir);
+const fakeSshReading = Effect.fn("sshLink.fakeSshReading")(function* () {
+  const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
   mkdirSync(binDir);
   const path = join(binDir, "ssh");
@@ -81,19 +80,15 @@ const fakeSshReading = () => {
   );
   chmodSync(path, 0o755);
   return { binDir, path };
-};
+});
 
 describe("ssh link", () => {
-  afterEach(() => {
-    cleanupEnvs();
-  });
-
   it.effect(
     "the link dials the GetSSHConfig endpoint with its key and pinned host keys",
     () => {
-      const fake = fakeSsh();
       return inRuntime(() =>
         Effect.gen(function* () {
+          const fake = yield* fakeSsh();
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
           const paths = yield* keeperPaths({
@@ -144,7 +139,7 @@ describe("ssh link", () => {
       return inRuntime((runtime) =>
         Effect.gen(function* () {
           const log = join(runtime, "ssh.log");
-          const fake = fakeSshForward(log);
+          const fake = yield* fakeSshForward(log);
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
           // When
@@ -215,10 +210,10 @@ describe("ssh link", () => {
   });
 
   it.live("run gives the remote command an empty stdin", () => {
-    const fake = fakeSshReading();
     return inRuntime(() =>
       Effect.gen(function* () {
         // Given
+        const fake = yield* fakeSshReading();
         const { api } = yield* sandboxApi();
         const executor = yield* CommandExecutor.CommandExecutor;
         const paths = yield* keeperPaths({
@@ -258,10 +253,10 @@ describe("ssh link", () => {
     ],
   ] as const) {
     it.effect(name, () => {
-      const fake = fakeSsh();
       return inRuntime(() =>
         Effect.gen(function* () {
           // Given
+          const fake = yield* fakeSsh();
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
           const paths = yield* keeperPaths({
@@ -314,10 +309,6 @@ describe("ssh link", () => {
 });
 
 describe("Keeper link reopen", () => {
-  afterEach(() => {
-    cleanupEnvs();
-  });
-
   const here: ReadonlyArray<InstanceListed> = [
     { id: "abc123def4567", labels: {} },
   ];

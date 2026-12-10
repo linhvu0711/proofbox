@@ -32,6 +32,7 @@ import {
   makeGitFolder,
   runCli,
   scopedTempDir,
+  setupScript,
   trackTempDir,
 } from "./support/cli.ts";
 import { noProgress, testLayers } from "./support/layers.ts";
@@ -46,13 +47,6 @@ const workFixture = () =>
     },
     untracked: { "new.txt": "n\n", "dist/out.js": "x\n" },
   });
-
-const setupScript = (content: string) => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
-  const path = join(dir, "setup.sh");
-  writeFileSync(path, content);
-  return path;
-};
 
 const secretsFile = (content: string, mode = 0o600) => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-env-"));
@@ -501,10 +495,9 @@ describe("create", () => {
     // Given: a git folder and a Setup script path that does not exist
     const env = makeEnv();
     const folder = workFixture();
-    const missing = join(
-      mkdtempSync(join(tmpdir(), "proofbox-setup-")),
-      "none.sh",
-    );
+    const dir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
+    trackTempDir(dir);
+    const missing = join(dir, "none.sh");
     // When
     const result = await runCli(env, [
       "create",
@@ -848,17 +841,14 @@ describe("create", () => {
 
 describe("create hints", () => {
   // A fake Provider that counts its `get` calls, the call the end-time hint
-  // makes; its own temp root and runtime dir, and no FORCE_COLOR.
-  const countedLayers = () => {
-    const root = mkdtempSync(join(tmpdir(), "proofbox-fake-"));
-    const runtime = mkdtempSync(
-      join(
-        process.platform === "darwin" ? "/tmp" : tmpdir(),
-        "proofbox-runtime-",
-      ),
+  // makes; its own temp root and runtime dir, gone with the test's scope,
+  // and no FORCE_COLOR.
+  const countedLayers = Effect.gen(function* () {
+    const root = yield* scopedTempDir("proofbox-fake-");
+    const runtime = yield* scopedTempDir(
+      "proofbox-runtime-",
+      process.platform === "darwin" ? "/tmp" : tmpdir(),
     );
-    trackTempDir(root);
-    trackTempDir(runtime);
     const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
     const calls = { get: 0 };
     const counted: Provider = {
@@ -876,19 +866,19 @@ describe("create hints", () => {
       testLayers(counted, { progress: Progress.Default }),
     );
     return { calls, layers };
-  };
+  });
 
-  effectIt.effect(
+  effectIt.scoped(
     "without a terminal create asks the Provider nothing for its hints",
-    () => {
+    () =>
       // Given: a fake Provider that counts its get calls; no terminal
-      const { calls, layers } = countedLayers();
-      return Effect.gen(function* () {
-        // When
-        yield* createSandbox({ os: "linux", provider: "fake" });
-        // Then
-        expect(calls.get).toBe(0);
-      }).pipe(Effect.provide(layers));
-    },
+      Effect.flatMap(countedLayers, ({ calls, layers }) =>
+        Effect.gen(function* () {
+          // When
+          yield* createSandbox({ os: "linux", provider: "fake" });
+          // Then
+          expect(calls.get).toBe(0);
+        }).pipe(Effect.provide(layers)),
+      ),
   );
 });

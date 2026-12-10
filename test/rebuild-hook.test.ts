@@ -5,23 +5,20 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { runGit } from "./support/cli.ts";
+import { cleanupEnvs, runGit, trackTempDir } from "./support/cli.ts";
 
 const scripts = ["rebuild.sh", "install-hooks.sh"];
 const scriptPath = (name: string) =>
   fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
-const made: string[] = [];
-
 const tempDir = () => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-rebuild-"));
-  made.push(dir);
+  trackTempDir(dir);
   return dir;
 };
 
@@ -70,11 +67,7 @@ const makeClone = (failBuild = false) => {
 };
 
 describe("rebuild hook", () => {
-  afterEach(() => {
-    for (const dir of made.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  afterEach(cleanupEnvs);
 
   it("git pull installs and builds at the new commit", () => {
     // Given: a clone with the hooks on, and a new upstream commit `two`

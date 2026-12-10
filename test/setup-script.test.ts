@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "@effect/vitest";
@@ -7,54 +7,46 @@ import { afterEach, describe, expect } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import type { Provider } from "../src/provider.ts";
-import { cleanupEnvs, makeGitFolder } from "./support/cli.ts";
+import { cleanupEnvs, makeGitFolder, scopedTempDir } from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
-const tempRoots: string[] = [];
-
-const tempDir = (prefix: string) => {
-  const dir = mkdtempSync(
-    join(process.platform === "darwin" ? "/tmp" : tmpdir(), prefix),
-  );
-  tempRoots.push(dir);
-  return dir;
-};
-
 // A fake Provider whose delete adds one to `deletes` each time it runs.
-const layers = (deletes: Ref.Ref<number>) => {
-  const base = makeFakeProvider({
-    fs: nodeFs,
-    root: tempDir("proofbox-fake-"),
-    watch: "none",
-  });
-  const provider: Provider = {
-    ...base,
-    delete: (sandbox) =>
-      Ref.update(deletes, (count) => count + 1).pipe(
-        Effect.zipRight(base.delete(sandbox)),
-      ),
-  };
-  // Its own runtime dir and no HOME: create marks itself nowhere real.
-  const runtime = tempDir("proofbox-runtime-");
-  return Layer.mergeAll(
-    Layer.setConfigProvider(
-      ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-    ),
-    testLayers(provider),
+// Its folders go when the layer's scope closes.
+const layers = (deletes: Ref.Ref<number>) =>
+  Layer.unwrapScoped(
+    Effect.gen(function* () {
+      const base = makeFakeProvider({
+        fs: nodeFs,
+        root: yield* scopedTempDir("proofbox-fake-"),
+        watch: "none",
+      });
+      const provider: Provider = {
+        ...base,
+        delete: (sandbox) =>
+          Ref.update(deletes, (count) => count + 1).pipe(
+            Effect.zipRight(base.delete(sandbox)),
+          ),
+      };
+      // Its own runtime dir and no HOME: create marks itself nowhere real.
+      const runtime = yield* scopedTempDir(
+        "proofbox-runtime-",
+        process.platform === "darwin" ? "/tmp" : tmpdir(),
+      );
+      return Layer.mergeAll(
+        Layer.setConfigProvider(
+          ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
+        ),
+        testLayers(provider),
+      );
+    }),
   );
-};
 
 describe("Setup script", () => {
-  afterEach(() => {
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
-    cleanupEnvs();
-  });
+  afterEach(cleanupEnvs);
 
-  it.effect(
+  it.scoped(
     "a failed Setup script prints its lines and deletes the Sandbox once",
     () =>
       Effect.gen(function* () {
@@ -62,7 +54,10 @@ describe("Setup script", () => {
         // Setup script that prints two lines, then exits 3
         const deletes = yield* Ref.make(0);
         const work = makeGitFolder({ committed: { "a.txt": "a\n" } });
-        const script = join(tempDir("proofbox-setup-"), "setup.sh");
+        const script = join(
+          yield* scopedTempDir("proofbox-setup-"),
+          "setup.sh",
+        );
         writeFileSync(script, "#!/bin/sh\necho one\necho two\nexit 3\n");
         // When
         const result = yield* Effect.gen(function* () {

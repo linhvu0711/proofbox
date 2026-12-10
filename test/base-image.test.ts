@@ -1,15 +1,15 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, Effect, Fiber, Layer, Ref, TestClock } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 import { baseImageVersion, ensureBaseImage } from "../src/docker/base-image.ts";
 import type { DockerClient, DockerError } from "../src/docker/docker-client.ts";
 import { ProviderError } from "../src/errors.ts";
 import { Progress } from "../src/progress.ts";
 import { LINUX_TOOL_BUNDLE } from "../src/tool-bundle.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import { unusedDockerClient } from "./support/docker-clients.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 
@@ -25,18 +25,10 @@ const stubClient = (
 });
 
 describe("Base image", () => {
-  const dirs: string[] = [];
-  afterEach(() => {
-    for (const dir of dirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it.effect("baseImageVersion hashes the image files and the Tool bundle", () =>
+  it.scoped("baseImageVersion hashes the image files and the Tool bundle", () =>
     Effect.gen(function* () {
       // Given: an image dir, and the same dir with one file changed
-      const dir = mkdtempSync(join(tmpdir(), "proofbox-image-"));
-      dirs.push(dir);
+      const dir = yield* scopedTempDir("proofbox-image-");
       writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
       writeFileSync(join(dir, "init.sh"), "#!/bin/sh\n");
       // When
@@ -49,11 +41,10 @@ describe("Base image", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  it.effect("macOS tools leave the Linux Base image version unchanged", () =>
+  it.scoped("macOS tools leave the Linux Base image version unchanged", () =>
     Effect.gen(function* () {
       // Given: an image dir, and the ffmpeg entry as it was before macOS
-      const dir = mkdtempSync(join(tmpdir(), "proofbox-image-"));
-      dirs.push(dir);
+      const dir = yield* scopedTempDir("proofbox-image-");
       writeFileSync(join(dir, "Dockerfile"), "FROM scratch\n");
       const linuxOnly = [
         {

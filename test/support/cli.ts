@@ -111,12 +111,14 @@ export const trackTempDir = (dir: string): void => {
 // An Effect test's temp folder, deleted when the test's scope closes. Not
 // `FileSystem.makeTempDirectoryScoped`: that deletes once, and a late write
 // (see removeTempDir) fails it. It needs only a Scope, so a test can make
-// it before its layers are provided.
+// it before its layers are provided. `directory` is the parent, the system
+// temp folder unless given.
 export const scopedTempDir = Effect.fn("cli.scopedTempDir")(function* (
   prefix: string,
+  directory?: string,
 ) {
   return yield* Effect.acquireRelease(
-    Effect.sync(() => mkdtempSync(join(tmpdir(), prefix))),
+    Effect.sync(() => mkdtempSync(join(directory ?? tmpdir(), prefix))),
     (dir) => Effect.sync(() => removeTempDir(dir)),
   );
 });
