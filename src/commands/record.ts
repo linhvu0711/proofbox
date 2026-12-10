@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
 import { CliOutput } from "../cli-output.ts";
 import {
@@ -169,7 +170,7 @@ export const stopRecording = Effect.fn("record.stopRecording")(
       const screen = yield* fetchHelper(
         options.id,
         RECORD_HELPER,
-        `${info.dir}/blocked.png`,
+        posix.join(info.dir, "blocked.png"),
         `${base}-blocked.png`,
         { outcome: "no Proof video was made", name: "blocked-screen image" },
       ).pipe(
@@ -334,7 +335,7 @@ export const stopRecording = Effect.fn("record.stopRecording")(
     const video = yield* fetchHelper(
       options.id,
       RECORD_HELPER,
-      `${info.dir}/proof.mp4`,
+      posix.join(info.dir, "proof.mp4"),
       out,
       { outcome: "no Proof video was made", name: "Proof video" },
     );
@@ -351,7 +352,7 @@ export const stopRecording = Effect.fn("record.stopRecording")(
       const shot = yield* fetchHelper(
         options.id,
         RECORD_HELPER,
-        `${info.dir}/shot-${k}.png`,
+        posix.join(info.dir, `shot-${k}.png`),
         path,
         { outcome: "no Proof video was made", name: "Proof screenshot" },
       );

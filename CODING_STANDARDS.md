@@ -16,7 +16,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Handle one error type in a pipeline: `Effect.catchTag`. `Effect.catchIf` with `instanceof` only where the error type is open, with a comment that says so.
 - Test an error's type in a yes or no check, such as the `while` of a retry: `instanceof`.
 - Test a platform error's reason: `isSystemError` from `src/errors.ts`.
-- Build a file path: `node:path`, with `path.posix` for a path on the Sandbox. Old way: string templates (#312).
+- Build a file path: `node:path`, with `path.posix` for a path on the Sandbox.
 - Read the current time: `Clock.currentTimeMillis`.
 - Write a date as epoch seconds: `deadlineSeconds` from `src/deadline.ts`.
 - Cut text to a length: `Intl.Segmenter`. Old way: cuts by code point (#312).

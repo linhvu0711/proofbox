@@ -108,7 +108,7 @@ type ProcessStart =
 const startOf = Effect.fn("paths.startOf")(function* (pid: number) {
   if (process.platform === "linux") {
     const fs = yield* FileSystem.FileSystem;
-    return yield* fs.readFileString(`/proc/${pid}/stat`).pipe(
+    return yield* fs.readFileString(join("/proc", String(pid), "stat")).pipe(
       Effect.map((stat): ProcessStart => {
         // Field 22, counted past the parenthesized name, which may
         // hold spaces.
