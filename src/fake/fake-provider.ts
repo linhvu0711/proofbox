@@ -42,7 +42,7 @@ import {
   type SandboxRef,
   type UnfinishedSandbox,
 } from "../provider.ts";
-import { makeSandboxName } from "../sandbox-id.ts";
+import { MadeSandboxName, makeSandboxName } from "../sandbox-id.ts";
 import { shellJoin } from "../shell.ts";
 import { Size } from "../size.ts";
 import { spawnDetached } from "../spawn-detached.ts";
@@ -136,7 +136,7 @@ export const makeFakeProvider = (options: {
   const readFileInfo = Effect.fn("FakeProvider.readFileInfo")(function* (
     name: string,
   ) {
-    if (!/^[a-z0-9]{6}$/.test(name)) {
+    if (!Schema.is(MadeSandboxName)(name)) {
       return yield* gone(name);
     }
     const dir = join(root, name);

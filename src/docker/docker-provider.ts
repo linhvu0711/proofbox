@@ -21,7 +21,7 @@ import {
   SandboxInfo,
   type SandboxRef,
 } from "../provider.ts";
-import { makeSandboxName } from "../sandbox-id.ts";
+import { MadeSandboxName, makeSandboxName } from "../sandbox-id.ts";
 import { formatSize, parseSize, type Size } from "../size.ts";
 import { LINUX_TOOL_BUNDLE } from "../tool-bundle.ts";
 import {
@@ -414,7 +414,7 @@ export const makeDockerProvider = (options: {
 
   const get = Effect.fn("DockerProvider.get")(function* (sandbox: SandboxRef) {
     const name = sandbox.name;
-    if (!/^[a-z0-9]{6}$/.test(name)) {
+    if (!Schema.is(MadeSandboxName)(name)) {
       return yield* gone(name);
     }
     return yield* readOrGone(client, brand, name);
