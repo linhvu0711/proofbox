@@ -33,6 +33,7 @@ import {
   makeGitFolder,
   makeSandbox,
   runCli,
+  uploadFolder,
 } from "./support/cli.ts";
 import { commandOf, withCall } from "./support/connection.ts";
 import { noProgress } from "./support/layers.ts";
@@ -144,14 +145,7 @@ describe("upload", () => {
     // ignored files
     const env = makeEnv();
     const id = await makeSandbox(env, "fake");
-    const folder = makeGitFolder({
-      committed: {
-        "a.txt": "a\n",
-        "src/b.txt": "b\n",
-        ".gitignore": "dist/\n",
-      },
-      untracked: { "new.txt": "n\n", "dist/out.js": "x\n" },
-    });
+    const folder = uploadFolder();
     // When
     const result = await runCli(env, ["upload", id, folder]);
     // Then
@@ -172,14 +166,7 @@ describe("upload", () => {
   const uploadOnce = async () => {
     const env = makeEnv();
     const id = await makeSandbox(env, "fake");
-    const folder = makeGitFolder({
-      committed: {
-        "a.txt": "a\n",
-        "src/b.txt": "b\n",
-        ".gitignore": "dist/\n",
-      },
-      untracked: { "new.txt": "n\n", "dist/out.js": "x\n" },
-    });
+    const folder = uploadFolder();
     const first = await runCli(env, ["upload", id, folder]);
     expect(first.exitCode).toBe(0);
     return { env, id, name: id.replace("fake:", ""), folder };

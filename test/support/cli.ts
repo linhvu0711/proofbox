@@ -152,6 +152,17 @@ export const makeGitFolder = (options: {
   return dir;
 };
 
+// The Work folder the upload tests send: 4 files once dist/ is ignored.
+export const uploadFolder = (): string =>
+  makeGitFolder({
+    committed: {
+      "a.txt": "a\n",
+      "src/b.txt": "b\n",
+      ".gitignore": "dist/\n",
+    },
+    untracked: { "new.txt": "n\n", "dist/out.js": "x\n" },
+  });
+
 export interface CliResult {
   readonly stdout: string;
   readonly stderr: string;
