@@ -23,18 +23,16 @@ import { takeScreenshot } from "../src/commands/screenshot.ts";
 import { scrollAt } from "../src/commands/scroll.ts";
 import { typeText } from "../src/commands/type.ts";
 import { LinkDroppedError } from "../src/errors.ts";
-import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { fetchHelper } from "../src/helper.ts";
 import type { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { RECORD_HELPER } from "../src/pixel.ts";
 import { Progress } from "../src/progress.ts";
-import type { ExecEvent, Provider, Providers } from "../src/provider.ts";
+import type { ExecEvent, Providers } from "../src/provider.ts";
 import type { Style } from "../src/style.ts";
 import { scopedTempDir } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
-import { commandOf, withCall } from "./support/connection.ts";
+import { fakeMac } from "./support/fake-mac.ts";
 import { noProgress, testLayers } from "./support/layers.ts";
-import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
 const PNG_HEAD = new Uint8Array([
@@ -48,27 +46,13 @@ type Answer = (
 // A fake Sandbox that reports itself as a Mac with a desktop, whose exec
 // gives each helper call the answer `answer` returns, and counts the calls.
 const stubMac = (root: string, answer: Answer) => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const calls = { exec: 0 };
-  const mac: Provider = {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv) =>
-          Stream.suspend(() => {
-            calls.exec += 1;
-            return answer(commandOf(argv));
-          }),
-        ),
-      ),
-  };
+  const mac = fakeMac(root, (command) =>
+    Stream.suspend(() => {
+      calls.exec += 1;
+      return answer(command);
+    }),
+  );
   return { mac, calls };
 };
 

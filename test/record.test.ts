@@ -25,7 +25,6 @@ import {
   NothingChangedError,
   ProviderError,
 } from "../src/errors.ts";
-import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { Progress } from "../src/progress.ts";
 import type { ExecEvent, ExecOptions, Provider } from "../src/provider.ts";
 import {
@@ -36,7 +35,7 @@ import {
   scopedTempDir,
 } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
-import { commandOf, withCall } from "./support/connection.ts";
+import { fakeMac } from "./support/fake-mac.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import {
@@ -60,7 +59,6 @@ const blockedMac = (
     { _tag: "Exit" as const, code: 0 },
   ),
 ): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const answer = (argv: ReadonlyArray<string>) => {
     const [, action, remote] = argv;
     if (action === "stop") {
@@ -82,20 +80,7 @@ const blockedMac = (
     }
     return Stream.make({ _tag: "Exit" as const, code: 1 });
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv) => answer(commandOf(argv))),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // A fake Mac whose Recording ran 300 s (start 1000, stop 1300), whose check
@@ -112,7 +97,6 @@ const stoppingMac = (
     readonly scripts?: string[];
   } = {},
 ): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const dir = "/var/lib/proofbox/recordings/1";
   const answer = (
     argv: ReadonlyArray<string>,
@@ -183,28 +167,12 @@ const stoppingMac = (
     }
     return Stream.make({ _tag: "Exit" as const, code: 1 });
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv, options) =>
-          answer(commandOf(argv), options),
-        ),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // A fake Mac with one Step mark, whose Recording builds and downloads but
 // whose Step label cannot be read.
 const labelLessMac = (root: string): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const dir = "/var/lib/proofbox/recordings/1";
   const answer = (argv: ReadonlyArray<string>): Stream.Stream<ExecEvent> => {
     const [, action, remote] = argv;
@@ -242,44 +210,17 @@ const labelLessMac = (root: string): Provider => {
     // The Action log: no actions.
     return text("");
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv) => answer(commandOf(argv))),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // A fake Mac whose record helper takes every call with exit 0; `calls` gets
 // the argv of each one.
 const markingMac = (root: string, calls: string[][]): Provider => {
-  const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const answer = (argv: ReadonlyArray<string>): Stream.Stream<ExecEvent> => {
     calls.push([...argv]);
     return Stream.make({ _tag: "Exit" as const, code: 0 });
   };
-  return {
-    ...base,
-    offers: {
-      ...base.offers,
-      macos: {
-        sizes: [{ cpu: 4, ramGb: 7 }],
-        features: new Set(["desktop", "recording"]),
-      },
-    },
-    connect: (sandbox) =>
-      Effect.map(base.connect(sandbox), (connection) =>
-        withCall(connection, (argv) => answer(commandOf(argv))),
-      ),
-  };
+  return fakeMac(root, answer);
 };
 
 // `terminal`: the look is on. `hints` gets each hint line, and `warnings`
