@@ -1363,7 +1363,7 @@ describe("Namespace Provider", () => {
         );
         // Then
         expect(failureMessage(timed.exit)).toBe(
-          "Namespace did not make the host in 1 min 30 s; deleted any half-made host. Try again",
+          "Namespace did not make the host in 1m 30s; deleted any half-made host. Try again",
         );
       }).pipe(prepConfig(undefined, "90s"), Effect.provide(liveLayers())),
   );
@@ -1386,7 +1386,7 @@ describe("Namespace Provider", () => {
           destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
-            "Namespace did not prepare the host in 1 s (stuck at: pulling the Snapshot); deleted the host. Try again",
+            "Namespace did not prepare the host in 1s (stuck at: pulling the Snapshot); deleted the host. Try again",
           destroys: ["destroy us abc123def4567"],
         });
       }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
@@ -1413,7 +1413,7 @@ describe("Namespace Provider", () => {
           destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
-            "Namespace did not prepare the host in 1 s (stuck at: installing the Tool bundle); deleted the host. Try again",
+            "Namespace did not prepare the host in 1s (stuck at: installing the Tool bundle); deleted the host. Try again",
           destroys: ["destroy us abc123def4567"],
         });
       }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
@@ -1442,7 +1442,7 @@ describe("Namespace Provider", () => {
           destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
-            "Namespace did not prepare the host in 1 s (stuck at: creating docker Sandbox); deleted the host. Try again",
+            "Namespace did not prepare the host in 1s (stuck at: creating docker Sandbox); deleted the host. Try again",
           destroys: ["destroy us abc123def4567"],
         });
       }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
@@ -1519,7 +1519,7 @@ describe("Namespace Provider", () => {
         at15: failureMessage(at15),
       }).toEqual({
         at14: false,
-        at15: "Namespace did not prepare the host in 15 min (stuck at: pulling the Snapshot); deleted the host. Try again",
+        at15: "Namespace did not prepare the host in 15m (stuck at: pulling the Snapshot); deleted the host. Try again",
       });
     }).pipe(prepConfig(), Effect.provide(liveLayers())),
   );
@@ -1560,7 +1560,7 @@ describe("Namespace Provider", () => {
             "could not delete the host this create started; it may be left. Run: proofbox list",
           ],
           message:
-            "Namespace did not prepare the host in 1 s (stuck at: pulling the Snapshot). Try again",
+            "Namespace did not prepare the host in 1s (stuck at: pulling the Snapshot). Try again",
           destroys: ["destroy us abc123def4567"],
         });
       }).pipe(prepConfig("1s"), Effect.provide(liveLayers(warnings)));

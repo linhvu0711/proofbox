@@ -12,7 +12,7 @@ import {
   ProviderError,
   platformReason,
 } from "./errors.ts";
-import { formatWait } from "./format-time.ts";
+import { formatElapsed } from "./format-time.ts";
 import {
   type AnswerLimit,
   KeeperClient,
@@ -108,7 +108,7 @@ const withHelperLimit = Effect.fn("helper.withHelperLimit")(function* <A, E, R>(
     new NoAnswerError({
       id: rawId,
       call: limit.name,
-      wait: formatWait(after),
+      wait: formatElapsed(after),
       kind,
       log: paths.log,
     });
@@ -140,8 +140,8 @@ const withHelperLimit = Effect.fn("helper.withHelperLimit")(function* <A, E, R>(
       const progress = yield* Progress;
       const again =
         limit._tag === "Read"
-          ? `the ${limit.name} did not answer in ${formatWait(wait)}; trying once more`
-          : `the ${limit.name} sent no bytes for ${formatWait(wait)}; trying once more`;
+          ? `the ${limit.name} did not answer in ${formatElapsed(wait)}; trying once more`
+          : `the ${limit.name} sent no bytes for ${formatElapsed(wait)}; trying once more`;
       return yield* attempt(answer).pipe(
         Effect.catchTag("AnswerTimeoutError", () =>
           progress.warn(again).pipe(Effect.zipRight(attempt(answer))),

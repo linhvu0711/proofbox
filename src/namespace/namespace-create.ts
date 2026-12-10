@@ -22,7 +22,7 @@ import {
   SshdStepError,
   UnknownRegionError,
 } from "../errors.ts";
-import { formatWait } from "../format-time.ts";
+import { formatElapsed } from "../format-time.ts";
 import { type KeeperPaths, keeperPaths } from "../keeper/paths.ts";
 import { Progress } from "../progress.ts";
 import type { Provider, ProviderLogin, SandboxRef } from "../provider.ts";
@@ -301,7 +301,7 @@ export const makeNamespaceCreate = (deps: {
               ? Effect.fail(
                   new ProviderUnavailableError({
                     provider: "namespace",
-                    reason: `Namespace did not make the host in ${formatWait(limits.span)}; deleted any half-made host. Try again`,
+                    reason: `Namespace did not make the host in ${formatElapsed(limits.span)}; deleted any half-made host. Try again`,
                   }),
                 )
               : Effect.succeed(made.value),
@@ -533,7 +533,7 @@ export const makeNamespaceCreate = (deps: {
     yield* removeHostFiles(hostPaths, deps.fs);
     return yield* new ProviderUnavailableError({
       provider: "namespace",
-      reason: `Namespace did not prepare the host in ${formatWait(prepSpan)} (stuck at: ${label})${deleted ? "; deleted the host" : ""}. Try again`,
+      reason: `Namespace did not prepare the host in ${formatElapsed(prepSpan)} (stuck at: ${label})${deleted ? "; deleted the host" : ""}. Try again`,
     });
   });
 

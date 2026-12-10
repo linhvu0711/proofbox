@@ -17,6 +17,7 @@ import { commandEvents } from "../command-events.ts";
 import {
   deadlineText,
   firstDeadline,
+  formatSpan,
   nextDeadline,
   parseDeadline,
 } from "../deadline.ts";
@@ -232,7 +233,7 @@ export const makeFakeProvider = (options: {
     ).pipe(
       Effect.mapError(() =>
         fail(
-          `idle must be a whole number of seconds above 0, got ${Duration.format(req.idle)}`,
+          `idle must be a whole number of seconds above 0, got ${formatSpan(req.idle)}`,
         ),
       ),
     );

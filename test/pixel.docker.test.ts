@@ -198,7 +198,7 @@ describe("Pixel actions", () => {
         written: existsSync(out),
       }).toEqual({
         exitCode: 125,
-        stderr: `proofbox: the screenshot did not answer in 3 s; trying once more\nSandbox ${id} did not answer the screenshot in 3 s, twice. Try again in a minute. Keeper log: ${env.runtime}/docker-${id.slice("docker:".length)}.log\n`,
+        stderr: `proofbox: the screenshot did not answer in 3s; trying once more\nSandbox ${id} did not answer the screenshot in 3s, twice. Try again in a minute. Keeper log: ${env.runtime}/docker-${id.slice("docker:".length)}.log\n`,
         written: false,
       });
     } finally {
