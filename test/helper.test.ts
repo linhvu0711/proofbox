@@ -1,5 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
@@ -13,7 +12,7 @@ import {
   Stream,
   TestClock,
 } from "effect";
-import { afterEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 import type { CliOutput } from "../src/cli-output.ts";
 import { clickAt } from "../src/commands/click.ts";
 import { dragFrom } from "../src/commands/drag.ts";
@@ -31,6 +30,7 @@ import { RECORD_HELPER } from "../src/pixel.ts";
 import { Progress } from "../src/progress.ts";
 import type { ExecEvent, Provider, Providers } from "../src/provider.ts";
 import type { Style } from "../src/style.ts";
+import { scopedTempDir } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
 import { commandOf, withCall } from "./support/connection.ts";
 import { noProgress, testLayers } from "./support/layers.ts";
@@ -40,14 +40,6 @@ import { CapturedOutput } from "./support/output.ts";
 const PNG_HEAD = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-
-const tempRoots: string[] = [];
-
-const tempDir = (prefix: string) => {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempRoots.push(dir);
-  return dir;
-};
 
 type Answer = (
   argv: ReadonlyArray<string>,
@@ -86,8 +78,8 @@ const stubMac = (root: string, answer: Answer) => {
 // late never lets it expire.
 const macSandbox = (answer: Answer) =>
   Effect.gen(function* () {
-    const root = tempDir("proofbox-fake-");
-    const runtime = tempDir("proofbox-runtime-");
+    const root = yield* scopedTempDir("proofbox-fake-");
+    const runtime = yield* scopedTempDir("proofbox-runtime-");
     const { mac, calls } = stubMac(root, answer);
     const info = yield* mac
       .create({
@@ -138,24 +130,11 @@ const stalled: Answer = () =>
   Stream.concat(Stream.make(stdout(PNG_HEAD)), Stream.never);
 
 describe("Helper call time limits", () => {
-  // A Deadline push already writing when its call ended can still land a
-  // file in the fake root; the retries let that write finish first.
-  afterEach(() => {
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: 50,
-      });
-    }
-  });
-
-  it.effect("a stalled screenshot fails after 2 min, twice", () =>
+  it.scoped("a stalled screenshot fails after 2 min, twice", () =>
     Effect.gen(function* () {
       // Given
       const sandbox = yield* macSandbox(stalled);
-      const out = join(tempDir("proofbox-out-"), "s.png");
+      const out = join(yield* scopedTempDir("proofbox-out-"), "s.png");
       // When
       const error = yield* sandbox.provide(
         Effect.gen(function* () {
@@ -176,11 +155,11 @@ describe("Helper call time limits", () => {
     }),
   );
 
-  it.effect("a stalled screenshot writes no PNG", () =>
+  it.scoped("a stalled screenshot writes no PNG", () =>
     Effect.gen(function* () {
       // Given
       const sandbox = yield* macSandbox(stalled);
-      const out = join(tempDir("proofbox-out-"), "s.png");
+      const out = join(yield* scopedTempDir("proofbox-out-"), "s.png");
       // When
       yield* sandbox.provide(
         Effect.gen(function* () {
@@ -199,13 +178,13 @@ describe("Helper call time limits", () => {
     }),
   );
 
-  it.effect(
+  it.scoped(
     "a stalled screenshot prints the retry line before its second try",
     () =>
       Effect.gen(function* () {
         // Given
         const sandbox = yield* macSandbox(stalled);
-        const out = join(tempDir("proofbox-out-"), "s.png");
+        const out = join(yield* scopedTempDir("proofbox-out-"), "s.png");
         // When
         const printed = yield* sandbox.provide(
           Effect.gen(function* () {
@@ -229,7 +208,7 @@ describe("Helper call time limits", () => {
       }),
   );
 
-  it.effect(
+  it.scoped(
     "a Mac screenshot that takes 43 s succeeds with no retry line",
     () =>
       Effect.gen(function* () {
@@ -242,7 +221,7 @@ describe("Helper call time limits", () => {
             Stream.make(exit(0)),
           ),
         );
-        const out = join(tempDir("proofbox-out-"), "s.png");
+        const out = join(yield* scopedTempDir("proofbox-out-"), "s.png");
         // When
         const err = yield* sandbox.provide(
           Effect.gen(function* () {
@@ -318,7 +297,7 @@ describe("Helper call time limits", () => {
     },
   ];
 
-  it.effect.each(actions)(
+  it.scoped.each(actions)(
     "a stalled action fails once and names itself: $name",
     ({ name, run }) =>
       Effect.gen(function* () {
@@ -347,7 +326,7 @@ describe("Helper call time limits", () => {
       "Could not connect to Sandbox x over SSH (the ssh link dropped mid-command). Try again in a minute.",
   });
 
-  it.effect.each(actions)(
+  it.scoped.each(actions)(
     "an action cut off by a dropped link fails once and says it may have happened: $name",
     ({ name, run }) =>
       Effect.gen(function* () {
@@ -363,13 +342,13 @@ describe("Helper call time limits", () => {
       }),
   );
 
-  it.effect(
+  it.scoped(
     "a screenshot cut off by a dropped link keeps the link-lost text",
     () =>
       Effect.gen(function* () {
         // Given
         const sandbox = yield* macSandbox(() => Stream.fail(dropped));
-        const out = join(tempDir("proofbox-out-"), "s.png");
+        const out = join(yield* scopedTempDir("proofbox-out-"), "s.png");
         // When
         const error = yield* sandbox.provide(
           Effect.flip(takeScreenshot(sandbox.id, out)),
@@ -383,7 +362,7 @@ describe("Helper call time limits", () => {
       }),
   );
 
-  it.effect("a click gets 2 min plus its glide and settle", () =>
+  it.scoped("a click gets 2 min plus its glide and settle", () =>
     Effect.gen(function* () {
       // Given: human pace, glide 400 ms and settle 700 ms
       const sandbox = yield* macSandbox(() => Stream.never);
@@ -415,7 +394,7 @@ describe("Helper call time limits", () => {
     }),
   );
 
-  it.effect("a drag gets 2 min plus two glides and its settle", () =>
+  it.scoped("a drag gets 2 min plus two glides and its settle", () =>
     Effect.gen(function* () {
       // Given: human pace, glide 10 s and settle 5 s
       const sandbox = yield* macSandbox(() => Stream.never);
@@ -450,7 +429,7 @@ describe("Helper call time limits", () => {
     }),
   );
 
-  it.effect("a key gets 2 min plus its settle", () =>
+  it.scoped("a key gets 2 min plus its settle", () =>
     Effect.gen(function* () {
       // Given: human pace, settle 5 s
       const sandbox = yield* macSandbox(() => Stream.never);
@@ -481,7 +460,7 @@ describe("Helper call time limits", () => {
     }),
   );
 
-  it.effect(
+  it.scoped(
     "a scroll gets 2 min plus its glide, 50 ms a step, and its settle",
     () =>
       Effect.gen(function* () {
@@ -518,7 +497,7 @@ describe("Helper call time limits", () => {
       }),
   );
 
-  it.effect(
+  it.scoped(
     "a type of 59 letters at human pace gets 2 min plus its letters and settle",
     () =>
       Effect.gen(function* () {
@@ -550,7 +529,7 @@ describe("Helper call time limits", () => {
       }),
   );
 
-  it.effect("a type that runs 150 s still succeeds", () =>
+  it.scoped("a type that runs 150 s still succeeds", () =>
     Effect.gen(function* () {
       // Given: six letters at 25 s each
       const sandbox = yield* macSandbox(() =>
@@ -587,7 +566,7 @@ describe("Helper call time limits", () => {
       }),
     );
 
-  it.effect(
+  it.scoped(
     "a download that sends a chunk every 100 s for 500 s succeeds",
     () =>
       Effect.gen(function* () {
@@ -602,7 +581,7 @@ describe("Helper call time limits", () => {
             Stream.make(exit(0)),
           ),
         );
-        const dest = join(tempDir("proofbox-out-"), "proof.mp4");
+        const dest = join(yield* scopedTempDir("proofbox-out-"), "proof.mp4");
         // When
         const err = yield* sandbox.provide(
           Effect.gen(function* () {
@@ -641,10 +620,10 @@ describe("Helper call time limits", () => {
       return { sandbox, error };
     });
 
-  it.effect("a stalled download tries once more and fails", () =>
+  it.scoped("a stalled download tries once more and fails", () =>
     Effect.gen(function* () {
       // Given: one chunk, then nothing more
-      const dest = join(tempDir("proofbox-out-"), "proof.mp4");
+      const dest = join(yield* scopedTempDir("proofbox-out-"), "proof.mp4");
       // When
       const { sandbox, error } = yield* stalledFetch(dest);
       // Then
@@ -654,7 +633,7 @@ describe("Helper call time limits", () => {
     }),
   );
 
-  it.effect("a stalled download that still writes to stderr gives up", () =>
+  it.scoped("a stalled download that still writes to stderr gives up", () =>
     Effect.gen(function* () {
       // Given: one chunk, then only a stderr line every 50 s
       const sandbox = yield* macSandbox(() =>
@@ -668,7 +647,7 @@ describe("Helper call time limits", () => {
           ),
         ),
       );
-      const dest = join(tempDir("proofbox-out-"), "proof.mp4");
+      const dest = join(yield* scopedTempDir("proofbox-out-"), "proof.mp4");
       // When
       const error = yield* sandbox.provide(
         Effect.gen(function* () {
@@ -689,10 +668,10 @@ describe("Helper call time limits", () => {
     }),
   );
 
-  it.effect("a failed download leaves no .part file", () =>
+  it.scoped("a failed download leaves no .part file", () =>
     Effect.gen(function* () {
       // Given: one chunk, then nothing more
-      const dest = join(tempDir("proofbox-out-"), "proof.mp4");
+      const dest = join(yield* scopedTempDir("proofbox-out-"), "proof.mp4");
       // When
       yield* stalledFetch(dest);
       // Then

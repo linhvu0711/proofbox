@@ -14,6 +14,7 @@ import { it } from "@effect/vitest";
 import { Chunk, ConfigProvider, Effect, Stream } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import {
+  type DockerClient,
   type DockerExecResult,
   type DockerHost,
   makeDockerClient,
@@ -22,6 +23,44 @@ import { ProviderUnavailableError } from "../src/errors.ts";
 import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { cleanupEnvs, trackTempDir } from "./support/cli.ts";
 import { fakeSshMaster, openKeeperLink } from "./support/fake-ssh.ts";
+
+// A host that answers every text call with `result`, and keeps the argv
+// of each call in `argvs`.
+const answeringHost = (
+  result: DockerExecResult,
+  argvs: Array<ReadonlyArray<string>> = [],
+): DockerHost => ({
+  provider: "namespace",
+  run: (argv) =>
+    Effect.sync(() => {
+      argvs.push(argv);
+      return result;
+    }),
+  stream: () => Stream.die("not used"),
+  unavailable: new ProviderUnavailableError({
+    provider: "namespace",
+    reason: "not used",
+  }),
+});
+
+// A build of `folder` that fails, with whether it failed at the pack: a
+// ProviderError that names tar.
+const packFails = Effect.fn("dockerClientTest.packFails")(function* (
+  docker: DockerClient,
+  folder: string,
+) {
+  const error = yield* Effect.flip(
+    docker.build({ dir: folder, tag: "proofbox-test:1", buildArgs: {} }),
+  );
+  return {
+    _tag: error._tag,
+    packs:
+      error._tag === "ProviderError" &&
+      error.reason.startsWith(
+        `could not pack the build folder ${folder}: tar exited`,
+      ),
+  };
+});
 
 describe("Docker client over a Namespace link", () => {
   afterEach(() => {
@@ -208,18 +247,9 @@ describe("Docker client build", () => {
           readingHost({ bytes: 0 }),
         );
         // When
-        const error = yield* Effect.flip(
-          docker.build({ dir: folder, tag: "proofbox-test:1", buildArgs: {} }),
-        );
+        const failed = yield* packFails(docker, folder);
         // Then
-        expect({
-          _tag: error._tag,
-          packs:
-            error._tag === "ProviderError" &&
-            error.reason.startsWith(
-              `could not pack the build folder ${folder}: tar exited`,
-            ),
-        }).toEqual({ _tag: "ProviderError", packs: true });
+        expect(failed).toEqual({ _tag: "ProviderError", packs: true });
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
@@ -246,43 +276,15 @@ describe("Docker client build", () => {
         host,
       );
       // When
-      const error = yield* Effect.flip(
-        docker.build({ dir: folder, tag: "proofbox-test:1", buildArgs: {} }),
-      );
+      const failed = yield* packFails(docker, folder);
       // Then
-      expect({
-        _tag: error._tag,
-        packs:
-          error._tag === "ProviderError" &&
-          error.reason.startsWith(
-            `could not pack the build folder ${folder}: tar exited`,
-          ),
-      }).toEqual({ _tag: "ProviderError", packs: true });
+      expect(failed).toEqual({ _tag: "ProviderError", packs: true });
     }).pipe(Effect.provide(NodeContext.layer));
   });
 });
 
 describe("Docker client pull", () => {
   const Tag = "nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e";
-
-  // A host that answers every text call with `result`, and keeps the argv
-  // of each call in `argvs`.
-  const answeringHost = (
-    result: DockerExecResult,
-    argvs: Array<ReadonlyArray<string>> = [],
-  ): DockerHost => ({
-    provider: "namespace",
-    run: (argv) =>
-      Effect.sync(() => {
-        argvs.push(argv);
-        return result;
-      }),
-    stream: () => Stream.die("not used"),
-    unavailable: new ProviderUnavailableError({
-      provider: "namespace",
-      reason: "not used",
-    }),
-  });
 
   it.live("a pull of a tag the registry holds answers pulled", () =>
     Effect.gen(function* () {
@@ -364,23 +366,6 @@ describe("Docker client registry digests", () => {
   const BaseIndex = JSON.stringify({
     digest: "sha256:ba5e",
     manifests: [{ digest: "sha256:cd34" }, { digest: "sha256:ef56" }],
-  });
-
-  const answeringHost = (
-    result: DockerExecResult,
-    argvs: Array<ReadonlyArray<string>> = [],
-  ): DockerHost => ({
-    provider: "namespace",
-    run: (argv) =>
-      Effect.sync(() => {
-        argvs.push(argv);
-        return result;
-      }),
-    stream: () => Stream.die("not used"),
-    unavailable: new ProviderUnavailableError({
-      provider: "namespace",
-      reason: "not used",
-    }),
   });
 
   it.live("registry digests list the index and each child manifest", () =>

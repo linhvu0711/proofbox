@@ -16,6 +16,7 @@ import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { Progress } from "../src/progress.ts";
 import { noProgress } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
+import { fakeSandbox } from "./support/providers.ts";
 
 const tempRoots: string[] = [];
 const makeRoot = () => {
@@ -69,14 +70,11 @@ describe("fake Provider", () => {
     Effect.gen(function* () {
       // Given: a fake Sandbox
       const root = makeRoot();
-      const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-      const sandbox = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info: sandbox } = yield* fakeSandbox(
+        root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       // When: many extends and gets run at the same time
       const deadline = new Date(Duration.toMillis(Duration.minutes(20)));
       yield* Effect.all(
@@ -106,14 +104,11 @@ describe("fake Provider", () => {
     Effect.gen(function* () {
       // Given: a fake Sandbox
       const root = makeRoot();
-      const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-      const sandbox = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info: sandbox } = yield* fakeSandbox(
+        root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       const ref = { name: sandbox.name, region: undefined };
       // When
       yield* fake.extend(ref, new Date(1_200_500));
@@ -131,14 +126,11 @@ describe("fake Provider", () => {
     Effect.gen(function* () {
       // Given: a fake Sandbox
       const root = makeRoot();
-      const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-      const sandbox = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info: sandbox } = yield* fakeSandbox(
+        root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       // When: `cat` runs with a stdin stream
       const collected = yield* fake
         .connect({ name: sandbox.name, region: undefined })
@@ -173,14 +165,11 @@ describe("fake Provider", () => {
     Effect.gen(function* () {
       // Given: a fake Sandbox whose Deadline is one minute away
       const root = makeRoot();
-      const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-      const sandbox = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info: sandbox } = yield* fakeSandbox(
+        root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       const ref = { name: sandbox.name, region: undefined };
       yield* fake.extend(ref, new Date(Date.now() + 60_000));
       // When
@@ -207,14 +196,11 @@ describe("fake Provider", () => {
     Effect.gen(function* () {
       // Given: a fake Sandbox
       const root = makeRoot();
-      const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-      const sandbox = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info: sandbox } = yield* fakeSandbox(
+        root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       // When: a command that reads stdin runs with no stdin given
       const collected = yield* fake
         .connect({ name: sandbox.name, region: undefined })
@@ -250,14 +236,11 @@ describe("fake Provider", () => {
       Effect.gen(function* () {
         // Given: a fake Sandbox whose home folder is gone
         const root = makeRoot();
-        const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-        const sandbox = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info: sandbox } = yield* fakeSandbox(
+          root,
+          Duration.minutes(15),
+          Duration.hours(3),
+        );
         rmSync(join(root, sandbox.name, "home"), {
           recursive: true,
           force: true,

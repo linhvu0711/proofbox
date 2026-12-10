@@ -1,5 +1,4 @@
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -8,7 +7,8 @@ import {
   makeGitFolder,
   makeSandbox,
   runCli,
-  trackTempDir,
+  setupScript,
+  snapshotsDir,
 } from "./support/cli.ts";
 
 const workFixture = () =>
@@ -19,20 +19,6 @@ const workFixture = () =>
       "apps/web/yarn.lock": "# yarn lockfile v1\n",
     },
   });
-
-const setupScript = (content: string) => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-setup-"));
-  trackTempDir(dir);
-  const path = join(dir, "setup.sh");
-  writeFileSync(path, content);
-  return path;
-};
-
-const snapshotsDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), "proofbox-snapshots-"));
-  trackTempDir(dir);
-  return dir;
-};
 
 const createArgs = (folder: string, script: string) => [
   "create",

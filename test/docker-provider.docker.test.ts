@@ -30,10 +30,10 @@ import {
   type CliEnv,
   cleanupEnvs,
   makeEnv,
-  makeGitFolder,
   makeSandbox,
   runCli,
   trackTempDir,
+  uploadFolder,
 } from "./support/cli.ts";
 import {
   containerOf,
@@ -205,14 +205,7 @@ describe("Docker Provider", () => {
     // Given: a docker Sandbox and the git folder fixture
     const env = makeEnv({ docker: true });
     const id = await create(env);
-    const folder = makeGitFolder({
-      committed: {
-        "a.txt": "a\n",
-        "src/b.txt": "b\n",
-        ".gitignore": "dist/\n",
-      },
-      untracked: { "new.txt": "n\n", "dist/out.js": "x\n" },
-    });
+    const folder = uploadFolder();
     // When
     const uploaded = await runCli(env, ["upload", id, folder]);
     const read = await runCli(env, ["exec", id, "--", "cat", "a.txt"]);

@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection, createServer, type Server } from "node:net";
+import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
@@ -32,13 +32,18 @@ import {
   ProviderError,
   ProviderUnavailableError,
 } from "../src/errors.ts";
-import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { runHelper } from "../src/helper.ts";
 import { runKeeper } from "../src/keeper/keeper.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { keeperAnswers } from "../src/keeper/lifecycle.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
-import { Progress } from "../src/progress.ts";
+import {
+  connectKeeper,
+  encodeInput,
+  encodeRequest,
+  readReplies,
+  writeFrame,
+} from "../src/keeper/protocol.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
@@ -48,10 +53,8 @@ import {
   keeperClientLayers,
   startKeeper,
 } from "./support/keeper.ts";
-import { noProgress } from "./support/layers.ts";
-import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
+import { fakeSandbox, providerEntry } from "./support/providers.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -84,31 +87,38 @@ const runtimeConfig = (env: { runtime: string }) =>
     ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]])),
   );
 
+type SandboxOptions = {
+  readonly maxLife?: Duration.Duration;
+  readonly desktop?: boolean;
+  readonly linkLostReads?: number;
+};
+
+// A Keeper for the fake Sandbox `name`, run in this process until it ends.
+const fakeKeeper = Effect.fn("keeperTest.fakeKeeper")(function* (
+  fake: Provider,
+  name: string,
+  giveUpAt?: Date,
+) {
+  return yield* runKeeper(`fake:${name}`, giveUpAt).pipe(
+    Effect.provideService(Providers, new Map([["fake", providerEntry(fake)]])),
+    Effect.provide(NodeContext.layer),
+  );
+});
+
 // A fake Sandbox made at t=0, and a Provider that counts the `get` and
 // `extend` calls made to it from the CLI side in `calls`, and the Keeper's
 // own reads of the Sandbox over its Connection (the gone-watch) in
 // `watched`. The first `linkLostReads` gone-watch reads fail link-lost.
 const countedSandbox = (
   env: { root: string; runtime: string },
-  options: {
-    readonly maxLife?: Duration.Duration;
-    readonly desktop?: boolean;
-    readonly linkLostReads?: number;
-  } = {},
+  options: SandboxOptions = {},
 ) =>
   Effect.gen(function* () {
-    const fake = makeFakeProvider({
-      fs: nodeFs,
-      root: env.root,
-      watch: "none",
-    });
-    const info = yield* fake
-      .create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: options.maxLife ?? Duration.hours(3),
-      })
-      .pipe(Effect.provideService(Progress, noProgress));
+    const { fake, info } = yield* fakeSandbox(
+      env.root,
+      Duration.minutes(15),
+      options.maxLife ?? Duration.hours(3),
+    );
     const calls = { get: 0, extend: 0 };
     const watched = { get: 0, extend: 0 };
     const linux = fake.offers.linux;
@@ -168,11 +178,7 @@ const countedSandbox = (
 // a command needs to reach it.
 const warmKeeper = (
   env: { root: string; runtime: string },
-  options: {
-    readonly maxLife?: Duration.Duration;
-    readonly desktop?: boolean;
-    readonly linkLostReads?: number;
-  } = {},
+  options: SandboxOptions = {},
 ) =>
   Effect.gen(function* () {
     const sandbox = yield* countedSandbox(env, options);
@@ -252,6 +258,8 @@ const closingKeeper = (name: string, reply?: string) =>
             if (reply === undefined) {
               client.destroy();
             } else {
+              // The fake Keeper sends each reply as given, malformed ones
+              // too (closingKeeper's callers send "not json").
               client.end(`${reply}\n`);
             }
           });
@@ -280,6 +288,46 @@ const running = (pattern: string) =>
 // A sleep length no other run of these tests uses, so a command left over
 // from an earlier run never counts.
 const nap = `61.${process.pid}`;
+
+// A helper call `outcome` on a warm desktop Keeper that runs `sleep` for a
+// minute, forked once the command runs, with the clock where its 2 min
+// limit is next.
+const stalledDesktopCall = Effect.fn("keeperTest.stalledDesktopCall")(
+  function* (
+    env: { root: string; runtime: string },
+    outcome: "click" | "build",
+    stdin?: Stream.Stream<Uint8Array>,
+  ) {
+    const keeper = yield* warmKeeper(env, { desktop: true });
+    yield* TestClock.adjust("10 minutes");
+    const caller = yield* Effect.fork(
+      runHelper(
+        keeper.id,
+        { feature: "desktop", paths: { linux: "sleep" } },
+        [nap],
+        {
+          outcome,
+          ...(stdin === undefined ? {} : { stdin }),
+          limit: { _tag: "Act", name: outcome, extra: Duration.zero },
+        },
+      ).pipe(Effect.provide(keeper.layers), Effect.flip),
+    );
+    yield* eventually(running(`sleep ${nap}`));
+    yield* sleepsNear(720_000);
+    return { keeper, caller };
+  },
+);
+
+// A fake Sandbox made through the CLI, and a socket open to its Keeper.
+const openKeeperSocket = Effect.fn("keeperTest.openKeeperSocket")(function* () {
+  const env = makeEnv();
+  const id = yield* Effect.tryPromise(() => makeSandbox(env, "fake"));
+  const socket = yield* connectKeeper(
+    join(env.runtime, `fake-${id.slice("fake:".length)}.sock`),
+    "fake",
+  );
+  return { env, id, socket };
+});
 
 describe("Keeper", () => {
   afterEach(cleanupEnvs);
@@ -359,32 +407,14 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given: a Sandbox with no made mark, the clock at 0
         const env = makeEnv();
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         // When
         const keeper = yield* Effect.fork(
-          runKeeper(`fake:${info.name}`, new Date(1000)).pipe(
-            Effect.provideService(
-              Providers,
-              new Map([["fake", providerEntry(fake)]]),
-            ),
-            Effect.provide(NodeContext.layer),
-            Effect.withConfigProvider(
-              ConfigProvider.fromMap(
-                new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]]),
-              ),
-            ),
-          ),
+          fakeKeeper(fake, info.name, new Date(1000)).pipe(runtimeConfig(env)),
         );
         yield* TestClock.adjust("1 second");
         const error = yield* Fiber.join(keeper).pipe(Effect.flip);
@@ -462,159 +492,124 @@ describe("Keeper", () => {
     expect(existsSync(join(env.runtime, `fake-${name}.pid`))).toBe(false);
   });
 
-  it("an exec that exits before its input ends does not break the Keeper", async () => {
-    // Given
-    const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
-    const name = id.slice("fake:".length);
-    const socketPath = join(env.runtime, `fake-${name}.sock`);
-    const socket = createConnection({ path: socketPath });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    // When: `true` exits at once while the Caller keeps writing input
-    socket.write(`${JSON.stringify({ exec: ["true"], stdin: true })}\n`);
-    await sleep(500);
-    let writeError: Error | undefined;
-    socket.on("error", (error) => {
-      writeError = error;
-    });
-    socket.write(
-      `${JSON.stringify({ in: Buffer.from("leftover").toString("base64") })}\n`,
-      (error) => {
-        writeError = error ?? writeError;
-      },
-    );
-    socket.write(`${JSON.stringify({ end: true })}\n`);
-    const replies: Array<unknown> = [];
-    await new Promise<void>((resolve) => {
-      let pending = "";
-      socket.on("data", (chunk) => {
-        pending += chunk.toString("utf8");
-        let newline = pending.indexOf("\n");
-        while (newline !== -1) {
-          replies.push(JSON.parse(pending.slice(0, newline)));
-          pending = pending.slice(newline + 1);
-          newline = pending.indexOf("\n");
+  it.live(
+    "an exec that exits before its input ends does not break the Keeper",
+    () =>
+      Effect.gen(function* () {
+        // Given
+        const { env, id, socket } = yield* openKeeperSocket();
+        // When: `true` exits at once while the Caller keeps writing input;
+        // a write that fails, as on EPIPE, fails the test
+        yield* writeFrame(
+          socket,
+          "fake",
+          encodeRequest({ exec: ["true"], stdin: true }),
+        );
+        yield* Effect.sleep(Duration.millis(500));
+        yield* writeFrame(
+          socket,
+          "fake",
+          encodeInput({ in: Buffer.from("leftover").toString("base64") }),
+        );
+        yield* writeFrame(socket, "fake", encodeInput({ end: true }));
+        const replies = Chunk.toReadonlyArray(
+          yield* Stream.runCollect(readReplies(socket, "fake")),
+        );
+        // Then: the exit frame came back, and the Keeper still serves
+        yield* Effect.sleep(Duration.millis(200));
+        expect(replies).toEqual([{ exit: 0, kills: [0, 0] }]);
+        const again = yield* Effect.promise(() =>
+          runCli(env, ["exec", id, "--", "echo", "still"]),
+        );
+        expect(again.stdout).toBe("still\n");
+        expect(again.exitCode).toBe(0);
+      }),
+  );
+
+  it.live("a request the Keeper cannot read gets a bad request answer", () =>
+    Effect.gen(function* () {
+      // Given
+      const { socket } = yield* openKeeperSocket();
+      // When: the first line is not a request. A malformed frame, so
+      // writeFrame cannot send it.
+      socket.write("not json\n");
+      const replies = Chunk.toReadonlyArray(
+        yield* Stream.runCollect(readReplies(socket, "fake")),
+      );
+      // Then
+      expect(replies).toEqual([{ fail: "bad request" }]);
+    }),
+  );
+
+  it.live(
+    "an exec that exits with a full input Mailbox still drains the client's writes",
+    () =>
+      Effect.gen(function* () {
+        // Given
+        const { env, id, socket } = yield* openKeeperSocket();
+        // readReplies stops at the exit frame and closes the socket itself;
+        // this test checks that the Keeper closes it once the end marker
+        // lands, so it counts the lines and waits for the close.
+        let lines = 0;
+        let closed = false;
+        socket.on("data", (data) => {
+          lines += data.toString("utf8").split("\n").length - 1;
+        });
+        socket.on("close", () => {
+          closed = true;
+        });
+        // When: the command sleeps 0.2s; the Caller pushes more input than
+        // the Mailbox (16) and the process pipe can hold, so an offer is
+        // parked when the exec exits; then the end marker follows
+        const chunk = Buffer.alloc(8192, 0x61).toString("base64");
+        yield* Effect.fork(
+          Effect.forEach(
+            [
+              encodeRequest({ exec: ["sh", "-c", "sleep 0.2"], stdin: true }),
+              ...Array.from({ length: 40 }, () => encodeInput({ in: chunk })),
+              encodeInput({ end: true }),
+            ],
+            (frame) => writeFrame(socket, "fake", frame),
+          ),
+        );
+        // Then: the parked offer wakes, the end marker lands, the socket
+        // closes
+        for (let i = 0; i < 40 && !closed; i++) {
+          yield* Effect.sleep(Duration.millis(100));
         }
-      });
-      socket.on("close", () => resolve());
-      socket.on("error", () => resolve());
-    });
-    // Then: the input frame landed (no EPIPE), the exit frame came back, and
-    // the Keeper still serves
-    await sleep(200);
-    expect(writeError).toBeUndefined();
-    expect(replies).toEqual([{ exit: 0, kills: [0, 0] }]);
-    const again = await runCli(env, ["exec", id, "--", "echo", "still"]);
-    expect(again.stdout).toBe("still\n");
-    expect(again.exitCode).toBe(0);
-  });
+        // The one reply is the exit frame — or an EPIPE fail frame when the
+        // pipe fills before sleep exits. Either way the socket must close.
+        expect(closed).toBe(true);
+        expect(lines).toBe(1);
+        const again = yield* Effect.promise(() =>
+          runCli(env, ["exec", id, "--", "echo", "still"]),
+        );
+        expect(again.stdout).toBe("still\n");
+        expect(again.exitCode).toBe(0);
+      }),
+  );
 
-  it("a request the Keeper cannot read gets a bad request answer", async () => {
-    // Given
-    const env = makeEnv();
-    const name = (await makeSandbox(env, "fake")).slice("fake:".length);
-    const socket = createConnection({
-      path: join(env.runtime, `fake-${name}.sock`),
-    });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    // When: the first line is not a request
-    socket.write("not json\n");
-    const replies: Array<unknown> = [];
-    await new Promise<void>((resolve) => {
-      let pending = "";
-      socket.on("data", (chunk) => {
-        pending += chunk.toString("utf8");
-        let newline = pending.indexOf("\n");
-        while (newline !== -1) {
-          replies.push(JSON.parse(pending.slice(0, newline)));
-          pending = pending.slice(newline + 1);
-          newline = pending.indexOf("\n");
-        }
-      });
-      socket.on("close", () => resolve());
-      socket.on("error", () => resolve());
-    });
-    // Then
-    expect(replies).toEqual([{ fail: "bad request" }]);
-  });
-
-  it("an exec that exits with a full input Mailbox still drains the client's writes", async () => {
-    // Given
-    const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
-    const name = id.slice("fake:".length);
-    const socketPath = join(env.runtime, `fake-${name}.sock`);
-    const socket = createConnection({ path: socketPath });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    // When: the command sleeps 0.2s; the Caller pushes more input than the
-    // Mailbox (16) and the process pipe can hold, so an offer is parked
-    // when the exec exits; then the end marker follows
-    socket.write(
-      `${JSON.stringify({ exec: ["sh", "-c", "sleep 0.2"], stdin: true })}\n`,
-    );
-    const chunk = Buffer.alloc(8192, 0x61).toString("base64");
-    for (let i = 0; i < 40; i++) {
-      socket.write(`${JSON.stringify({ in: chunk })}\n`);
-    }
-    socket.write(`${JSON.stringify({ end: true })}\n`);
-    // Then: the parked offer wakes, the end marker lands, the socket closes
-    const replies: Array<unknown> = [];
-    let closed = false;
-    let pending = "";
-    socket.on("data", (data) => {
-      pending += data.toString("utf8");
-      let newline = pending.indexOf("\n");
-      while (newline !== -1) {
-        replies.push(JSON.parse(pending.slice(0, newline)));
-        pending = pending.slice(newline + 1);
-        newline = pending.indexOf("\n");
-      }
-    });
-    socket.on("close", () => {
-      closed = true;
-    });
-    for (let i = 0; i < 40 && !closed; i++) {
-      await sleep(100);
-    }
-    // The one reply is the exit frame — or an EPIPE fail frame when the
-    // pipe fills before sleep exits. Either way the socket must close.
-    expect(closed).toBe(true);
-    expect(replies.length).toBe(1);
-    const again = await runCli(env, ["exec", id, "--", "echo", "still"]);
-    expect(again.stdout).toBe("still\n");
-    expect(again.exitCode).toBe(0);
-  });
-
-  it("a client that disconnects mid-exec does not break the Keeper", async () => {
-    // Given
-    const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
-    const name = id.slice("fake:".length);
-    const socketPath = join(env.runtime, `fake-${name}.sock`);
-    // When: a client starts a long exec and disappears
-    const socket = createConnection({ path: socketPath });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    socket.write(`${JSON.stringify({ exec: ["sleep", "5"] })}\n`);
-    await sleep(300);
-    socket.destroy();
-    await sleep(300);
-    // Then: the Keeper still serves
-    const again = await runCli(env, ["exec", id, "--", "echo", "still"]);
-    expect(again.stdout).toBe("still\n");
-    expect(again.exitCode).toBe(0);
-  });
+  it.live("a client that disconnects mid-exec does not break the Keeper", () =>
+    Effect.gen(function* () {
+      // Given
+      const { env, id, socket } = yield* openKeeperSocket();
+      // When: a client starts a long exec and disappears
+      yield* writeFrame(
+        socket,
+        "fake",
+        encodeRequest({ exec: ["sleep", "5"] }),
+      );
+      yield* Effect.sleep(Duration.millis(300));
+      socket.destroy();
+      yield* Effect.sleep(Duration.millis(300));
+      // Then: the Keeper still serves
+      const again = yield* Effect.promise(() =>
+        runCli(env, ["exec", id, "--", "echo", "still"]),
+      );
+      expect(again.stdout).toBe("still\n");
+      expect(again.exitCode).toBe(0);
+    }),
+  );
 
   it("the Keeper stops when its Deadline passes", async () => {
     // Given: a Sandbox with the default idle, so its Keeper starts long
@@ -645,31 +640,15 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given: a Sandbox, and a folder where the Keeper's pid file goes
         const env = makeEnv();
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         mkdirSync(join(env.runtime, `fake-${info.name}.pid`));
         // When
-        const error = yield* runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
-          Effect.withConfigProvider(
-            ConfigProvider.fromMap(
-              new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]]),
-            ),
-          ),
+        const error = yield* fakeKeeper(fake, info.name).pipe(
+          runtimeConfig(env),
           Effect.flip,
         );
         // Then
@@ -690,25 +669,12 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Sandbox
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
-        const keeper = runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
         );
+        const keeper = fakeKeeper(fake, info.name);
         // When: two Keepers start together, and the one that lost ends
         const first = yield* Effect.forkScoped(keeper);
         const second = yield* Effect.forkScoped(keeper);
@@ -728,30 +694,15 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Sandbox, and the start lock of a Keeper killed mid-start
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         staleStartLock(env, info.name);
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         // When
-        yield* Effect.forkScoped(
-          runKeeper(`fake:${info.name}`).pipe(
-            Effect.provideService(
-              Providers,
-              new Map([["fake", providerEntry(fake)]]),
-            ),
-            Effect.provide(NodeContext.layer),
-          ),
-        );
+        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
         for (let i = 0; i < 100 && !existsSync(socket); i++) {
           yield* Effect.sleep("100 millis");
         }
@@ -767,26 +718,13 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Sandbox, and the start lock of a Keeper killed mid-start
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
-        staleStartLock(env, info.name);
-        const keeper = runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
         );
+        staleStartLock(env, info.name);
+        const keeper = fakeKeeper(fake, info.name);
         // When: two Keepers start together, and the one that lost ends
         const first = yield* Effect.forkScoped(keeper);
         const second = yield* Effect.forkScoped(keeper);
@@ -807,18 +745,11 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given: a Sandbox, and a start lock whose pid is this process,
         // which started at another time than the owner did
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         const lock = join(env.runtime, `fake-${info.name}.start-lock`);
         mkdirSync(lock);
         writeFileSync(
@@ -827,15 +758,7 @@ describe("Keeper", () => {
         );
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         // When
-        yield* Effect.forkScoped(
-          runKeeper(`fake:${info.name}`).pipe(
-            Effect.provideService(
-              Providers,
-              new Map([["fake", providerEntry(fake)]]),
-            ),
-            Effect.provide(NodeContext.layer),
-          ),
-        );
+        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
         for (let i = 0; i < 20 && !existsSync(socket); i++) {
           yield* Effect.sleep("100 millis");
         }
@@ -849,30 +772,16 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a Sandbox, and the start lock of a Keeper that still runs
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(5),
-          maxLife: Duration.hours(1),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(5),
+        Duration.hours(1),
+      );
       const lock = join(env.runtime, `fake-${info.name}.start-lock`);
       mkdirSync(lock);
       writeFileSync(join(lock, "owner"), `${process.pid}\nlive\n\n`);
       // When
-      yield* runKeeper(`fake:${info.name}`).pipe(
-        Effect.provideService(
-          Providers,
-          new Map([["fake", providerEntry(fake)]]),
-        ),
-        Effect.provide(NodeContext.layer),
-        Effect.flip,
-      );
+      yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
       // Then
       expect(readFileSync(join(lock, "owner"), "utf8")).toBe(
         `${process.pid}\nlive\n\n`,
@@ -884,28 +793,13 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a Sandbox and its Keeper starting in this process
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(5),
-          maxLife: Duration.hours(1),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
-      const socket = join(env.runtime, `fake-${info.name}.sock`);
-      yield* Effect.forkScoped(
-        runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
-        ),
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(5),
+        Duration.hours(1),
       );
+      const socket = join(env.runtime, `fake-${info.name}.sock`);
+      yield* Effect.forkScoped(fakeKeeper(fake, info.name));
       // When: the socket shows up, the pid file is read at once
       let pid: number | undefined;
       for (let i = 0; i < 5000 && pid === undefined; i++) {
@@ -1497,21 +1391,7 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a helper call that runs for a minute through a warm Keeper
-      const keeper = yield* warmKeeper(env, { desktop: true });
-      yield* TestClock.adjust("10 minutes");
-      const caller = yield* Effect.fork(
-        runHelper(
-          keeper.id,
-          { feature: "desktop", paths: { linux: "sleep" } },
-          [nap],
-          {
-            outcome: "click",
-            limit: { _tag: "Act", name: "click", extra: Duration.zero },
-          },
-        ).pipe(Effect.provide(keeper.layers), Effect.flip),
-      );
-      yield* eventually(running(`sleep ${nap}`));
-      yield* sleepsNear(720_000);
+      const { caller } = yield* stalledDesktopCall(env, "click");
       // When: its time limit passes
       yield* TestClock.adjust("121 seconds");
       yield* Fiber.join(caller);
@@ -1526,22 +1406,11 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a helper call whose input is sent whole, then runs a minute
-        const keeper = yield* warmKeeper(env, { desktop: true });
-        yield* TestClock.adjust("10 minutes");
-        const caller = yield* Effect.fork(
-          runHelper(
-            keeper.id,
-            { feature: "desktop", paths: { linux: "sleep" } },
-            [nap],
-            {
-              outcome: "build",
-              stdin: Stream.make(new TextEncoder().encode("script\n")),
-              limit: { _tag: "Act", name: "build", extra: Duration.zero },
-            },
-          ).pipe(Effect.provide(keeper.layers), Effect.flip),
+        const { keeper, caller } = yield* stalledDesktopCall(
+          env,
+          "build",
+          Stream.make(new TextEncoder().encode("script\n")),
         );
-        yield* eventually(running(`sleep ${nap}`));
-        yield* sleepsNear(720_000);
         // When: its time limit passes
         yield* TestClock.adjust("121 seconds");
         yield* Fiber.join(caller);
@@ -1563,18 +1432,11 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a Provider whose exec fails with the command line in its text
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       const failing: Provider = {
         ...fake,
         connect: (ref) =>
@@ -1614,18 +1476,11 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Provider whose exec loses its link mid-command
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(15),
+          Duration.hours(3),
+        );
         const dropping: Provider = {
           ...fake,
           connect: (ref) =>
@@ -1690,18 +1545,11 @@ describe("Keeper", () => {
     events: ReadonlyArray<ExecEvent | "pause">,
   ) =>
     Effect.gen(function* () {
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       const scripted: Provider = {
         ...fake,
         connect: (ref) =>

@@ -17,6 +17,24 @@ import {
   testTerminalOutput,
 } from "./support/output.ts";
 
+// Runs a test on the real Progress writing to `output`, which the test reads
+// too, with only the config `pairs` when they are given.
+const withProgress =
+  <Out, OutError>(
+    output: Layer.Layer<Out, OutError>,
+    pairs?: ReadonlyArray<readonly [string, string]>,
+  ) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+    const provided = effect.pipe(
+      Effect.provide(Progress.Default.pipe(Layer.provideMerge(output))),
+    );
+    return pairs === undefined
+      ? provided
+      : provided.pipe(
+          Effect.withConfigProvider(ConfigProvider.fromMap(new Map(pairs))),
+        );
+  };
+
 describe("Progress", () => {
   afterEach(cleanupEnvs);
 
@@ -33,17 +51,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).at(-1)).toBe(
         "\r\u001b[2K",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          terminal,
-          Progress.Default.pipe(Layer.provide(terminal)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["NO_COLOR", "1"]])),
-      ),
-    );
+    }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
   });
 
   it.effect(
@@ -62,17 +70,7 @@ describe("Progress", () => {
         expect(chunks[0]).toBe("\r\u001b[2K⠋ booting  0s");
         expect(chunks.at(-1)).toBe("\r\u001b[2K✔ booting  40s\n");
         expect(chunks.some((chunk) => chunk.includes("still"))).toBe(false);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            terminal,
-            Progress.Default.pipe(Layer.provide(terminal)),
-          ),
-        ),
-        Effect.withConfigProvider(
-          ConfigProvider.fromMap(new Map([["NO_COLOR", "1"]])),
-        ),
-      );
+      }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
     },
   );
 
@@ -95,17 +93,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err))).toContain(
         "\r\u001b[2K! disk is slow\n\r\u001b[2K⠹ booting  1s",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          terminal,
-          Progress.Default.pipe(Layer.provide(terminal)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["NO_COLOR", "1"]])),
-      ),
-    );
+    }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
   });
 
   it.effect("a failed live step prints ✘", () => {
@@ -117,17 +105,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).at(-1)).toBe(
         "\r\u001b[2K✘ booting\n",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          terminal,
-          Progress.Default.pipe(Layer.provide(terminal)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["NO_COLOR", "1"]])),
-      ),
-    );
+    }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
   });
 
   it.effect("a live line wider than the terminal is cut with …", () => {
@@ -143,17 +121,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err))[0]).toBe(
         "\r\u001b[2K⠋ creating fak…  0s",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          terminal,
-          Progress.Default.pipe(Layer.provide(terminal)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["NO_COLOR", "1"]])),
-      ),
-    );
+    }).pipe(withProgress(terminal, [["NO_COLOR", "1"]]));
   });
 
   it.effect("a live line uses the current terminal width after a resize", () =>
@@ -176,14 +144,7 @@ describe("Progress", () => {
           "\r\u001b[2K⠙ creating fak…  0s",
         );
         yield* Fiber.interrupt(fiber);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            terminal,
-            Progress.Default.pipe(Layer.provide(terminal)),
-          ),
-        ),
-      );
+      }).pipe(withProgress(terminal));
     }).pipe(
       Effect.withConfigProvider(
         ConfigProvider.fromMap(new Map([["NO_COLOR", "1"]])),
@@ -199,17 +160,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
         "\u001b[2m  Snapshot saved, Fingerprint abc\u001b[0m\n",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["FORCE_COLOR", "1"]])),
-      ),
-    ),
+    }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
   );
 
   it.effect("with FORCE_COLOR=1 a hint prints dim with two spaces", () =>
@@ -220,17 +171,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
         "\u001b[2m  make one: proofbox create --os linux\u001b[0m\n",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["FORCE_COLOR", "1"]])),
-      ),
-    ),
+    }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
   );
 
   it.effect("with FORCE_COLOR=1 done prints a green ✔ and its text", () =>
@@ -241,17 +182,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
         "\u001b[32m✔\u001b[0m clicked 120,340\n",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["FORCE_COLOR", "1"]])),
-      ),
-    ),
+    }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
   );
 
   it.effect("without a terminal done and hint print nothing", () =>
@@ -263,15 +194,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
         "",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-      Effect.withConfigProvider(ConfigProvider.fromMap(new Map())),
-    ),
+    }).pipe(withProgress(testOutput, [])),
   );
 
   it.effect("with FORCE_COLOR=1 a warning prints a yellow !", () =>
@@ -282,17 +205,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
         "\u001b[33m!\u001b[0m disk is slow\n",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["FORCE_COLOR", "1"]])),
-      ),
-    ),
+    }).pipe(withProgress(testOutput, [["FORCE_COLOR", "1"]])),
   );
 
   it("with FORCE_COLOR=1 create prints a ✔ line per step", async () => {
@@ -324,20 +237,10 @@ describe("Progress", () => {
         "✘ booting\n",
       );
     }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(
-          new Map([
-            ["FORCE_COLOR", "1"],
-            ["NO_COLOR", "1"],
-          ]),
-        ),
-      ),
+      withProgress(testOutput, [
+        ["FORCE_COLOR", "1"],
+        ["NO_COLOR", "1"],
+      ]),
     ),
   );
 
@@ -356,20 +259,10 @@ describe("Progress", () => {
           "  still booting (15 s)\n  still booting (30 s)\n✔ booting  40s\n",
         );
       }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            testOutput,
-            Progress.Default.pipe(Layer.provide(testOutput)),
-          ),
-        ),
-        Effect.withConfigProvider(
-          ConfigProvider.fromMap(
-            new Map([
-              ["FORCE_COLOR", "1"],
-              ["NO_COLOR", "1"],
-            ]),
-          ),
-        ),
+        withProgress(testOutput, [
+          ["FORCE_COLOR", "1"],
+          ["NO_COLOR", "1"],
+        ]),
       ),
   );
 
@@ -400,20 +293,10 @@ describe("Progress", () => {
         "\u001b[32m✔\u001b[0m booting  \u001b[2m0s\u001b[0m\n",
       );
     }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(
-          new Map([
-            ["FORCE_COLOR", "1"],
-            ["NO_COLOR", ""],
-          ]),
-        ),
-      ),
+      withProgress(testOutput, [
+        ["FORCE_COLOR", "1"],
+        ["NO_COLOR", ""],
+      ]),
     ),
   );
 
@@ -430,17 +313,7 @@ describe("Progress", () => {
       expect(Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("")).toBe(
         "proofbox: booting\nproofbox: still booting (15 s)\nproofbox: still booting (30 s)\n",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          terminal,
-          Progress.Default.pipe(Layer.provide(terminal)),
-        ),
-      ),
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(new Map([["TERM", "dumb"]])),
-      ),
-    );
+    }).pipe(withProgress(terminal, [["TERM", "dumb"]]));
   });
 
   it.effect("a slow step prints a still line every 15 s", () =>
@@ -459,14 +332,7 @@ describe("Progress", () => {
       expect(err).toBe(
         "proofbox: booting\nproofbox: still booting (15 s)\nproofbox: still booting (30 s)\n",
       );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testOutput,
-          Progress.Default.pipe(Layer.provide(testOutput)),
-        ),
-      ),
-    ),
+    }).pipe(withProgress(testOutput)),
   );
 
   it("create prints progress lines on stderr and only the id on stdout", async () => {
