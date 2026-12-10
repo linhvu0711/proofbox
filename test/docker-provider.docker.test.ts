@@ -46,25 +46,21 @@ import {
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const waitUntil = async (
-  check: () => Promise<boolean>,
-  timeoutMs: number,
-): Promise<boolean> => {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (await check()) {
-      return true;
-    }
-    await sleep(500);
-  }
-  return false;
-};
-
 const containerExists = async (name: string): Promise<boolean> =>
   docker(["ps", "-a", "--format", "{{.Names}}"]).then((out) =>
     out.split("\n").includes(name),
+  );
+
+// Ends when the container stops. It runs with --rm, so one already gone
+// ends it too (P4).
+const gone = (name: string) =>
+  docker(["wait", name]).then(
+    () => undefined,
+    (error: unknown) => {
+      if (!String(error).includes("No such container")) {
+        throw error;
+      }
+    },
   );
 
 describe("Docker Provider", () => {
@@ -426,16 +422,17 @@ describe("Docker Provider", () => {
       env.runtime,
       `docker-${id.slice("docker:".length)}.pid`,
     );
-    expect(await waitUntil(async () => existsSync(pidPath), 10_000)).toBe(true);
+    expect(existsSync(pidPath)).toBe(true);
     // When: the Keeper dies without cleaning up
     const { pid } = Option.getOrThrow(
       parsePidFile(readFileSync(pidPath, "utf8")),
     );
     process.kill(pid, "SIGKILL");
     // Then: the in-container watchdog still kills the container
-    expect(
-      await waitUntil(async () => !(await containerExists(name)), 30_000),
-    ).toBe(true);
+    const started = performance.now();
+    await gone(name);
+    expect(performance.now() - started).toBeLessThan(30_000);
+    expect(await containerExists(name)).toBe(false);
   });
 
   it("each exec pushes the watchdog Deadline", async () => {
@@ -447,13 +444,16 @@ describe("Docker Provider", () => {
     for (let i = 0; i < 4; i++) {
       const ran = await runCli(env, ["exec", id, "--", "true"]);
       expect(ran.exitCode).toBe(0);
-      await sleep(2000);
+      // Real time: four execs 2 s apart outlast the 6 s idle, so only the
+      // pushes keep the Sandbox alive.
+      await new Promise((resolve) => setTimeout(resolve, 2000));
     }
     // Then: well past the first Deadline the Sandbox is alive, then dies
     expect(await containerExists(name)).toBe(true);
-    expect(
-      await waitUntil(async () => !(await containerExists(name)), 30_000),
-    ).toBe(true);
+    const started = performance.now();
+    await gone(name);
+    expect(performance.now() - started).toBeLessThan(30_000);
+    expect(await containerExists(name)).toBe(false);
   });
 
   it("the watchdog stops the container at the Max life", async () => {
@@ -464,14 +464,14 @@ describe("Docker Provider", () => {
     const ran = await runCli(env, ["exec", id, "--", "true"]);
     expect(ran.exitCode).toBe(0);
     // Then: the Max life still wins
-    expect(
-      await waitUntil(
-        async () => !(await containerExists(containerOf(id))),
-        30_000,
-      ),
-    ).toBe(true);
+    const started = performance.now();
+    await gone(containerOf(id));
+    expect(performance.now() - started).toBeLessThan(30_000);
+    expect(await containerExists(containerOf(id))).toBe(false);
   });
 
+  // Needs up to 5 min: create with Secrets, docker commit of the container,
+  // and a grep through the whole committed image.
   it("the Secrets live only in a tmpfs, and docker commit holds none", {
     timeout: 300_000,
   }, async () => {
