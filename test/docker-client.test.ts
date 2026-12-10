@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { Command, CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, ConfigProvider, Effect, Stream } from "effect";
+import { Chunk, Effect, Stream } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import {
   type DockerClient,
@@ -22,7 +22,28 @@ import {
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { cleanupEnvs, trackTempDir } from "./support/cli.ts";
-import { fakeSshMaster, openKeeperLink } from "./support/fake-ssh.ts";
+import {
+  type fakeSshMaster,
+  inSandbox,
+  openKeeperLink,
+  tempSshMaster,
+} from "./support/fake-ssh.ts";
+
+// A docker client over a Keeper link whose master dropped after its first
+// run, on `fake`'s ssh.
+const droppedLinkDocker = Effect.fn("dockerClient.droppedLinkDocker")(
+  function* (dir: string, fake: ReturnType<typeof fakeSshMaster>) {
+    const { link } = yield* openKeeperLink(fake, [
+      { id: "abc123def4567", labels: {} },
+    ]);
+    yield* link.run("true");
+    rmSync(join(dir, "alive"));
+    return makeDockerClient(
+      yield* CommandExecutor.CommandExecutor,
+      linkDockerHost(link),
+    );
+  },
+);
 
 // A host that answers every text call with `result`, and keeps the argv
 // of each call in `argvs`.
@@ -70,98 +91,56 @@ describe("Docker client over a Namespace link", () => {
   it.live(
     "a docker exec over a dropped Keeper link opens a new master first",
     () => {
-      const dir = mkdtempSync(join(tmpdir(), "proofbox-ssh-"));
-      trackTempDir(dir);
-      const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-      trackTempDir(runtime);
-      const fake = fakeSshMaster(dir);
-      return Effect.gen(function* () {
-        // Given: a Keeper link whose master dropped after its first run
-        const { link } = yield* openKeeperLink(fake, [
-          { id: "abc123def4567", labels: {} },
-        ]);
-        yield* link.run("true");
-        rmSync(join(dir, "alive"));
-        const docker = makeDockerClient(
-          yield* CommandExecutor.CommandExecutor,
-          linkDockerHost(link),
-        );
-        // When
-        const events = yield* Stream.runCollect(
-          docker.execStream("proofbox-abc123", ["true"], undefined, "root"),
-        );
-        // Then
-        expect({
-          masterStarts: fake.masterStarts(),
-          events: Chunk.toReadonlyArray(events).map((event) =>
-            event._tag === "Exit"
-              ? { _tag: event._tag, code: event.code }
-              : {
-                  _tag: event._tag,
-                  text: Buffer.from(event.bytes).toString("utf8"),
-                },
-          ),
-        }).toEqual({
-          masterStarts: 2,
-          events: [
-            { _tag: "Stdout", text: "ok\n" },
-            { _tag: "Exit", code: 0 },
-          ],
-        });
-      }).pipe(
-        Effect.scoped,
-        Effect.withConfigProvider(
-          ConfigProvider.fromMap(
-            new Map([
-              ["PROOFBOX_RUNTIME_DIR", runtime],
-              ["PROOFBOX_NS_LINK_WAIT", "0s"],
-            ]),
-          ),
-        ),
-        Effect.provide(NodeContext.layer),
+      return inSandbox(() =>
+        Effect.gen(function* () {
+          const { dir, fake } = yield* tempSshMaster();
+          // Given: a Keeper link whose master dropped after its first run
+          const docker = yield* droppedLinkDocker(dir, fake);
+          // When
+          const events = yield* Stream.runCollect(
+            docker.execStream("proofbox-abc123", ["true"], undefined, "root"),
+          );
+          // Then
+          expect({
+            masterStarts: fake.masterStarts(),
+            events: Chunk.toReadonlyArray(events).map((event) =>
+              event._tag === "Exit"
+                ? { _tag: event._tag, code: event.code }
+                : {
+                    _tag: event._tag,
+                    text: Buffer.from(event.bytes).toString("utf8"),
+                  },
+            ),
+          }).toEqual({
+            masterStarts: 2,
+            events: [
+              { _tag: "Stdout", text: "ok\n" },
+              { _tag: "Exit", code: 0 },
+            ],
+          });
+        }),
       );
     },
   );
 
   it.live("a build over a dropped Keeper link opens a new master first", () => {
-    const dir = mkdtempSync(join(tmpdir(), "proofbox-ssh-"));
-    trackTempDir(dir);
-    const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-    trackTempDir(runtime);
     const folder = mkdtempSync(join(tmpdir(), "proofbox-build-"));
     trackTempDir(folder);
     writeFileSync(join(folder, "Dockerfile"), "FROM scratch\n");
-    const fake = fakeSshMaster(dir);
-    return Effect.gen(function* () {
-      // Given: a Keeper link whose master dropped after its first run
-      const { link } = yield* openKeeperLink(fake, [
-        { id: "abc123def4567", labels: {} },
-      ]);
-      yield* link.run("true");
-      rmSync(join(dir, "alive"));
-      const docker = makeDockerClient(
-        yield* CommandExecutor.CommandExecutor,
-        linkDockerHost(link),
-      );
-      // When
-      yield* docker.build({
-        dir: folder,
-        tag: "proofbox-test:1",
-        buildArgs: {},
-      });
-      // Then
-      expect(fake.masterStarts()).toBe(2);
-    }).pipe(
-      Effect.scoped,
-      Effect.withConfigProvider(
-        ConfigProvider.fromMap(
-          new Map([
-            ["PROOFBOX_RUNTIME_DIR", runtime],
-            ["PROOFBOX_NS_LINK_WAIT", "0s"],
-          ]),
-        ),
-      ),
-      Effect.provide(NodeContext.layer),
+    return inSandbox(() =>
+      Effect.gen(function* () {
+        const { dir, fake } = yield* tempSshMaster();
+        // Given: a Keeper link whose master dropped after its first run
+        const docker = yield* droppedLinkDocker(dir, fake);
+        // When
+        yield* docker.build({
+          dir: folder,
+          tag: "proofbox-test:1",
+          buildArgs: {},
+        });
+        // Then
+        expect(fake.masterStarts()).toBe(2);
+      }),
     );
   });
 });

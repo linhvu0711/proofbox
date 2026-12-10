@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanupEnvs, makeEnv, runCli, trackTempDir } from "./support/cli.ts";
 import {
   type FakeNamespace,
+  type FakeNamespaceAnswer,
+  type FakeNamespaceCall,
   listsOneMac,
   startFakeNamespace,
 } from "./support/fake-namespace-api.ts";
@@ -32,6 +34,84 @@ const masterStarts = (log: string) =>
   readFileSync(log, "utf8")
     .split("\n")
     .filter((line) => line.startsWith("-M ")).length;
+
+// Namespace's answer to a list that finds the host.
+const FOUND: FakeNamespaceAnswer = {
+  json: { instances: [{ instanceId: "abc123def4567" }] },
+};
+
+// A Namespace that makes the host but never says it is ready: Wait calls
+// `onWait`, then never answers, and List gives `list` when set.
+const hangingCreate =
+  (
+    options: {
+      readonly list?: FakeNamespaceAnswer;
+      readonly onWait?: () => void;
+    } = {},
+  ) =>
+  (call: FakeNamespaceCall): FakeNamespaceAnswer => {
+    if (call.method === "CreateInstance") {
+      return { json: { metadata: { instanceId: "abc123def4567" } } };
+    }
+    if (call.method === "WaitInstanceSync") {
+      options.onWait?.();
+      return "hang";
+    }
+    if (call.method === "ListInstances" && options.list !== undefined) {
+      return options.list;
+    }
+    return { json: {} };
+  };
+
+// Namespace's GetSSHConfig answer for the Sandbox, with its gateway at
+// `endpoint`.
+const sshConfigJson = (endpoint: string): FakeNamespaceAnswer => ({
+  json: {
+    username: "abc123def4567",
+    endpoint,
+    sshPrivateKey: Buffer.from("key").toString("base64"),
+    sshHostKeys: [Buffer.from("host-key").toString("base64")],
+  },
+});
+
+// Runs exec on Sandbox ns:us:abc123def4567 against `ns`, with its sshd
+// host key pinned and a PATH that holds only a fake `ssh` when `sshSays`
+// is set: one that logs its argv to `log`, prints `sshSays`, and exits
+// 255. With no `sshSays` the PATH holds no ssh at all.
+const execOverSsh = async (
+  ns: FakeNamespace,
+  options: { readonly sshSays?: string; readonly linkWait?: string } = {},
+) => {
+  const binDir = mkdtempSync(join(tmpdir(), "proofbox-nossh-"));
+  trackTempDir(binDir);
+  const env = makeEnv();
+  writeFileSync(
+    join(env.runtime, "ns-us:abc123def4567.sshd-known-hosts"),
+    "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
+  );
+  const log = join(env.runtime, "ssh.log");
+  if (options.sshSays !== undefined) {
+    writeFileSync(
+      join(binDir, "ssh"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\necho "${options.sshSays}" >&2\nexit 255\n`,
+      { mode: 0o755 },
+    );
+  }
+  const result = await runCli(
+    env,
+    ["exec", "ns:us:abc123def4567", "--", "true"],
+    {
+      set: {
+        PATH: binDir,
+        ...(options.linkWait === undefined
+          ? {}
+          : { PROOFBOX_NS_LINK_WAIT: options.linkWait }),
+        ...nsEnv(ns),
+      },
+    },
+  );
+  return { result, log };
+};
 
 describe("Namespace errors", () => {
   const servers: Array<FakeNamespace> = [];
@@ -123,18 +203,7 @@ describe("Namespace errors", () => {
 
   it("a create that times out deletes the half-made host", async () => {
     // Given: create answers but wait never does; list finds the host
-    const ns = await fakeNamespace((call) => {
-      if (call.method === "CreateInstance") {
-        return { json: { metadata: { instanceId: "abc123def4567" } } };
-      }
-      if (call.method === "WaitInstanceSync") {
-        return "hang";
-      }
-      if (call.method === "ListInstances") {
-        return { json: { instances: [{ instanceId: "abc123def4567" }] } };
-      }
-      return { json: {} };
-    });
+    const ns = await fakeNamespace(hangingCreate({ list: FOUND }));
     const env = makeEnv();
     // When
     const result = await runCli(env, CREATE, {
@@ -159,18 +228,7 @@ describe("Namespace errors", () => {
 
   it("a bad prep timeout fails before Namespace makes a host", async () => {
     // Given: a Namespace that makes the host but never says it is ready
-    const ns = await fakeNamespace((call) => {
-      if (call.method === "CreateInstance") {
-        return { json: { metadata: { instanceId: "abc123def4567" } } };
-      }
-      if (call.method === "WaitInstanceSync") {
-        return "hang";
-      }
-      if (call.method === "ListInstances") {
-        return { json: { instances: [{ instanceId: "abc123def4567" }] } };
-      }
-      return { json: {} };
-    });
+    const ns = await fakeNamespace(hangingCreate({ list: FOUND }));
     const env = makeEnv();
     // When
     const runs = [];
@@ -248,19 +306,9 @@ describe("Namespace errors", () => {
     // Given: create answers; wait sends Ctrl-C and never answers; list
     // finds the host by its create token
     let interrupt = () => {};
-    const ns = await fakeNamespace((call) => {
-      if (call.method === "CreateInstance") {
-        return { json: { metadata: { instanceId: "abc123def4567" } } };
-      }
-      if (call.method === "WaitInstanceSync") {
-        interrupt();
-        return "hang";
-      }
-      if (call.method === "ListInstances") {
-        return { json: { instances: [{ instanceId: "abc123def4567" }] } };
-      }
-      return { json: {} };
-    });
+    const ns = await fakeNamespace(
+      hangingCreate({ list: FOUND, onWait: () => interrupt() }),
+    );
     const env = makeEnv();
     // When
     const result = await runCli(env, CREATE_MACOS, {
@@ -335,19 +383,12 @@ describe("Namespace errors", () => {
   it("Ctrl-C says to run list when the host cannot be deleted", async () => {
     // Given: as a Ctrl-C during the wait, but the sweep's list fails
     let interrupt = () => {};
-    const ns = await fakeNamespace((call) => {
-      if (call.method === "CreateInstance") {
-        return { json: { metadata: { instanceId: "abc123def4567" } } };
-      }
-      if (call.method === "WaitInstanceSync") {
-        interrupt();
-        return "hang";
-      }
-      if (call.method === "ListInstances") {
-        return { error: { code: "unavailable", message: "down" } };
-      }
-      return { json: {} };
-    });
+    const ns = await fakeNamespace(
+      hangingCreate({
+        list: { error: { code: "unavailable", message: "down" } },
+        onWait: () => interrupt(),
+      }),
+    );
     const env = makeEnv();
     // When
     const result = await runCli(env, CREATE_MACOS, {
@@ -425,15 +466,7 @@ describe("Namespace errors", () => {
 
   it("create --size 16x32 asks Namespace for a 16 CPU 32768 MB host", async () => {
     // Given: create answers but wait hangs, so the run ends fast
-    const ns = await fakeNamespace((call) => {
-      if (call.method === "CreateInstance") {
-        return { json: { metadata: { instanceId: "abc123def4567" } } };
-      }
-      if (call.method === "WaitInstanceSync") {
-        return "hang";
-      }
-      return { json: {} };
-    });
+    const ns = await fakeNamespace(hangingCreate());
     const env = makeEnv();
     // When
     await runCli(env, [...CREATE, "--size", "16x32"], {
@@ -483,34 +516,11 @@ describe("Namespace errors", () => {
     // Given: a PATH with no ssh; the Compute API answers GetSSHConfig
     const ns = await fakeNamespace((call) =>
       call.method === "GetSSHConfig"
-        ? {
-            json: {
-              username: "abc123def4567",
-              endpoint: "127.0.0.1",
-              sshPrivateKey: Buffer.from("key").toString("base64"),
-              sshHostKeys: [Buffer.from("host-key").toString("base64")],
-            },
-          }
+        ? sshConfigJson("127.0.0.1")
         : { json: {} },
     );
-    const binDir = mkdtempSync(join(tmpdir(), "proofbox-nossh-"));
-    trackTempDir(binDir);
-    const env = makeEnv();
-    writeFileSync(
-      join(env.runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
     // When
-    const result = await runCli(
-      env,
-      ["exec", "ns:us:abc123def4567", "--", "true"],
-      {
-        set: {
-          PATH: binDir,
-          ...nsEnv(ns),
-        },
-      },
-    );
+    const { result } = await execOverSsh(ns);
     // Then
     expect(result.stderr).toBe(
       "ssh is not installed; install an OpenSSH client\n",
@@ -553,24 +563,8 @@ describe("Namespace errors", () => {
           }
         : { json: {} },
     );
-    const binDir = mkdtempSync(join(tmpdir(), "proofbox-nossh-"));
-    trackTempDir(binDir);
-    const env = makeEnv();
-    writeFileSync(
-      join(env.runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
     // When
-    const result = await runCli(
-      env,
-      ["exec", "ns:us:abc123def4567", "--", "true"],
-      {
-        set: {
-          PATH: binDir,
-          ...nsEnv(ns),
-        },
-      },
-    );
+    const { result } = await execOverSsh(ns);
     // Then
     expect(result.stderr).toBe(
       "Provider namespace failed: could not get SSH access to Sandbox ns:us:abc123def4567 (ComputeService.GetSSHConfig failed: instance is not ready); try again in a minute\n",
@@ -583,44 +577,16 @@ describe("Namespace errors", () => {
     // answers GetSSHConfig and ListInstances
     const ns = await fakeNamespace((call) => {
       if (call.method === "GetSSHConfig") {
-        return {
-          json: {
-            username: "abc123def4567",
-            endpoint: "ssh.invalid",
-            sshPrivateKey: Buffer.from("key").toString("base64"),
-            sshHostKeys: [Buffer.from("host-key").toString("base64")],
-          },
-        };
+        return sshConfigJson("ssh.invalid");
       }
-      return call.method === "ListInstances"
-        ? { json: { instances: [{ instanceId: "abc123def4567" }] } }
-        : { json: {} };
+      return call.method === "ListInstances" ? FOUND : { json: {} };
     });
-    const env = makeEnv();
-    writeFileSync(
-      join(env.runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
-    const log = join(env.runtime, "ssh.log");
-    const binDir = mkdtempSync(join(tmpdir(), "proofbox-nossh-"));
-    trackTempDir(binDir);
-    writeFileSync(
-      join(binDir, "ssh"),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\necho "ssh: Could not resolve hostname ssh.invalid: Name or service not known" >&2\nexit 255\n`,
-      { mode: 0o755 },
-    );
     // When
-    const result = await runCli(
-      env,
-      ["exec", "ns:us:abc123def4567", "--", "true"],
-      {
-        set: {
-          PATH: binDir,
-          PROOFBOX_NS_LINK_WAIT: "0s",
-          ...nsEnv(ns),
-        },
-      },
-    );
+    const { result, log } = await execOverSsh(ns, {
+      sshSays:
+        "ssh: Could not resolve hostname ssh.invalid: Name or service not known",
+      linkWait: "0s",
+    });
     // Then: one try, since a 0s link wait makes the first failure final
     expect({
       stderr: result.stderr,
@@ -639,45 +605,16 @@ describe("Namespace errors", () => {
     // answers GetSSHConfig and ListInstances
     const ns = await fakeNamespace((call) => {
       if (call.method === "GetSSHConfig") {
-        return {
-          json: {
-            username: "abc123def4567",
-            endpoint: "ssh.invalid",
-            sshPrivateKey: Buffer.from("key").toString("base64"),
-            sshHostKeys: [Buffer.from("host-key").toString("base64")],
-          },
-        };
+        return sshConfigJson("ssh.invalid");
       }
-      return call.method === "ListInstances"
-        ? { json: { instances: [{ instanceId: "abc123def4567" }] } }
-        : { json: {} };
+      return call.method === "ListInstances" ? FOUND : { json: {} };
     });
-    const env = makeEnv();
-    writeFileSync(
-      join(env.runtime, "ns-us:abc123def4567.sshd-known-hosts"),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
-    const log = join(env.runtime, "ssh.log");
-    const binDir = mkdtempSync(join(tmpdir(), "proofbox-nossh-"));
-    trackTempDir(binDir);
-    writeFileSync(
-      join(binDir, "ssh"),
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\necho "Host key verification failed." >&2\nexit 255\n`,
-      { mode: 0o755 },
-    );
     // When: the link wait would allow retries, so a retried refusal shows
     // as more than one master start
-    const result = await runCli(
-      env,
-      ["exec", "ns:us:abc123def4567", "--", "true"],
-      {
-        set: {
-          PATH: binDir,
-          PROOFBOX_NS_LINK_WAIT: "2s",
-          ...nsEnv(ns),
-        },
-      },
-    );
+    const { result, log } = await execOverSsh(ns, {
+      sshSays: "Host key verification failed.",
+      linkWait: "2s",
+    });
     // Then
     expect({
       stderr: result.stderr,

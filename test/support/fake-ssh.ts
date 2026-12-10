@@ -1,9 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CommandExecutor } from "@effect/platform";
-import { Effect } from "effect";
+import { CommandExecutor, FileSystem } from "@effect/platform";
+import { NodeContext } from "@effect/platform-node";
+import { ConfigProvider, Effect, type Scope } from "effect";
 import { keeperPaths } from "../../src/keeper/paths.ts";
-import type { InstanceListed } from "../../src/namespace/namespace-api.ts";
+import type {
+  InstanceListed,
+  SshConfig,
+} from "../../src/namespace/namespace-api.ts";
 import { makeOpenLink } from "../../src/namespace/ssh-link.ts";
 import { fakeNamespaceApi } from "./namespace-api.ts";
 import { nodeFs } from "./node-fs.ts";
@@ -78,10 +82,73 @@ echo ok
   };
 };
 
-const PEM = Buffer.from(
+export const PEM = Buffer.from(
   "-----BEGIN OPENSSH PRIVATE KEY-----\nZm9v\n-----END OPENSSH PRIVATE KEY-----\n",
 );
-const HOST_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY=";
+export const HOST_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY=";
+
+// What GetSSHConfig answers for Sandbox ns:us:abc123def4567: its gateway
+// login, the PEM key, and the pinned host key.
+export const SANDBOX_SSH: SshConfig = {
+  username: "abc123def4567",
+  endpoint: "ssh.iad4.namespace.so",
+  privateKey: new Uint8Array(PEM),
+  hostKeys: [HOST_KEY],
+};
+
+// A Namespace API that answers GetSSHConfig with SANDBOX_SSH and lists
+// `instances`; every call goes in `calls`.
+export const sandboxApi = Effect.fn("fakeSsh.sandboxApi")(
+  (instances: ReadonlyArray<InstanceListed> = []) =>
+    fakeNamespaceApi({
+      instances,
+      answers: { sshConfig: () => Effect.succeed(SANDBOX_SSH) },
+    }),
+);
+
+// Runs `body` as proofbox runs a command: scoped, on Node, with a fresh
+// runtime folder the scope removes, and `config` on top.
+export const inRuntime = Effect.fn("fakeSsh.inRuntime")(
+  <A, E>(
+    body: (
+      runtime: string,
+    ) => Effect.Effect<A, E, Scope.Scope | NodeContext.NodeContext>,
+    config: Readonly<Record<string, string>> = {},
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const runtime = yield* fs.makeTempDirectoryScoped({
+        prefix: "proofbox-runtime-",
+      });
+      return yield* body(runtime).pipe(
+        Effect.withConfigProvider(
+          ConfigProvider.fromMap(
+            new Map([
+              ["PROOFBOX_RUNTIME_DIR", runtime],
+              ...Object.entries(config),
+            ]),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeContext.layer)),
+);
+
+// As inRuntime, with a link wait of 0 s, so the first failed link open is
+// final.
+export const inSandbox = Effect.fn("fakeSsh.inSandbox")(
+  <A, E>(
+    body: (
+      runtime: string,
+    ) => Effect.Effect<A, E, Scope.Scope | NodeContext.NodeContext>,
+  ) => inRuntime(body, { PROOFBOX_NS_LINK_WAIT: "0s" }),
+);
+
+// A fakeSshMaster in a folder the caller's scope removes.
+export const tempSshMaster = Effect.fn("fakeSsh.tempSshMaster")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "proofbox-ssh-" });
+  return { dir, fake: fakeSshMaster(dir) };
+});
 
 // A Keeper link on `fake`, over sshd as root, to Sandbox
 // ns:us:abc123def4567, with the Namespace list answering `listed`.
@@ -90,18 +157,7 @@ export const openKeeperLink = (
   listed: ReadonlyArray<InstanceListed>,
 ) =>
   Effect.gen(function* () {
-    const { api } = yield* fakeNamespaceApi({
-      instances: listed,
-      answers: {
-        sshConfig: () =>
-          Effect.succeed({
-            username: "abc123def4567",
-            endpoint: "ssh.iad4.namespace.so",
-            privateKey: new Uint8Array(PEM),
-            hostKeys: [HOST_KEY],
-          }),
-      },
-    });
+    const { api } = yield* sandboxApi(listed);
     const executor = yield* CommandExecutor.CommandExecutor;
     const paths = yield* keeperPaths({
       provider: "ns",
