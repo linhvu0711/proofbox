@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import { Config, Effect, Schema } from "effect";
-import { BadConfigError } from "./errors.ts";
+import { Config, Effect, ParseResult, Schema } from "effect";
+import { BadConfigError, notJson } from "./errors.ts";
 import { readOptionalFile } from "./optional-file.ts";
 import type { Os } from "./provider.ts";
 
@@ -11,9 +11,27 @@ const ConfigFile = Schema.Struct({
 
 export const DEFAULT_PROVIDER = "namespace";
 
-const KNOWN_KEYS = new Set(["linux", "macos"]);
-
 const providerReason = (os: Os) => `"${os}" must be a Provider name`;
+
+// Why the config file is bad, in the words the file had before it went
+// through one Schema: a value that is not an object is not JSON, the first
+// unknown key is named, and an array reads as a bad Provider name.
+const configReason = (error: ParseResult.ParseError, os: Os) => {
+  if (notJson(error)) {
+    return "not JSON";
+  }
+  const inner =
+    error.issue._tag === "Transformation" ? error.issue.issue : error.issue;
+  if (inner._tag === "Type" && !Array.isArray(inner.actual)) {
+    return "not JSON";
+  }
+  const unknown = ParseResult.ArrayFormatter.formatErrorSync(error).find(
+    (issue) => issue._tag === "Unexpected",
+  );
+  return unknown === undefined
+    ? providerReason(os)
+    : `unknown key "${String(unknown.path[0])}"`;
+};
 
 // The config file maps each OS to a Provider name; no file means namespace.
 export const providerForOs = Effect.fn("providerConfig.providerForOs")(
@@ -28,21 +46,10 @@ export const providerForOs = Effect.fn("providerConfig.providerForOs")(
     if (text === undefined) {
       return DEFAULT_PROVIDER;
     }
-    const json = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: () => bad("not JSON"),
-    });
-    if (typeof json !== "object" || json === null) {
-      return yield* bad("not JSON");
-    }
-    for (const key of Object.keys(json)) {
-      if (!KNOWN_KEYS.has(key)) {
-        return yield* bad(`unknown key "${key}"`);
-      }
-    }
-    const parsed = yield* Schema.decodeUnknown(ConfigFile, {
+    const parsed = yield* Schema.decodeUnknown(Schema.parseJson(ConfigFile), {
       onExcessProperty: "error",
-    })(json).pipe(Effect.mapError(() => bad(providerReason(os))));
+      errors: "all",
+    })(text).pipe(Effect.mapError((error) => bad(configReason(error, os))));
     return parsed[os] ?? DEFAULT_PROVIDER;
   },
 );
