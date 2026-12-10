@@ -126,6 +126,14 @@ export const envBody = (entries: ReadonlyArray<Secret>): string =>
     )
     .join("");
 
+// The names in a file envBody wrote, in file order. It reads only that
+// shape: a file a user wrote goes through parseEnvLines.
+export const envBodyNames = (text: string): ReadonlyArray<string> =>
+  text.split("\n").flatMap((line) => {
+    const name = /^export ([^=]*)=/.exec(line)?.[1];
+    return name !== undefined && NAME.test(name) ? [name] : [];
+  });
+
 export const sendSecrets = Effect.fn("secrets.sendSecrets")(function* (
   rawId: string,
   secrets: ReadonlyArray<Secret>,

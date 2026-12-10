@@ -15,8 +15,10 @@ import {
 import type { ChecksShell } from "../command-checks.ts";
 import { commandEvents } from "../command-events.ts";
 import {
+  deadlineSeconds,
   deadlineText,
   firstDeadline,
+  formatSpan,
   nextDeadline,
   parseDeadline,
 } from "../deadline.ts";
@@ -232,29 +234,27 @@ export const makeFakeProvider = (options: {
     ).pipe(
       Effect.mapError(() =>
         fail(
-          `idle must be a whole number of seconds above 0, got ${Duration.format(req.idle)}`,
+          `idle must be a whole number of seconds above 0, got ${formatSpan(req.idle)}`,
         ),
       ),
     );
     yield* fs
       .makeDirectory(root, { recursive: true })
       .pipe(Effect.mapError((error) => fail(causeText(error))));
-    let name: string | undefined;
-    for (let i = 0; i < 5 && name === undefined; i++) {
+    const name = yield* Effect.suspend(() => {
       const candidate = makeSandboxName();
-      const made = yield* fs.makeDirectory(join(root, candidate)).pipe(
-        Effect.as(true),
-        Effect.catchAll((error) =>
-          isSystemError(error, "AlreadyExists")
-            ? Effect.succeed(false)
-            : Effect.fail(fail(causeText(error))),
-        ),
-      );
-      if (made) name = candidate;
-    }
-    if (name === undefined) {
-      return yield* fail("could not make a Sandbox name after 5 tries");
-    }
+      return fs.makeDirectory(join(root, candidate)).pipe(Effect.as(candidate));
+    }).pipe(
+      Effect.retry({
+        while: (error) => isSystemError(error, "AlreadyExists"),
+        times: 4,
+      }),
+      Effect.mapError((error) =>
+        isSystemError(error, "AlreadyExists")
+          ? fail("could not make a Sandbox name after 5 tries")
+          : fail(causeText(error)),
+      ),
+    );
     const dir = join(root, name);
     const createdAt = yield* now;
     const maxLifeAt = new Date(
@@ -307,11 +307,9 @@ export const makeFakeProvider = (options: {
         Effect.provideService(FileSystem.FileSystem, fs),
       )).maxLife;
       yield* fs
-        .writeFileString(
-          maxLife,
-          String(Math.floor(maxLifeAt.getTime() / 1000)),
-          { mode: 0o600 },
-        )
+        .writeFileString(maxLife, String(deadlineSeconds(maxLifeAt)), {
+          mode: 0o600,
+        })
         .pipe(Effect.mapError((error) => fail(causeText(error))));
     }
     yield* Effect.all(

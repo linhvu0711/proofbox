@@ -5,7 +5,7 @@ import {
   type SandboxFiles,
   writeSandboxFile,
 } from "./sandbox-file.ts";
-import { envBody, parseEnvLines } from "./secrets.ts";
+import { envBody, envBodyNames, parseEnvLines } from "./secrets.ts";
 
 // The Setup script gets $PROOFBOX_ENV, an empty file it may add NAME=value
 // lines to, the way GitHub Actions gives a step $GITHUB_ENV.
@@ -69,9 +69,5 @@ export const setupEnvNames = Effect.fn("setupEnv.setupEnvNames")(function* (
       code: read.code,
     });
   }
-  return read.text
-    .split("\n")
-    .flatMap(
-      (line) => /^export ([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1] ?? [],
-    );
+  return envBodyNames(read.text);
 });

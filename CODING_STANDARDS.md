@@ -6,27 +6,27 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 
 ## One way for each job
 
-- Write a duration: a `Duration` value. Old way: duration strings such as `"100 millis"`, raw millisecond numbers (#312, #313).
-- Retry or repeat a step: `Effect.retry` or `Effect.repeat` with a `Schedule`. Old way: own loops (#312).
+- Write a duration: a `Duration` value. Old way: duration strings such as `"100 millis"`, raw millisecond numbers (#313).
+- Retry or repeat a step: `Effect.retry` or `Effect.repeat` with a `Schedule`.
 - Put a time limit on a call: `Effect.timeout` on an Effect, `withAnswerLimit` on a Keeper exec stream.
-- Show a duration as text: `formatSpan` for a flag value, `formatElapsed` for a time a person reads, tenths of a second in the Keeper log. Old way: `formatWait` (#312).
+- Show a duration as text: `formatSpan` for a flag value, `formatElapsed` for a time a person reads, tenths of a second in the Keeper log.
 - Turn a failure into reason text: `platformReason` for a `FileSystem` failure, which gives the Node text alone; `jsonReason` for a `Schema.parseJson` failure; `causeText` for any other failure.
 - Parse JSON in `src/`: `Schema.parseJson` with a schema, `Schema.Unknown` when a later step checks the value; `notJson` tells text that is not JSON from a value of the wrong shape.
 - Check data that crosses an edge (JSON on disk, a Keeper frame, CLI input): a `Schema`; `Schema.is` where the code only branches.
 - Handle one error type in a pipeline: `Effect.catchTag`. `Effect.catchIf` with `instanceof` only where the error type is open, with a comment that says so.
 - Test an error's type in a yes or no check, such as the `while` of a retry: `instanceof`.
 - Test a platform error's reason: `isSystemError` from `src/errors.ts`.
-- Build a file path: `node:path`, with `path.posix` for a path on the Sandbox. Old way: string templates (#312).
-- Read the current time: `Clock.currentTimeMillis`. Old way: `Date.now` (#312).
-- Write a date as epoch seconds: `deadlineSeconds` from `src/deadline.ts`. Old way: own copies (#312).
-- Cut text to a length: `Intl.Segmenter`. Old way: cuts by code point (#312).
-- Read an env file: `parseEnvLines` for a file a user wrote; `envBodyNames`, which #312 adds next to `envBody`, for a file proofbox wrote. Old way: the regex in `src/setup-env.ts` (#312).
-- Split a stream into lines: `Stream.splitLines`. Old way: an own decoder loop (#312).
+- Build a file path: `node:path`, with `path.posix` for a path on the Sandbox.
+- Read the current time: `Clock.currentTimeMillis`.
+- Write a date as epoch seconds: `deadlineSeconds` from `src/deadline.ts`.
+- Cut text to a length: `Intl.Segmenter`.
+- Read an env file: `parseEnvLines` for a file a user wrote; `envBodyNames`, next to `envBody`, for a file proofbox wrote.
+- Split a stream into lines: `Stream.splitLines`.
 - Read the exit code from a command's event stream: `collectEvents` in `src/command-events.ts`. Old way: own loops, `Chunk.findLast`, `.at(-1)`.
 - Parse command-line arguments: `@effect/cli` for the proofbox CLI; `process.argv` in the `-main.ts` entries and the `exec` fast path in `src/main.ts`.
 - Parse a whole-number argument: `Args.integer` when it is required; `Args.text` with the `Args.integer` Schema in `Args.mapEffect` when it is optional, so an unknown flag gets the unknown-argument error.
-- Make a unique temp file suffix: `randomUUID`. Old way: `randomBytes` hex (#312).
-- Tell whether a process is still the one proofbox started: a pid file that holds the pid and the start time, checked with `stillRuns`. A test with no pid finds a process with `pgrep -f`. Old way: the `ps` command-line check (#312).
+- Make a unique temp file suffix: `randomUUID`.
+- Tell whether a process is still the one proofbox started: a pid file that holds the pid and the start time, checked with `stillRuns`. A test with no pid finds a process with `pgrep -f`.
 - Make a test's temp folder: `scopedTempDir` in Effect tests, `trackTempDir` in plain tests, both from `test/support/cli.ts`. Not `FileSystem.makeTempDirectoryScoped`: it deletes once, and a Keeper log or Deadline push can land a file after the test. Old way: own `tempRoots` lists, `mkdtempSync` with no cleanup (#313, #314).
 - Fake the Namespace API in tests: the HTTP fake in `test/support/fake-namespace-api.ts` for tests that run the CLI; `fakeNamespaceApi` in `test/support/namespace-api.ts` for Effect tests. Old way: a fake written in the test file (#306, #307).
 - Read and write Keeper frames in tests: `readReplies` and `writeFrame`. A test that sends a malformed frame, or waits for the Keeper to close the socket, keeps its own socket code, with a comment that says why.

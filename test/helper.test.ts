@@ -134,7 +134,7 @@ describe("Helper call time limits", () => {
       );
       // Then
       expect(error.message).toBe(
-        `Sandbox ${sandbox.id} did not answer the screenshot in 2 min, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
+        `Sandbox ${sandbox.id} did not answer the screenshot in 2m, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
       );
     }),
   );
@@ -172,22 +172,31 @@ describe("Helper call time limits", () => {
         // When
         const printed = yield* sandbox.provide(
           Effect.gen(function* () {
-            const fiber = yield* Effect.fork(takeScreenshot(sandbox.id, out));
+            const fiber = yield* Effect.fork(
+              Effect.flip(takeScreenshot(sandbox.id, out)),
+            );
             yield* sleepsNear(120_000);
             yield* TestClock.adjust("121 seconds");
             yield* sleepsNear(240_000);
-            const printed = {
+            const beforeSecondEnds = yield* captured("err");
+            yield* TestClock.adjust("130 seconds");
+            const error = yield* Fiber.join(fiber);
+            return {
+              beforeSecondEnds,
               err: yield* captured("err"),
               out: yield* captured("out"),
+              error: error.message,
             };
-            yield* Fiber.interrupt(fiber);
-            return printed;
           }),
         );
         // Then
+        const retry =
+          "proofbox: the screenshot did not answer in 2m; trying once more\n";
         expect(printed).toEqual({
-          err: "proofbox: the screenshot did not answer in 2 min; trying once more\n",
+          beforeSecondEnds: retry,
+          err: retry,
           out: "",
+          error: `Sandbox ${sandbox.id} did not answer the screenshot in 2m, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
         });
       }),
   );
@@ -299,7 +308,7 @@ describe("Helper call time limits", () => {
         );
         // Then
         expect({ message: error.message, calls: sandbox.calls.exec }).toEqual({
-          message: `Sandbox ${sandbox.id} did not answer the ${name} in 2 min. The ${name} may have happened; take a screenshot to check before you try again. Keeper log: ${sandbox.log}`,
+          message: `Sandbox ${sandbox.id} did not answer the ${name} in 2m. The ${name} may have happened; take a screenshot to check before you try again. Keeper log: ${sandbox.log}`,
           calls: 1,
         });
       }),
@@ -372,7 +381,7 @@ describe("Helper call time limits", () => {
       // Then
       expect(error.message).toMatch(
         new RegExp(
-          `^Sandbox ${sandbox.id} did not answer the click in 2 min 1 s\\.`,
+          `^Sandbox ${sandbox.id} did not answer the click in 2m 1s\\.`,
         ),
       );
     }),
@@ -407,7 +416,7 @@ describe("Helper call time limits", () => {
       // Then
       expect(error.message).toMatch(
         new RegExp(
-          `^Sandbox ${sandbox.id} did not answer the drag in 2 min 25 s\\.`,
+          `^Sandbox ${sandbox.id} did not answer the drag in 2m 25s\\.`,
         ),
       );
     }),
@@ -437,9 +446,7 @@ describe("Helper call time limits", () => {
       );
       // Then
       expect(error.message).toMatch(
-        new RegExp(
-          `^Sandbox ${sandbox.id} did not answer the key in 2 min 5 s\\.`,
-        ),
+        new RegExp(`^Sandbox ${sandbox.id} did not answer the key in 2m 5s\\.`),
       );
     }),
   );
@@ -475,7 +482,7 @@ describe("Helper call time limits", () => {
         // Then
         expect(error.message).toMatch(
           new RegExp(
-            `^Sandbox ${sandbox.id} did not answer the scroll in 2 min 20 s\\.`,
+            `^Sandbox ${sandbox.id} did not answer the scroll in 2m 20s\\.`,
           ),
         );
       }),
@@ -507,7 +514,7 @@ describe("Helper call time limits", () => {
         // Then
         expect(error.message).toMatch(
           new RegExp(
-            `^Sandbox ${sandbox.id} did not answer the type in 2 min 7 s\\.`,
+            `^Sandbox ${sandbox.id} did not answer the type in 2m 6s\\.`,
           ),
         );
       }),
@@ -612,7 +619,7 @@ describe("Helper call time limits", () => {
       const { sandbox, error } = yield* stalledFetch(dest);
       // Then
       expect(error.message).toBe(
-        `Sandbox ${sandbox.id} sent no bytes of the Proof video for 2 min, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
+        `Sandbox ${sandbox.id} sent no bytes of the Proof video for 2m, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
       );
     }),
   );
@@ -647,7 +654,7 @@ describe("Helper call time limits", () => {
       );
       // Then
       expect(error.message).toBe(
-        `Sandbox ${sandbox.id} sent no bytes of the Proof video for 2 min, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
+        `Sandbox ${sandbox.id} sent no bytes of the Proof video for 2m, twice. Try again in a minute. Keeper log: ${sandbox.log}`,
       );
     }),
   );

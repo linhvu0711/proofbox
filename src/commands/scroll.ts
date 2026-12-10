@@ -3,6 +3,9 @@ import { BadStepsError } from "../errors.ts";
 import { runAction } from "../pixel.ts";
 import { Progress } from "../progress.ts";
 
+// The helper turns the wheel once per step, this many ms apart.
+const WHEEL_STEP_MS = 50;
+
 const BUTTONS = { up: "4", down: "5", left: "6", right: "7" } as const;
 
 const ScrollSteps = Schema.Number.pipe(Schema.int(), Schema.positive());
@@ -34,8 +37,8 @@ export const scrollAt = Effect.fn("scroll.scrollAt")(function* (options: {
       String(pace.settleMs),
       shot,
     ],
-    // The helper turns the wheel once per step, 50 ms apart.
-    extraMs: (pace) => pace.glideMs + options.steps * 50 + pace.settleMs,
+    extraMs: (pace) =>
+      pace.glideMs + options.steps * WHEEL_STEP_MS + pace.settleMs,
   });
   const progress = yield* Progress;
   yield* progress.done(

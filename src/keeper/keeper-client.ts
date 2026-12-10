@@ -1,4 +1,4 @@
-import { Command, FileSystem } from "@effect/platform";
+import { FileSystem } from "@effect/platform";
 import {
   Clock,
   Duration,
@@ -13,7 +13,6 @@ import {
   Stream,
 } from "effect";
 import { runCommand } from "../command-checks.ts";
-import { captureCommand } from "../command-events.ts";
 import {
   AnswerTimeoutError,
   KeeperLostError,
@@ -41,7 +40,12 @@ import {
 } from "../sandbox-id.ts";
 import { spawnDetached } from "../spawn-detached.ts";
 import { removeKeeperFiles } from "./lifecycle.ts";
-import { type KeeperPaths, keeperPathsOf } from "./paths.ts";
+import {
+  type KeeperPaths,
+  keeperPathsOf,
+  parsePidFile,
+  stillRuns,
+} from "./paths.ts";
 import {
   connectKeeper,
   encodeInput,
@@ -235,8 +239,8 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
               error.reason === "ENOENT" ||
               error.reason === "ECONNREFUSED" ||
               error.reason === stale,
-            schedule: Schedule.spaced("50 millis").pipe(
-              Schedule.upTo("10 seconds"),
+            schedule: Schedule.spaced(Duration.millis(50)).pipe(
+              Schedule.upTo(Duration.seconds(10)),
             ),
           }),
           Effect.tap((socket) => Effect.sync(() => socket.destroy())),
@@ -307,30 +311,26 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
         id: ResolvedSandboxId,
       ) {
         const paths = yield* keeperPathsOf(id);
-        const pidText = yield* fs
-          .readFileString(paths.pid)
-          .pipe(Effect.orElseSucceed(() => ""));
+        const owners = Option.toArray(
+          parsePidFile(
+            yield* fs
+              .readFileString(paths.pid)
+              .pipe(Effect.orElseSucceed(() => "")),
+          ),
+        );
+        // The early Keeper is the child this run spawned, so it has no
+        // start time to check.
         const earlyPid = HashMap.get(yield* Ref.get(early), paths.socket);
-        const pids = new Set([
-          Number.parseInt(pidText.trim(), 10),
-          ...Option.toArray(earlyPid),
-        ]);
-        for (const pid of pids) {
-          if (!Number.isFinite(pid)) {
-            continue;
-          }
-          // A stale pid file can name a reused, unrelated pid; only signal a
-          // process that still runs keeper-main.
-          const isKeeper = yield* captureCommand(
-            Command.make("ps", "-p", String(pid), "-o", "command="),
-          ).pipe(
-            Effect.map(
-              ({ exitCode, stdout }) =>
-                exitCode === 0 && stdout.includes("keeper-main"),
-            ),
-            Effect.orElseSucceed(() => false),
-          );
-          if (isKeeper) {
+        if (
+          Option.isSome(earlyPid) &&
+          !owners.some((owner) => owner.pid === earlyPid.value)
+        ) {
+          owners.push({ pid: earlyPid.value, started: "" });
+        }
+        for (const { pid, started } of owners) {
+          // A stale pid file can name a reused, unrelated pid; only signal
+          // the process that started when the file says.
+          if (yield* stillRuns(pid, started)) {
             // ESRCH and friends: Keeper already gone
             yield* Effect.try(() => process.kill(pid, "SIGTERM")).pipe(
               Effect.ignore,

@@ -1,26 +1,20 @@
 import { Effect } from "effect";
+import { cutText } from "./cut-text.ts";
 import { BadMarkError } from "./errors.ts";
 import { Progress } from "./progress.ts";
 
 // The most characters a mark keeps; a longer label is cut to this many.
 const MARK_MAX = 60;
 
-// Characters are code points. The cut never splits an emoji: one that would
-// cross the limit, such as a thumbs-up with a skin tone, is left out whole.
-// A first character that is itself over the limit, such as a letter with
-// many accents, is cut by code point, so the mark is never empty.
+// Characters are code points. The cut is cutText's, so it never splits an
+// emoji: one that would cross the limit, such as a thumbs-up with a skin
+// tone, is left out whole. A first character that is itself over the limit,
+// such as a letter with many accents, is cut by code point here, so the
+// mark is never empty.
 const cutLabel = (label: string): string => {
   const points = Array.from(label);
   if (points.length <= MARK_MAX) return label;
-  let kept = "";
-  let count = 0;
-  for (const { segment } of new Intl.Segmenter(undefined, {
-    granularity: "grapheme",
-  }).segment(label)) {
-    count += Array.from(segment).length;
-    if (count > MARK_MAX) break;
-    kept += segment;
-  }
+  const kept = cutText(label, MARK_MAX);
   return kept === "" ? points.slice(0, MARK_MAX).join("") : kept;
 };
 

@@ -1,5 +1,13 @@
 import { FileSystem } from "@effect/platform";
-import { Clock, Duration, Effect, Option, Schema } from "effect";
+import {
+  Clock,
+  Data,
+  Duration,
+  Effect,
+  Option,
+  Schedule,
+  Schema,
+} from "effect";
 import type { ChecksShell } from "../command-checks.ts";
 import {
   deadlineSeconds,
@@ -192,7 +200,7 @@ const writeDeadline = Effect.fn("dockerProvider.writeDeadline")(function* <E>(
     "-c",
     'tmp=/run/proofbox/.deadline.$$; printf "%s\n" "$1" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
     "sh",
-    String(Math.floor(deadline.getTime() / 1000)),
+    String(deadlineSeconds(deadline)),
   ]);
   if (written.exitCode !== 0) {
     // A container that went is gone, as a read of it says.
@@ -209,26 +217,36 @@ const writeDeadline = Effect.fn("dockerProvider.writeDeadline")(function* <E>(
   }
 });
 
+// Tells the retry in waitForDesktop to check again; never reaches the
+// Caller.
+// Tells the name retry in createWork to try another name; never reaches
+// the Caller.
+class NameClashError extends Data.TaggedError("NameClashError") {}
+
+class DesktopNotUpError extends Data.TaggedError("DesktopNotUpError") {}
+
 const waitForDesktop = Effect.fn("dockerProvider.waitForDesktop")(function* <E>(
   client: DockerClient<E>,
   brand: ProviderBrand,
   container: string,
 ) {
-  const cutoff = (yield* Clock.currentTimeMillis) + 30_000;
-  while (true) {
-    const result = yield* client.execText(container, "app", [
-      "xdpyinfo",
-      "-display",
-      ":99",
-    ]);
-    if (result.exitCode === 0) {
-      return;
-    }
-    if ((yield* Clock.currentTimeMillis) >= cutoff) {
-      return yield* failFor(brand)("desktop did not start in 30 s");
-    }
-    yield* Effect.sleep("200 millis");
-  }
+  yield* client
+    .execText(container, "app", ["xdpyinfo", "-display", ":99"])
+    .pipe(
+      Effect.filterOrFail(
+        (result) => result.exitCode === 0,
+        () => new DesktopNotUpError(),
+      ),
+      Effect.retry({
+        schedule: Schedule.spaced(Duration.millis(200)).pipe(
+          Schedule.upTo(Duration.seconds(30)),
+        ),
+        while: (error) => error instanceof DesktopNotUpError,
+      }),
+      Effect.catchTag("DesktopNotUpError", () =>
+        failFor(brand)("desktop did not start in 30 s"),
+      ),
+    );
 });
 
 export interface DockerSandboxOptions<E> {
@@ -274,9 +292,7 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
     idle: req.idle,
     maxLifeAt,
   });
-  let name: string | undefined;
-  const tries = req.name === undefined ? 5 : 1;
-  for (let i = 0; i < tries && name === undefined; i++) {
+  const tryName = Effect.gen(function* () {
     const candidate = req.name ?? makeSandboxName();
     const result = yield* client.run([
       "--rm",
@@ -316,24 +332,31 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       "--env",
       `PROOFBOX_DEADLINE=${deadlineSeconds(first)}`,
       "--env",
-      `PROOFBOX_MAX_LIFE_AT=${Math.floor(maxLifeAt.getTime() / 1000)}`,
+      `PROOFBOX_MAX_LIFE_AT=${deadlineSeconds(maxLifeAt)}`,
       ...(options.runArgs ?? []),
       tag,
     ]);
     if (result.exitCode === 0) {
-      name = candidate;
-    } else if (
+      return candidate;
+    }
+    if (
       req.name === undefined &&
       (result.stderr.includes("is already in use") ||
         result.stderr.includes("Conflict"))
     ) {
-    } else {
-      return yield* fail(`docker run failed: ${result.stderr.trim()}`);
+      return yield* new NameClashError();
     }
-  }
-  if (name === undefined) {
-    return yield* fail("could not make a Sandbox name after 5 tries");
-  }
+    return yield* fail(`docker run failed: ${result.stderr.trim()}`);
+  });
+  const name = yield* tryName.pipe(
+    Effect.retry({
+      while: (error) => error instanceof NameClashError,
+      times: req.name === undefined ? 4 : 0,
+    }),
+    Effect.catchTag("NameClashError", () =>
+      fail("could not make a Sandbox name after 5 tries"),
+    ),
+  );
   const container = containerOf(name);
   const sandboxId = brand.id(name);
   return yield* Effect.gen(function* () {

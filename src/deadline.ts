@@ -79,34 +79,31 @@ const spanPattern = (spec: SpanSpec): RegExp => {
   return new RegExp(`^(${number})(${units})$`);
 };
 
-export const parseSpan = Effect.fn("deadline.parseSpan")(
-  (
-    flag: string,
-    value: string,
-    spec: SpanSpec = IDLE_SPAN,
-  ): Effect.Effect<Duration.Duration, BadSpanError> => {
-    const match = spanPattern(spec).exec(value);
-    const unit = Schema.decodeUnknownOption(SpanUnit)(match?.[2]);
-    const millis =
-      match === null || Option.isNone(unit)
-        ? Number.NaN
-        : Number(match[1]) * UNIT_MILLIS[unit.value];
-    if (
-      !Number.isFinite(millis) ||
-      Number.isNaN(new Date(Date.now() + millis).getTime())
-    ) {
-      return Effect.fail(
-        new BadSpanError({
-          flag,
-          value,
-          units: spec.units,
-          example: spec.example,
-        }),
-      );
-    }
-    return Effect.succeed(Duration.millis(millis));
-  },
-);
+export const parseSpan = Effect.fn("deadline.parseSpan")(function* (
+  flag: string,
+  value: string,
+  spec: SpanSpec = IDLE_SPAN,
+) {
+  const match = spanPattern(spec).exec(value);
+  const unit = Schema.decodeUnknownOption(SpanUnit)(match?.[2]);
+  const millis =
+    match === null || Option.isNone(unit)
+      ? Number.NaN
+      : Number(match[1]) * UNIT_MILLIS[unit.value];
+  const now = yield* Clock.currentTimeMillis;
+  if (
+    !Number.isFinite(millis) ||
+    Number.isNaN(new Date(now + millis).getTime())
+  ) {
+    return yield* new BadSpanError({
+      flag,
+      value,
+      units: spec.units,
+      example: spec.example,
+    });
+  }
+  return Duration.millis(millis);
+});
 
 // The Deadline file holds whole epoch seconds and a newline, since the
 // Sandbox's own scripts read it too (images/linux/init.sh).
@@ -162,7 +159,7 @@ export const firstDeadline = (options: {
   });
 
 export const pushInterval = (idle: Duration.Duration): Duration.Duration =>
-  Duration.millis(Duration.toMillis(idle) / 3);
+  Duration.unsafeDivide(idle, 3);
 
 // The Deadline one push sets now: idle from now, capped at max life.
 export const pushedDeadline = Effect.fn("deadline.pushedDeadline")(

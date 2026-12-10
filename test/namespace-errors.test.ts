@@ -211,7 +211,7 @@ describe("Namespace errors", () => {
     });
     // Then
     expect(result.stderr).toBe(
-      "Namespace did not make the host in 1 s; deleted any half-made host. Try again\n",
+      "Namespace did not make the host in 1s; deleted any half-made host. Try again\n",
     );
     expect(result.exitCode).toBe(125);
     const sweep = ns.calls.find((call) => call.method === "ListInstances");
@@ -296,7 +296,7 @@ describe("Namespace errors", () => {
         .map((call) => [call.region, call.body]),
     }).toEqual({
       stderr:
-        "Namespace did not prepare the host in 1 s (stuck at: opening the link to the host); deleted the host. Try again\n",
+        "Namespace did not prepare the host in 1s (stuck at: opening the link to the host); deleted the host. Try again\n",
       exitCode: 125,
       destroyed: [["us", { instanceId: "abc123def4567" }]],
     });

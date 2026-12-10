@@ -1,7 +1,7 @@
 import type { PlatformError, SystemErrorReason } from "@effect/platform/Error";
 import { Data, type Duration, ParseResult } from "effect";
 import { formatMb } from "./format-bytes.ts";
-import { formatWait } from "./format-time.ts";
+import { formatElapsed } from "./format-time.ts";
 import type { Os } from "./provider.ts";
 
 // The text of a file failure for a ProviderError reason: the Node message,
@@ -579,7 +579,7 @@ export class AnswerTimeoutError extends Data.TaggedError("AnswerTimeoutError")<{
   readonly after: Duration.Duration;
 }> {
   get message() {
-    return `No answer in ${formatWait(this.after)}`;
+    return `No answer in ${formatElapsed(this.after)}`;
   }
 }
 

@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 import type { ChecksShell } from "../command-checks.ts";
@@ -42,8 +42,8 @@ export const MAC_WORK_DIR = "/Users/runner/work";
 // The Secrets folder is an hfs volume on RAM: a Secret never lands on the
 // Mac's disk.
 const MAC_SECRETS_DIR = "/var/run/proofbox-secrets";
-const LABELS = `${MAC_STATE_DIR}/labels.json`;
-const DEADLINE = `${MAC_STATE_DIR}/deadline`;
+const LABELS = posix.join(MAC_STATE_DIR, "labels.json");
+const DEADLINE = posix.join(MAC_STATE_DIR, "deadline");
 // Root's folder, not MAC_STATE_DIR: runner owns that one and could swap
 // the log for one with made-up kills.
 const MEMORY_KILLS = "/var/log/proofbox-memory-kills.log";
@@ -74,7 +74,7 @@ const makeMacFolders = Effect.fn("macHost.makeMacFolders")((link: Link) =>
   step(
     link,
     "making the proofbox folders",
-    `sudo -n mkdir -p ${MAC_STATE_DIR} ${MAC_STATE_DIR}/recordings /opt/proofbox/tools ${MAC_WORK_DIR} && sudo -n touch ${MAC_STATE_DIR}/action-log.jsonl && sudo -n chown -R runner:staff ${MAC_STATE_DIR} /opt/proofbox ${MAC_WORK_DIR}`,
+    `sudo -n mkdir -p ${MAC_STATE_DIR} ${posix.join(MAC_STATE_DIR, "recordings")} /opt/proofbox/tools ${MAC_WORK_DIR} && sudo -n touch ${posix.join(MAC_STATE_DIR, "action-log.jsonl")} && sudo -n chown -R runner:staff ${MAC_STATE_DIR} /opt/proofbox ${MAC_WORK_DIR}`,
   ),
 );
 
@@ -160,7 +160,7 @@ const installTools = Effect.fn("macHost.installTools")(function* (
       yield* step(
         link,
         `fetching ${tool.name}`,
-        `cd /tmp && rm -rf proofbox-tool && mkdir proofbox-tool && /opt/nsc/bin/nsc artifact cache-url ${shellJoin([tool.source.url])} --out proofbox-tool/archive.zip && unzip -o -q proofbox-tool/archive.zip -d proofbox-tool && mv proofbox-tool/${tool.name} ${shellJoin([tool.path])} && chmod 755 ${shellJoin([tool.path])}`,
+        `cd /tmp && rm -rf proofbox-tool && mkdir proofbox-tool && /opt/nsc/bin/nsc artifact cache-url ${shellJoin([tool.source.url])} --out proofbox-tool/archive.zip && unzip -o -q proofbox-tool/archive.zip -d proofbox-tool && mv ${posix.join("proofbox-tool", tool.name)} ${shellJoin([tool.path])} && chmod 755 ${shellJoin([tool.path])}`,
       );
     } else {
       yield* sendFile(link, join(MACOS_DIR, tool.source.file), tool.path, fs);
@@ -377,7 +377,7 @@ export const macKillCount = (log: string) =>
 // desktop session, through a login shell so PATH is the one ssh gives, in
 // the Work folder.
 const macChecks = (): ChecksShell => ({
-  push: `tmp=${MAC_STATE_DIR}/.deadline.$$; printf "%s\\n" "$d" > "$tmp" && mv "$tmp" ${DEADLINE}`,
+  push: `tmp=${posix.join(MAC_STATE_DIR, ".deadline.$$")}; printf "%s\\n" "$d" > "$tmp" && mv "$tmp" ${DEADLINE}`,
   kills: `ps -p "$(cat ${MEMORY_WATCH_PID} 2>/dev/null)" >/dev/null 2>&1 || ${startMemoryWatcher}; ${macKillCount(MEMORY_KILLS)}`,
   run: `sudo -n launchctl asuser 501 sudo -n -u runner -H /bin/zsh -lc ${shellJoin([`cd ${MAC_WORK_DIR} && exec "$@"`])} zsh "$@"`,
 });
@@ -576,7 +576,7 @@ const writeMacDeadline = Effect.fn("macHost.writeDeadline")(function* (
   seconds: number,
 ) {
   return yield* link.run(
-    `tmp=${MAC_STATE_DIR}/.deadline.$$; printf "%s\\n" "$(( $(date +%s) + ${seconds} ))" > "$tmp" && mv "$tmp" ${DEADLINE}`,
+    `tmp=${posix.join(MAC_STATE_DIR, ".deadline.$$")}; printf "%s\\n" "$(( $(date +%s) + ${seconds} ))" > "$tmp" && mv "$tmp" ${DEADLINE}`,
   );
 });
 

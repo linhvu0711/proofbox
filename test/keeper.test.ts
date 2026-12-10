@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { join } from "node:path";
+import { Command, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import {
@@ -18,6 +19,7 @@ import {
   ConfigProvider,
   Duration,
   Effect,
+  Exit,
   Fiber,
   Ref,
   Stream,
@@ -36,7 +38,7 @@ import { runHelper } from "../src/helper.ts";
 import { runKeeper } from "../src/keeper/keeper.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { keeperAnswers } from "../src/keeper/lifecycle.ts";
-import { keeperPaths } from "../src/keeper/paths.ts";
+import { keeperPaths, ownStart } from "../src/keeper/paths.ts";
 import {
   connectKeeper,
   encodeInput,
@@ -789,29 +791,38 @@ describe("Keeper", () => {
     }).pipe(runtimeConfig(env));
   });
 
-  it.scoped("the pid file names the Keeper once its socket exists", () => {
-    const env = makeEnv();
-    return Effect.gen(function* () {
-      // Given: a Sandbox and its Keeper starting in this process
-      const { fake, info } = yield* fakeSandbox(
-        env.root,
-        Duration.minutes(5),
-        Duration.hours(1),
-      );
-      const socket = join(env.runtime, `fake-${info.name}.sock`);
-      yield* Effect.forkScoped(fakeKeeper(fake, info.name));
-      // When: the socket shows up, the pid file is read at once
-      let pid: number | undefined;
-      for (let i = 0; i < 5000 && pid === undefined; i++) {
-        pid = yield* Effect.sync(() =>
-          existsSync(socket) ? keeperPid(env, info.name) : undefined,
+  it.scoped(
+    "the pid file names the Keeper and its start time once its socket exists",
+    () => {
+      const env = makeEnv();
+      return Effect.gen(function* () {
+        // Given: a Sandbox and its Keeper starting in this process
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
         );
-        yield* TestServices.provideLive(Effect.sleep("1 millis"));
-      }
-      // Then
-      expect(alive(pid ?? Number.NaN)).toBe(true);
-    }).pipe(runtimeConfig(env));
-  });
+        const socket = join(env.runtime, `fake-${info.name}.sock`);
+        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
+        // When: the socket shows up, the pid file is read at once
+        let text: string | undefined;
+        for (let i = 0; i < 5000 && text === undefined; i++) {
+          text = yield* Effect.sync(() =>
+            existsSync(socket)
+              ? readFileSync(join(env.runtime, `fake-${info.name}.pid`), "utf8")
+              : undefined,
+          );
+          yield* TestServices.provideLive(Effect.sleep("1 millis"));
+        }
+        // Then
+        const started = yield* ownStart.pipe(Effect.provide(NodeContext.layer));
+        expect({ text, known: started !== "" }).toEqual({
+          text: `${process.pid}\n${started}\n`,
+          known: true,
+        });
+      }).pipe(runtimeConfig(env));
+    },
+  );
 
   it.scoped(
     "a command through a warm Keeper asks the Provider nothing from the CLI",
@@ -1308,14 +1319,15 @@ describe("Keeper", () => {
     () => {
       const env = makeEnv();
       return Effect.gen(function* () {
-        // Given: a pid file that names a process other than a Keeper
+        // Given: a pid file that names a running process with a start time
+        // it never had
         const sandbox = yield* coldSandbox(env);
         const child = spawn("sleep", ["30"]);
         yield* Effect.addFinalizer(() => Effect.sync(() => child.kill()));
         const pid = yield* Effect.orDie(Effect.fromNullable(child.pid));
         const pidFile = join(env.runtime, `fake-${sandbox.name}.pid`);
         const socketFile = join(env.runtime, `fake-${sandbox.name}.sock`);
-        writeFileSync(pidFile, `${pid}\n`);
+        writeFileSync(pidFile, `${pid}\nThu Jan  1 00:00:00 1970\n`);
         writeFileSync(socketFile, "");
         // When
         yield* Effect.flatMap(KeeperClient, (client) =>
@@ -1330,6 +1342,36 @@ describe("Keeper", () => {
       }).pipe(runtimeConfig(env));
     },
   );
+
+  it.scoped("stop ends the process a pid file with no start line names", () => {
+    const env = makeEnv();
+    return Effect.gen(function* () {
+      // Given: a pid file an older proofbox wrote, with no start line,
+      // that names a running process; it outlives the test's time limit
+      // unless stop ends it
+      const sandbox = yield* coldSandbox(env);
+      const result = yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const child = yield* Command.start(Command.make("sleep", "120"));
+        const pidFile = join(env.runtime, `fake-${sandbox.name}.pid`);
+        const socketFile = join(env.runtime, `fake-${sandbox.name}.sock`);
+        yield* fs.writeFileString(pidFile, `${child.pid}\n`);
+        yield* fs.writeFileString(socketFile, "");
+        // When
+        yield* Effect.flatMap(KeeperClient, (client) =>
+          client.stop(sandbox.id),
+        );
+        const exited = Exit.isExit(yield* Effect.exit(child.exitCode));
+        return {
+          exited,
+          pid: yield* fs.exists(pidFile),
+          socket: yield* fs.exists(socketFile),
+        };
+      }).pipe(Effect.provide(sandbox.layers));
+      // Then
+      expect(result).toEqual({ exited: true, pid: false, socket: false });
+    }).pipe(runtimeConfig(env));
+  });
 
   it.scoped(
     "a Pixel helper through a warm Keeper asks the Provider nothing from the CLI",

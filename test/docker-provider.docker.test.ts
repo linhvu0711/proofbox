@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import {
@@ -25,6 +25,7 @@ import {
 } from "../src/docker/docker-client.ts";
 import { makeDockerProvider } from "../src/docker/docker-provider.ts";
 import { ToolBundleHashError } from "../src/errors.ts";
+import { parsePidFile } from "../src/keeper/paths.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import {
   type CliEnv,
@@ -436,7 +437,9 @@ describe("Docker Provider", () => {
     );
     expect(await waitUntil(async () => existsSync(pidPath), 10_000)).toBe(true);
     // When: the Keeper dies without cleaning up
-    const pid = Number(readFileSync(pidPath, "utf8").trim());
+    const { pid } = Option.getOrThrow(
+      parsePidFile(readFileSync(pidPath, "utf8")),
+    );
     process.kill(pid, "SIGKILL");
     // Then: the in-container watchdog still kills the container
     expect(

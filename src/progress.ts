@@ -3,6 +3,9 @@ import { CliOutput } from "./cli-output.ts";
 import { formatElapsed } from "./format-time.ts";
 import { Style } from "./style.ts";
 
+const FRAME = Duration.millis(80);
+const STILL_EVERY = Duration.seconds(15);
+
 export class Progress extends Effect.Service<Progress>()("proofbox/Progress", {
   dependencies: [Style.Default],
   effect: Effect.gen(function* () {
@@ -17,7 +20,8 @@ export class Progress extends Effect.Service<Progress>()("proofbox/Progress", {
       Effect.gen(function* () {
         const ms = (yield* Clock.currentTimeMillis) - step.started;
         const time = formatElapsed(Duration.millis(ms));
-        const frame = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(ms / 80) % 10] ?? "⠋";
+        const frame =
+          "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(ms / Duration.toMillis(FRAME)) % 10] ?? "⠋";
         const columns = yield* style.columns;
         const label = style.cut(step.label, columns - 1 - 4 - time.length);
         return `${style.paint("spin", frame)} ${label}  ${style.paint("dim", time)}`;
@@ -51,9 +55,11 @@ export class Progress extends Effect.Service<Progress>()("proofbox/Progress", {
       }
       if (!style.look) yield* output.err(`proofbox: ${label}\n`);
       const seconds = yield* Ref.make(0);
-      const heartbeat = Effect.forever(
-        Effect.sleep("15 seconds").pipe(
-          Effect.zipRight(Ref.updateAndGet(seconds, (n) => n + 15)),
+      const heartbeat = Effect.schedule(
+        Ref.updateAndGet(
+          seconds,
+          (n) => n + Duration.toSeconds(STILL_EVERY),
+        ).pipe(
           Effect.flatMap((n) =>
             output.err(
               style.look
@@ -62,19 +68,14 @@ export class Progress extends Effect.Service<Progress>()("proofbox/Progress", {
             ),
           ),
         ),
+        Schedule.spaced(STILL_EVERY),
       );
       return yield* effect.pipe(
         Effect.raceFirst(
-          style.live
-            ? Effect.sleep("80 millis").pipe(
-                Effect.zipRight(
-                  draw.pipe(
-                    Effect.repeat(Schedule.spaced("80 millis")),
-                    Effect.forever,
-                  ),
-                ),
-              )
-            : heartbeat,
+          (style.live
+            ? Effect.schedule(draw, Schedule.spaced(FRAME))
+            : heartbeat
+          ).pipe(Effect.zipRight(Effect.never)),
         ),
         Effect.onExit((exit) =>
           writes.withPermits(1)(

@@ -8,13 +8,17 @@ import {
   Either,
   Option,
   Schedule,
-  Schema,
 } from "effect";
 import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
-import { ownStart, runtimeDir, stillRuns } from "./keeper/paths.ts";
 import {
-  type LoginsFile,
+  ownStart,
+  parsePidFile,
+  pidFileText,
+  runtimeDir,
+  stillRuns,
+} from "./keeper/paths.ts";
+import {
   readLogins,
   rewriteLogins,
   withLoginsLock,
@@ -22,8 +26,6 @@ import {
 import { envToken, envTokenName } from "./login/provider-login.ts";
 import type { Provider } from "./provider.ts";
 import { formatSandboxId } from "./sandbox-id.ts";
-
-const PidText = Schema.String.pipe(Schema.pattern(/^\d+$/));
 
 const runtimeEntries = Effect.fn("localSandboxes.runtimeEntries")(function* (
   prefix: string,
@@ -83,7 +85,7 @@ const markCreate = Effect.fn("localSandboxes.markCreate")(function* (
   const started = yield* ownStart;
   const fs = yield* FileSystem.FileSystem;
   yield* fs
-    .writeFileString(path, `${process.pid}\n${started}\n`, { mode: 0o600 })
+    .writeFileString(path, pidFileText(process.pid, started), { mode: 0o600 })
     .pipe(
       Effect.mapError(
         (error) =>
@@ -131,13 +133,13 @@ const liveCreates = Effect.fn("localSandboxes.liveCreates")(function* (
   }
   const live: Array<string> = [];
   for (const mark of marks) {
-    const [pid = "", started = ""] = mark.text.split("\n");
-    if (!Schema.is(PidText)(pid)) {
+    const owner = parsePidFile(mark.text);
+    if (Option.isNone(owner)) {
       continue;
     }
     // With no start time to compare, a process id this user runs counts:
     // logout would rather wait than miss a host.
-    if (yield* stillRuns(Number(pid), started)) {
+    if (yield* stillRuns(owner.value.pid, owner.value.started)) {
       live.push(mark.name);
     }
   }
@@ -304,27 +306,28 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
   // The last look for running creates and the login's removal share the
   // logins lock with each create's mark: a create that marked itself in
   // the meantime sends logout back to wait for it.
-  let before: Option.Option<LoginsFile> = Option.none();
-  while (Option.isNone(before)) {
-    yield* sweep;
-    before = yield* withLoginsLock(
-      Effect.gen(function* () {
-        const running = yield* liveCreates(provider.idPrefix).pipe(
-          Effect.orElseSucceed(() => []),
-        );
-        if (running.length > 0) {
-          return Option.none();
-        }
-        return Option.some(
-          yield* rewriteLogins((saved) => {
-            const rest = { ...saved };
-            delete rest[provider.name];
-            return rest;
-          }),
-        );
-      }),
-    );
-  }
+  const before = yield* sweep.pipe(
+    Effect.zipRight(
+      withLoginsLock(
+        Effect.gen(function* () {
+          const running = yield* liveCreates(provider.idPrefix).pipe(
+            Effect.orElseSucceed(() => []),
+          );
+          if (running.length > 0) {
+            return Option.none();
+          }
+          return Option.some(
+            yield* rewriteLogins((saved) => {
+              const rest = { ...saved };
+              delete rest[provider.name];
+              return rest;
+            }),
+          );
+        }),
+      ),
+    ),
+    Effect.repeat({ until: (result) => Option.isSome(result) }),
+  );
   if (before.value[provider.name] === undefined) {
     return { _tag: "NoLogin" } as const satisfies LogoutResult;
   }

@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command, FileSystem } from "@effect/platform";
-import { Config, Effect } from "effect";
+import { Config, Effect, Option, Schema } from "effect";
 import { captureCommand } from "../command-events.ts";
 import {
   causeText,
@@ -108,7 +108,7 @@ type ProcessStart =
 const startOf = Effect.fn("paths.startOf")(function* (pid: number) {
   if (process.platform === "linux") {
     const fs = yield* FileSystem.FileSystem;
-    return yield* fs.readFileString(`/proc/${pid}/stat`).pipe(
+    return yield* fs.readFileString(join("/proc", String(pid), "stat")).pipe(
       Effect.map((stat): ProcessStart => {
         // Field 22, counted past the parenthesized name, which may
         // hold spaces.
@@ -152,6 +152,25 @@ const runsAsMe = (pid: number) => {
   } catch {
     return false;
   }
+};
+
+const PidText = Schema.String.pipe(Schema.pattern(/^\d+$/));
+
+// A pid file, such as the Keeper's or a create mark: the pid and the
+// process's start time as `ownStart` gives it, a line each.
+export const pidFileText = (pid: number, started: string): string =>
+  `${pid}\n${started}\n`;
+
+// The pid and start time a pid file holds; none when its first line is no
+// pid. A file with no start line, as an older proofbox wrote, reads as an
+// empty start time.
+export const parsePidFile = (
+  text: string,
+): Option.Option<{ readonly pid: number; readonly started: string }> => {
+  const [pid = "", started = ""] = text.split("\n");
+  return Schema.is(PidText)(pid)
+    ? Option.some({ pid: Number(pid), started })
+    : Option.none();
 };
 
 // This process's start time, as `stillRuns` compares it; empty when it

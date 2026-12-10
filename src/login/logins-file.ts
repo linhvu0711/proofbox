@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { Config, Duration, Effect, Schema } from "effect";
@@ -62,7 +62,7 @@ const saveLogins = Effect.fn("loginsFile.saveLogins")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* loginsPath;
-  const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const temp = `${path}.${randomUUID()}.tmp`;
   yield* Effect.gen(function* () {
     yield* fs.writeFileString(
       temp,

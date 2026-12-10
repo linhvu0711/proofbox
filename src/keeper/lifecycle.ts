@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   createConnection,
   createServer,
@@ -9,7 +9,12 @@ import { FileSystem } from "@effect/platform";
 import { Effect } from "effect";
 import { causeText, ProviderError, platformReason } from "../errors.ts";
 import type { ResolvedSandboxId } from "../sandbox-id.ts";
-import { type KeeperPaths, keeperPathsOf } from "./paths.ts";
+import {
+  type KeeperPaths,
+  keeperPathsOf,
+  ownStart,
+  pidFileText,
+} from "./paths.ts";
 import { withStartLock } from "./start-lock.ts";
 
 export const removeKeeperFiles = Effect.fn("lifecycle.removeKeeperFiles")(
@@ -62,9 +67,10 @@ export const holdKeeper = Effect.fn("lifecycle.holdKeeper")(function* (
       yield* Effect.ignore(fs.remove(paths.socket, { force: true }));
       // Write a unique temp file and rename it over the pid file, so a
       // reader never sees it empty.
-      const temp = `${paths.pid}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      const temp = `${paths.pid}.${randomUUID()}.tmp`;
+      const started = yield* ownStart;
       yield* Effect.acquireRelease(
-        fs.writeFileString(temp, `${process.pid}\n`).pipe(
+        fs.writeFileString(temp, pidFileText(process.pid, started)).pipe(
           Effect.zipRight(fs.rename(temp, paths.pid)),
           Effect.tapError(() =>
             Effect.ignore(fs.remove(temp, { force: true })),

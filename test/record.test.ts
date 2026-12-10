@@ -973,7 +973,7 @@ describe("Recording and the Proof video", () => {
             // Then
             expect(
               error.message.startsWith(
-                `Sandbox ${id} did not answer the record stop in 7 min.`,
+                `Sandbox ${id} did not answer the record stop in 7m.`,
               ),
             ).toBe(true);
           }).pipe(

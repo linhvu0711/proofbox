@@ -86,4 +86,33 @@ describe("Setup script", () => {
         });
       }),
   );
+
+  it.effect(
+    "a Setup script line with no line end keeps its first 65,536 characters",
+    () =>
+      Effect.gen(function* () {
+        // Given: a Setup script that prints b, then 70,000 a's with no line
+        // end, then exits 3
+        const deletes = yield* Ref.make(0);
+        const work = makeGitFolder({ committed: { "a.txt": "a\n" } });
+        const script = join(tempDir("proofbox-setup-"), "setup.sh");
+        writeFileSync(
+          script,
+          "#!/bin/sh\nprintf b\nhead -c 70000 /dev/zero | tr '\\0' a\nexit 3\n",
+        );
+        // When
+        const stderr = yield* Effect.gen(function* () {
+          yield* createSandbox({
+            os: "linux",
+            provider: "fake",
+            work,
+            setup: script,
+          }).pipe(Effect.flip);
+          const output = yield* CapturedOutput;
+          return Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+        }).pipe(Effect.provide(layers(deletes)));
+        // Then
+        expect(stderr).toBe(`b${"a".repeat(65_535)}\n`);
+      }),
+  );
 });
