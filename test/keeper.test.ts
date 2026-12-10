@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection, createServer, type Server } from "node:net";
+import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
@@ -37,6 +37,13 @@ import { runKeeper } from "../src/keeper/keeper.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { keeperAnswers } from "../src/keeper/lifecycle.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
+import {
+  connectKeeper,
+  encodeInput,
+  encodeRequest,
+  readReplies,
+  writeFrame,
+} from "../src/keeper/protocol.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
@@ -251,6 +258,8 @@ const closingKeeper = (name: string, reply?: string) =>
             if (reply === undefined) {
               client.destroy();
             } else {
+              // The fake Keeper sends each reply as given, malformed ones
+              // too (closingKeeper's callers send "not json").
               client.end(`${reply}\n`);
             }
           });
@@ -308,6 +317,17 @@ const stalledDesktopCall = Effect.fn("keeperTest.stalledDesktopCall")(
     return { keeper, caller };
   },
 );
+
+// A fake Sandbox made through the CLI, and a socket open to its Keeper.
+const openKeeperSocket = Effect.fn("keeperTest.openKeeperSocket")(function* () {
+  const env = makeEnv();
+  const id = yield* Effect.tryPromise(() => makeSandbox(env, "fake"));
+  const socket = yield* connectKeeper(
+    join(env.runtime, `fake-${id.slice("fake:".length)}.sock`),
+    "fake",
+  );
+  return { env, id, socket };
+});
 
 describe("Keeper", () => {
   afterEach(cleanupEnvs);
@@ -472,159 +492,124 @@ describe("Keeper", () => {
     expect(existsSync(join(env.runtime, `fake-${name}.pid`))).toBe(false);
   });
 
-  it("an exec that exits before its input ends does not break the Keeper", async () => {
-    // Given
-    const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
-    const name = id.slice("fake:".length);
-    const socketPath = join(env.runtime, `fake-${name}.sock`);
-    const socket = createConnection({ path: socketPath });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    // When: `true` exits at once while the Caller keeps writing input
-    socket.write(`${JSON.stringify({ exec: ["true"], stdin: true })}\n`);
-    await sleep(500);
-    let writeError: Error | undefined;
-    socket.on("error", (error) => {
-      writeError = error;
-    });
-    socket.write(
-      `${JSON.stringify({ in: Buffer.from("leftover").toString("base64") })}\n`,
-      (error) => {
-        writeError = error ?? writeError;
-      },
-    );
-    socket.write(`${JSON.stringify({ end: true })}\n`);
-    const replies: Array<unknown> = [];
-    await new Promise<void>((resolve) => {
-      let pending = "";
-      socket.on("data", (chunk) => {
-        pending += chunk.toString("utf8");
-        let newline = pending.indexOf("\n");
-        while (newline !== -1) {
-          replies.push(JSON.parse(pending.slice(0, newline)));
-          pending = pending.slice(newline + 1);
-          newline = pending.indexOf("\n");
+  it.live(
+    "an exec that exits before its input ends does not break the Keeper",
+    () =>
+      Effect.gen(function* () {
+        // Given
+        const { env, id, socket } = yield* openKeeperSocket();
+        // When: `true` exits at once while the Caller keeps writing input;
+        // a write that fails, as on EPIPE, fails the test
+        yield* writeFrame(
+          socket,
+          "fake",
+          encodeRequest({ exec: ["true"], stdin: true }),
+        );
+        yield* Effect.sleep(Duration.millis(500));
+        yield* writeFrame(
+          socket,
+          "fake",
+          encodeInput({ in: Buffer.from("leftover").toString("base64") }),
+        );
+        yield* writeFrame(socket, "fake", encodeInput({ end: true }));
+        const replies = Chunk.toReadonlyArray(
+          yield* Stream.runCollect(readReplies(socket, "fake")),
+        );
+        // Then: the exit frame came back, and the Keeper still serves
+        yield* Effect.sleep(Duration.millis(200));
+        expect(replies).toEqual([{ exit: 0, kills: [0, 0] }]);
+        const again = yield* Effect.promise(() =>
+          runCli(env, ["exec", id, "--", "echo", "still"]),
+        );
+        expect(again.stdout).toBe("still\n");
+        expect(again.exitCode).toBe(0);
+      }),
+  );
+
+  it.live("a request the Keeper cannot read gets a bad request answer", () =>
+    Effect.gen(function* () {
+      // Given
+      const { socket } = yield* openKeeperSocket();
+      // When: the first line is not a request. A malformed frame, so
+      // writeFrame cannot send it.
+      socket.write("not json\n");
+      const replies = Chunk.toReadonlyArray(
+        yield* Stream.runCollect(readReplies(socket, "fake")),
+      );
+      // Then
+      expect(replies).toEqual([{ fail: "bad request" }]);
+    }),
+  );
+
+  it.live(
+    "an exec that exits with a full input Mailbox still drains the client's writes",
+    () =>
+      Effect.gen(function* () {
+        // Given
+        const { env, id, socket } = yield* openKeeperSocket();
+        // readReplies stops at the exit frame and closes the socket itself;
+        // this test checks that the Keeper closes it once the end marker
+        // lands, so it counts the lines and waits for the close.
+        let lines = 0;
+        let closed = false;
+        socket.on("data", (data) => {
+          lines += data.toString("utf8").split("\n").length - 1;
+        });
+        socket.on("close", () => {
+          closed = true;
+        });
+        // When: the command sleeps 0.2s; the Caller pushes more input than
+        // the Mailbox (16) and the process pipe can hold, so an offer is
+        // parked when the exec exits; then the end marker follows
+        const chunk = Buffer.alloc(8192, 0x61).toString("base64");
+        yield* Effect.fork(
+          Effect.forEach(
+            [
+              encodeRequest({ exec: ["sh", "-c", "sleep 0.2"], stdin: true }),
+              ...Array.from({ length: 40 }, () => encodeInput({ in: chunk })),
+              encodeInput({ end: true }),
+            ],
+            (frame) => writeFrame(socket, "fake", frame),
+          ),
+        );
+        // Then: the parked offer wakes, the end marker lands, the socket
+        // closes
+        for (let i = 0; i < 40 && !closed; i++) {
+          yield* Effect.sleep(Duration.millis(100));
         }
-      });
-      socket.on("close", () => resolve());
-      socket.on("error", () => resolve());
-    });
-    // Then: the input frame landed (no EPIPE), the exit frame came back, and
-    // the Keeper still serves
-    await sleep(200);
-    expect(writeError).toBeUndefined();
-    expect(replies).toEqual([{ exit: 0, kills: [0, 0] }]);
-    const again = await runCli(env, ["exec", id, "--", "echo", "still"]);
-    expect(again.stdout).toBe("still\n");
-    expect(again.exitCode).toBe(0);
-  });
+        // The one reply is the exit frame — or an EPIPE fail frame when the
+        // pipe fills before sleep exits. Either way the socket must close.
+        expect(closed).toBe(true);
+        expect(lines).toBe(1);
+        const again = yield* Effect.promise(() =>
+          runCli(env, ["exec", id, "--", "echo", "still"]),
+        );
+        expect(again.stdout).toBe("still\n");
+        expect(again.exitCode).toBe(0);
+      }),
+  );
 
-  it("a request the Keeper cannot read gets a bad request answer", async () => {
-    // Given
-    const env = makeEnv();
-    const name = (await makeSandbox(env, "fake")).slice("fake:".length);
-    const socket = createConnection({
-      path: join(env.runtime, `fake-${name}.sock`),
-    });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    // When: the first line is not a request
-    socket.write("not json\n");
-    const replies: Array<unknown> = [];
-    await new Promise<void>((resolve) => {
-      let pending = "";
-      socket.on("data", (chunk) => {
-        pending += chunk.toString("utf8");
-        let newline = pending.indexOf("\n");
-        while (newline !== -1) {
-          replies.push(JSON.parse(pending.slice(0, newline)));
-          pending = pending.slice(newline + 1);
-          newline = pending.indexOf("\n");
-        }
-      });
-      socket.on("close", () => resolve());
-      socket.on("error", () => resolve());
-    });
-    // Then
-    expect(replies).toEqual([{ fail: "bad request" }]);
-  });
-
-  it("an exec that exits with a full input Mailbox still drains the client's writes", async () => {
-    // Given
-    const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
-    const name = id.slice("fake:".length);
-    const socketPath = join(env.runtime, `fake-${name}.sock`);
-    const socket = createConnection({ path: socketPath });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    // When: the command sleeps 0.2s; the Caller pushes more input than the
-    // Mailbox (16) and the process pipe can hold, so an offer is parked
-    // when the exec exits; then the end marker follows
-    socket.write(
-      `${JSON.stringify({ exec: ["sh", "-c", "sleep 0.2"], stdin: true })}\n`,
-    );
-    const chunk = Buffer.alloc(8192, 0x61).toString("base64");
-    for (let i = 0; i < 40; i++) {
-      socket.write(`${JSON.stringify({ in: chunk })}\n`);
-    }
-    socket.write(`${JSON.stringify({ end: true })}\n`);
-    // Then: the parked offer wakes, the end marker lands, the socket closes
-    const replies: Array<unknown> = [];
-    let closed = false;
-    let pending = "";
-    socket.on("data", (data) => {
-      pending += data.toString("utf8");
-      let newline = pending.indexOf("\n");
-      while (newline !== -1) {
-        replies.push(JSON.parse(pending.slice(0, newline)));
-        pending = pending.slice(newline + 1);
-        newline = pending.indexOf("\n");
-      }
-    });
-    socket.on("close", () => {
-      closed = true;
-    });
-    for (let i = 0; i < 40 && !closed; i++) {
-      await sleep(100);
-    }
-    // The one reply is the exit frame — or an EPIPE fail frame when the
-    // pipe fills before sleep exits. Either way the socket must close.
-    expect(closed).toBe(true);
-    expect(replies.length).toBe(1);
-    const again = await runCli(env, ["exec", id, "--", "echo", "still"]);
-    expect(again.stdout).toBe("still\n");
-    expect(again.exitCode).toBe(0);
-  });
-
-  it("a client that disconnects mid-exec does not break the Keeper", async () => {
-    // Given
-    const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
-    const name = id.slice("fake:".length);
-    const socketPath = join(env.runtime, `fake-${name}.sock`);
-    // When: a client starts a long exec and disappears
-    const socket = createConnection({ path: socketPath });
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      socket.once("error", reject);
-    });
-    socket.write(`${JSON.stringify({ exec: ["sleep", "5"] })}\n`);
-    await sleep(300);
-    socket.destroy();
-    await sleep(300);
-    // Then: the Keeper still serves
-    const again = await runCli(env, ["exec", id, "--", "echo", "still"]);
-    expect(again.stdout).toBe("still\n");
-    expect(again.exitCode).toBe(0);
-  });
+  it.live("a client that disconnects mid-exec does not break the Keeper", () =>
+    Effect.gen(function* () {
+      // Given
+      const { env, id, socket } = yield* openKeeperSocket();
+      // When: a client starts a long exec and disappears
+      yield* writeFrame(
+        socket,
+        "fake",
+        encodeRequest({ exec: ["sleep", "5"] }),
+      );
+      yield* Effect.sleep(Duration.millis(300));
+      socket.destroy();
+      yield* Effect.sleep(Duration.millis(300));
+      // Then: the Keeper still serves
+      const again = yield* Effect.promise(() =>
+        runCli(env, ["exec", id, "--", "echo", "still"]),
+      );
+      expect(again.stdout).toBe("still\n");
+      expect(again.exitCode).toBe(0);
+    }),
+  );
 
   it("the Keeper stops when its Deadline passes", async () => {
     // Given: a Sandbox with the default idle, so its Keeper starts long

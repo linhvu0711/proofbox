@@ -29,7 +29,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Tell whether a process is still the one proofbox started: a pid file that holds the pid and the start time, checked with `stillRuns`. A test with no pid finds a process with `pgrep -f`. Old way: the `ps` command-line check (#312).
 - Make a test's temp folder: `FileSystem.makeTempDirectoryScoped` in Effect tests, `trackTempDir` in plain tests. Old way: own `tempRoots` lists, `mkdtempSync` with no cleanup (#313, #314).
 - Fake the Namespace API in tests: the HTTP fake in `test/support/fake-namespace-api.ts` for tests that run the CLI; `fakeNamespaceApi` in `test/support/namespace-api.ts` for Effect tests. Old way: a fake written in the test file (#306, #307).
-- Read and write Keeper frames in tests: `readReplies` and `writeFrame`. Old way: own `JSON.parse` and `socket.write` (#309).
+- Read and write Keeper frames in tests: `readReplies` and `writeFrame`. A test that sends a malformed frame, or waits for the Keeper to close the socket, keeps its own socket code, with a comment that says why.
 - Read captured output in tests: `Chunk.join`. Old way: own joins (#313).
 - Give an Effect test its config: `Effect.withConfigProvider`. Old way: `Layer.setConfigProvider` (#313).
 - Record the calls a test fake gets: a `Ref`. Old way: mutable arrays (#313).
