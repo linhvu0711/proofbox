@@ -228,15 +228,17 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
 
       // Waits until the Keeper of Sandbox `id` answers. `stale` is the code
       // a connect to the old socket path gave: the new Keeper clears that
-      // path under its start lock, so it is waited out too. `earlyPid` is
-      // the pid of an early Keeper: once it has exited, no socket comes, and
-      // the wait ends at once.
+      // path under its start lock, so it is waited out too. `pid` is the
+      // Keeper this run spawned: a busy machine can take more than 10 s to
+      // start it, so the wait goes on while it runs, up to 30 s, and ends
+      // at once when it has exited, since no socket comes then. With no
+      // pid, the wait lasts 10 s.
       const awaitSocket = Effect.fn("KeeperClient.awaitSocket")(function* (
         id: ResolvedSandboxId,
         paths: KeeperPaths,
         waitFor: {
           readonly stale?: string | undefined;
-          readonly earlyPid?: number | undefined;
+          readonly pid?: number | undefined;
         } = {},
       ) {
         yield* connectKeeper(paths.socket, id.provider.name).pipe(
@@ -246,13 +248,17 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
               error.reason !== "ECONNREFUSED" &&
               error.reason !== waitFor.stale
                 ? Effect.succeed(false)
-                : waitFor.earlyPid === undefined
+                : waitFor.pid === undefined
                   ? Effect.succeed(true)
-                  : stillRuns(waitFor.earlyPid, "").pipe(
+                  : stillRuns(waitFor.pid, "").pipe(
                       Effect.provideService(FileSystem.FileSystem, fs),
                     ),
             schedule: Schedule.spaced(Duration.millis(50)).pipe(
-              Schedule.upTo(Duration.seconds(10)),
+              Schedule.upTo(
+                waitFor.pid === undefined
+                  ? Duration.seconds(10)
+                  : Duration.seconds(30),
+              ),
             ),
           }),
           Effect.tap((socket) => Effect.sync(() => socket.destroy())),
@@ -269,14 +275,16 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
         stale?: string,
       ) {
         const paths = yield* keeperPathsOf(id);
-        yield* spawnDetached(id.provider.name, "keeper/keeper-main", [
-          keeperArg(id),
-        ]).pipe(
+        const pid = yield* spawnDetached(
+          id.provider.name,
+          "keeper/keeper-main",
+          [keeperArg(id)],
+        ).pipe(
           Effect.tapError(() =>
             Ref.update(failedStarts, HashSet.add(paths.socket)),
           ),
         );
-        yield* awaitSocket(id, paths, { stale });
+        yield* awaitSocket(id, paths, { stale, pid });
       });
 
       // A socket to the Keeper of Sandbox `id` that has taken `request`, or
@@ -389,7 +397,7 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
                 }),
             ),
           );
-          yield* awaitSocket(id, paths, { earlyPid: earlyPid.value });
+          yield* awaitSocket(id, paths, { pid: earlyPid.value });
         },
         Effect.provideService(FileSystem.FileSystem, fs),
       );
