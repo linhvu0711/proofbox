@@ -419,11 +419,13 @@ export const makeDockerProvider = (options: {
     return yield* readOrGone(client, brand, name);
   });
 
-  const extend = (sandbox: SandboxRef, deadline: Date) =>
-    Effect.zipRight(
-      get(sandbox),
-      writeDeadline(client, brand, sandbox.name, deadline),
-    );
+  const extend = Effect.fn("DockerProvider.extend")(
+    (sandbox: SandboxRef, deadline: Date) =>
+      Effect.zipRight(
+        get(sandbox),
+        writeDeadline(client, brand, sandbox.name, deadline),
+      ),
+  );
 
   const list = Effect.gen(function* () {
     const names = yield* client.listNames;
@@ -463,11 +465,13 @@ export const makeDockerProvider = (options: {
     return "deleted" as const;
   });
 
-  const create = (req: Parameters<Provider["create"]>[0]) =>
-    createDockerSandbox(
-      { client, fs: options.fs, imageTag: options.imageTag, brand },
-      req,
-    );
+  const create = Effect.fn("DockerProvider.create")(
+    (req: Parameters<Provider["create"]>[0]) =>
+      createDockerSandbox(
+        { client, fs: options.fs, imageTag: options.imageTag, brand },
+        req,
+      ),
+  );
 
   const connect = Effect.fn("DockerProvider.connect")(function* (
     sandbox: SandboxRef,

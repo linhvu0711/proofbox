@@ -13,6 +13,7 @@ import {
 } from "effect";
 import { runCommand } from "../command-checks.ts";
 import {
+  BadRequestError,
   causeText,
   LinkDroppedError,
   ProviderError,
@@ -40,12 +41,16 @@ class SocketWriteError extends Data.TaggedError("SocketWriteError")<{
   }
 }
 
-// The first line from a Caller is not a request the Keeper knows.
-class BadRequestError extends Data.TaggedError("BadRequestError") {
-  get message() {
-    return "bad request";
-  }
-}
+// What the Caller's next line is: "Request", the request line; "Plain", no
+// stdin, the exec runs inside the line handler; "Stdin", the Mailbox feeds
+// the exec's stdin from the lines that follow.
+type KeeperInput =
+  | { readonly _tag: "Request" }
+  | { readonly _tag: "Plain" }
+  | {
+      readonly _tag: "Stdin";
+      readonly mailbox: Mailbox.Mailbox<Uint8Array, ProviderError>;
+    };
 
 const frameOf = (event: ExecEvent) => {
   switch (event._tag) {
@@ -136,11 +141,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
         // The lines in hand: a Caller that gives up writes its give-up
         // frame and closes at once, so the close waits for that frame.
         let handling: Promise<unknown> = Promise.resolve();
-        // "request": waiting for the request line; "plain": no stdin, the
-        // exec runs inside the line handler; "stdin": a Mailbox feeds the
-        // exec's stdin from the lines that follow.
-        let mode: "request" | "plain" | "stdin" = "request";
-        let mailbox: Mailbox.Mailbox<Uint8Array, ProviderError> | undefined;
+        let input: KeeperInput = { _tag: "Request" };
         let inputEnded = false;
         let execDone = false;
         let closeSocket = false;
@@ -251,10 +252,10 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                   // Mailbox down wakes an offer parked on a full one and
                   // drops input no one will read; `end` would leave that
                   // offer parked until a take that never comes.
-                  if (mode === "stdin" && !inputEnded) {
+                  if (input._tag === "Stdin" && !inputEnded) {
                     execDone = true;
                     void Runtime.runPromiseExit(runtime)(
-                      mailbox === undefined ? Effect.void : mailbox.shutdown,
+                      input.mailbox.shutdown,
                     );
                   } else {
                     socket.end();
@@ -267,10 +268,10 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
         };
 
         const failInput = (reason: string) =>
-          mailbox === undefined || inputEnded
+          input._tag !== "Stdin" || inputEnded
             ? Effect.void
             : Effect.asVoid(
-                mailbox.fail(
+                input.mailbox.fail(
                   new ProviderError({ provider: id.provider.name, reason }),
                 ),
               );
@@ -278,13 +279,13 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
         const handleLine = Effect.fn("keeper.handleLine")(function* (
           line: string,
         ) {
-          if (mode === "request") {
+          if (input._tag === "Request") {
             const request = yield* Effect.try({
               try: () => decodeRequest(JSON.parse(line)),
               catch: () => new BadRequestError(),
             });
             if ("info" in request) {
-              mode = "plain";
+              input = { _tag: "Plain" };
               closeSocket = true;
               yield* sendFrame(encodeReply({ info: connection.info }));
               const now = yield* Clock.currentTimeMillis;
@@ -300,8 +301,10 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                 ended: "done",
               });
             } else if (request.stdin === true) {
-              mode = "stdin";
-              mailbox = yield* Mailbox.make<Uint8Array, ProviderError>(16);
+              const mailbox = yield* Mailbox.make<Uint8Array, ProviderError>(
+                16,
+              );
+              input = { _tag: "Stdin", mailbox };
               // forkDaemon: the exec must outlive this line-handler fiber
               // (a plain fork would be interrupted when the handler ends).
               running = yield* Effect.forkDaemon(
@@ -310,12 +313,12 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                 }),
               );
             } else {
-              mode = "plain";
+              input = { _tag: "Plain" };
               // Forked as stdin mode is, so the socket keeps reading while
               // the command runs and sees the Caller leave.
               running = yield* Effect.forkDaemon(runExec(request.exec));
             }
-          } else if (mode === "plain") {
+          } else if (input._tag === "Plain") {
             // Only a give-up frame means anything after a plain request.
             const frame = yield* Effect.option(
               Effect.try(() => decodeInput(JSON.parse(line))),
@@ -323,7 +326,8 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
             if (frame._tag === "Some" && "giveUp" in frame.value) {
               endExec("gave up");
             }
-          } else if (mode === "stdin" && mailbox !== undefined) {
+          } else {
+            const { mailbox } = input;
             const frame = yield* Effect.try({
               try: () => decodeInput(JSON.parse(line)),
               catch: () =>
@@ -369,7 +373,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
               }
             }).pipe(
               Effect.catchAll((error) =>
-                (mode === "stdin"
+                (input._tag === "Stdin"
                   ? failInput(causeText(error))
                   : Effect.andThen(
                       Effect.sync(() => {
@@ -398,10 +402,10 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
         socket.once("close", () => {
           void handling.then(() => {
             endExec("Caller left");
-            if (mailbox !== undefined && !inputEnded) {
+            if (input._tag === "Stdin" && !inputEnded) {
               inputEnded = true;
               void Runtime.runPromiseExit(runtime)(
-                mailbox.fail(
+                input.mailbox.fail(
                   new ProviderError({
                     provider: id.provider.name,
                     reason:

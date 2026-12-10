@@ -1,6 +1,6 @@
 import { FileSystem } from "@effect/platform";
 import {
-  Chunk,
+  Data,
   Duration,
   Effect,
   Fiber,
@@ -8,6 +8,7 @@ import {
   Schedule,
   Stream,
 } from "effect";
+import { collectEvents } from "../command-events.ts";
 import {
   BASE_IMAGE_DIR,
   baseImageTag,
@@ -20,7 +21,6 @@ import {
   readDockerSandbox,
 } from "../docker/docker-provider.ts";
 import {
-  causeText,
   type ProviderError,
   type ProviderUnavailableError,
   type SandboxGoneError,
@@ -49,6 +49,12 @@ import type { Link } from "./ssh-link.ts";
 // with no container this tells an expired Sandbox from one create never
 // finished. The login's home: the host user may not own /var/lib.
 const MADE_MARK = '"$HOME/.proofbox-made"';
+
+// x11vnc is not serving yet, inside this file only: it tells the retry to
+// try again, and becomes a ProviderError once the tries run out.
+class X11vncNotUpError extends Data.TaggedError("X11vncNotUpError")<{
+  readonly reason: string;
+}> {}
 
 // The container takes the first six characters of the instance id.
 const containerOf = (ref: SandboxRef) => `proofbox-${ref.name.slice(0, 6)}`;
@@ -140,8 +146,8 @@ export const makeLinuxHost = (deps: {
     // never argv — and prints the settled password on stdout. One x11vnc
     // serves every viewer, so the password is one per sandbox.
     const session = makeSandboxName(8);
-    const startX11vnc = docker
-      .execStream(
+    const startX11vnc = collectEvents(
+      docker.execStream(
         container,
         [
           "sh",
@@ -152,44 +158,34 @@ export const makeLinuxHost = (deps: {
         {
           stdin: Stream.make(new TextEncoder().encode(`${session}\n`)),
         },
-      )
-      .pipe(
-        Stream.runCollect,
-        Effect.map((events) => {
-          let exitCode = 1;
-          let stdout = "";
-          let stderr = "";
-          for (const event of Chunk.toReadonlyArray(events)) {
-            if (event._tag === "Exit") {
-              exitCode = event.code;
-            } else if (event._tag === "Stdout") {
-              stdout += Buffer.from(event.bytes).toString("utf8");
-            } else if (event._tag === "Stderr") {
-              stderr += Buffer.from(event.bytes).toString("utf8");
-            }
-          }
-          return { exitCode, stdout, stderr };
-        }),
-        // A gone Sandbox or a lost link keeps its own error and ends the
-        // tries; only a failed exec or start is worth one more go.
-        Effect.catchTag("ProviderError", (error) =>
-          Effect.fail(`docker exec failed: ${error.message}`),
+      ),
+    ).pipe(
+      // A gone Sandbox or a lost link keeps its own error and ends the
+      // tries; only a failed exec or start is worth one more go.
+      Effect.catchTag("ProviderError", (error) =>
+        Effect.fail(
+          new X11vncNotUpError({
+            reason: `docker exec failed: ${error.message}`,
+          }),
         ),
-        Effect.filterOrFail(
-          (result) => result.exitCode === 0 && result.stdout !== "",
-          (result) => `x11vnc did not start: ${result.stderr.trim()}`,
-        ),
-        Effect.map((result) => result.stdout),
-      );
+      ),
+      Effect.filterOrFail(
+        (result) => result.exitCode === 0 && result.stdout !== "",
+        (result) =>
+          new X11vncNotUpError({
+            reason: `x11vnc did not start: ${result.stderr.trim()}`,
+          }),
+      ),
+      Effect.map((result) => result.stdout),
+    );
     const password = yield* Effect.retry(startX11vnc, {
       schedule: Schedule.spaced(Duration.seconds(1)).pipe(
         Schedule.upTo(Duration.seconds(10)),
       ),
-      while: (error) => typeof error === "string",
+      while: (error) => error instanceof X11vncNotUpError,
     }).pipe(
-      Effect.catchIf(
-        (error): error is string => typeof error === "string",
-        (error) => Effect.fail(fail(causeText(error))),
+      Effect.catchTag("X11vncNotUpError", (error) =>
+        Effect.fail(fail(error.reason)),
       ),
     );
     yield* Effect.addFinalizer(() =>

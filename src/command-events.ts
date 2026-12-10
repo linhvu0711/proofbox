@@ -78,7 +78,8 @@ export const toText = (chunks: Chunk.Chunk<Uint8Array>) =>
   );
 
 // One event stream to its end: its exit code, and stdout and stderr as
-// text, as captureCommand gives for a process.
+// text, as captureCommand gives for a process. stdoutBytes keeps stdout as
+// it came, for output that is not text, such as a PNG.
 export const collectEvents = Effect.fn("commandEvents.collectEvents")(
   function* <E>(events: Stream.Stream<ExecEvent, E>) {
     const collected = yield* Stream.runCollect(events);
@@ -94,9 +95,11 @@ export const collectEvents = Effect.fn("commandEvents.collectEvents")(
         err.push(event.bytes);
       }
     }
+    const stdoutBytes = Buffer.concat(out);
     return {
       exitCode,
-      stdout: toText(Chunk.fromIterable(out)),
+      stdout: stdoutBytes.toString("utf8"),
+      stdoutBytes,
       stderr: toText(Chunk.fromIterable(err)),
     };
   },

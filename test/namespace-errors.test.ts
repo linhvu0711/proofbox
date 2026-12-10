@@ -443,12 +443,13 @@ describe("Namespace errors", () => {
     // 16 CPU 32768 MB host
     const created = ns.calls.find((call) => call.method === "CreateInstance");
     expect(created?.region).toBe("us");
-    const body = created?.body as { shape?: unknown } | undefined;
-    expect(body?.shape).toMatchObject({
-      os: "linux",
-      machineArch: "amd64",
-      virtualCpu: 16,
-      memoryMegabytes: 32768,
+    expect(created?.body).toMatchObject({
+      shape: {
+        os: "linux",
+        machineArch: "amd64",
+        virtualCpu: 16,
+        memoryMegabytes: 32768,
+      },
     });
   });
 

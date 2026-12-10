@@ -340,20 +340,24 @@ const scrollSteps = Args.text({ name: "steps" }).pipe(
   Args.withDefault(SCROLL_STEPS_DEFAULT),
 );
 
+const pointArgs = {
+  x: Args.integer({ name: "x" }).pipe(
+    Args.withDescription(
+      "pixels from the left edge, as in a screenshot, for example 640",
+    ),
+  ),
+  y: Args.integer({ name: "y" }).pipe(
+    Args.withDescription(
+      "pixels from the top edge, as in a screenshot, for example 360",
+    ),
+  ),
+};
+
 const click = Command.make(
   "click",
   {
     id: sandboxId,
-    x: Args.integer({ name: "x" }).pipe(
-      Args.withDescription(
-        "pixels from the left edge, as in a screenshot, for example 640",
-      ),
-    ),
-    y: Args.integer({ name: "y" }).pipe(
-      Args.withDescription(
-        "pixels from the top edge, as in a screenshot, for example 360",
-      ),
-    ),
+    ...pointArgs,
     button: Options.choice("button", ["left", "middle", "right"]).pipe(
       Options.withDefault(BUTTON_DEFAULT),
       Options.withDescription(`the mouse button; default ${BUTTON_DEFAULT}`),
@@ -428,16 +432,7 @@ const scroll = Command.make(
   "scroll",
   {
     id: sandboxId,
-    x: Args.integer({ name: "x" }).pipe(
-      Args.withDescription(
-        "pixels from the left edge, as in a screenshot, for example 640",
-      ),
-    ),
-    y: Args.integer({ name: "y" }).pipe(
-      Args.withDescription(
-        "pixels from the top edge, as in a screenshot, for example 360",
-      ),
-    ),
+    ...pointArgs,
     direction: Args.choice<"up" | "down" | "left" | "right">(
       [
         ["up", "up"],

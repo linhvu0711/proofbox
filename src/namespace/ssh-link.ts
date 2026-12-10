@@ -27,7 +27,7 @@ import {
 } from "../errors.ts";
 import { writeKeeperLog } from "../keeper/keeper-log.ts";
 import { type KeeperPaths, runtimeDir } from "../keeper/paths.ts";
-import type { ExecEvent, ExecOptions, SandboxRef } from "../provider.ts";
+import type { ExecOptions, ExecStream, SandboxRef } from "../provider.ts";
 import { shellJoin } from "../shell.ts";
 import type {
   ApiError,
@@ -55,16 +55,7 @@ export interface Link {
     HostResult,
     ProviderError | ProviderUnavailableError | SandboxGoneError
   >;
-  readonly stream: (
-    commandLine: string,
-    options?: ExecOptions,
-  ) => Stream.Stream<
-    ExecEvent,
-    | ProviderError
-    | ProviderUnavailableError
-    | SandboxGoneError
-    | LinkDroppedError
-  >;
+  readonly stream: (commandLine: string, options?: ExecOptions) => ExecStream;
 }
 
 type LinkUp = Effect.Effect<
@@ -113,6 +104,16 @@ const KEEP_ALIVE = [
   "ServerAliveCountMax=3",
 ] as const;
 
+// ssh trusts only the host keys GetSSHConfig gave, and never asks.
+const trustOptions = (knownHosts: string) => [
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "StrictHostKeyChecking=yes",
+  "-o",
+  `UserKnownHostsFile=${knownHosts}`,
+];
+
 const linkLost = (ref: SandboxRef, detail: string) =>
   new ProviderUnavailableError({
     provider: "namespace",
@@ -159,6 +160,22 @@ const gatewayConfig = Effect.fn("sshLink.gatewayConfig")(function* (
   return { config, gateway: `${config.username}@${config.endpoint}` };
 });
 
+const writePrivate = Effect.fn("sshLink.writePrivate")(function* (
+  fs: FileSystem.FileSystem,
+  path: string,
+  text: string,
+) {
+  yield* fs.writeFileString(path, text, { mode: 0o600 }).pipe(
+    Effect.mapError(
+      (error) =>
+        new ProviderError({
+          provider: "namespace",
+          reason: platformReason(error),
+        }),
+    ),
+  );
+});
+
 // The key is removed when the scope closes; the known_hosts file is the
 // caller's, since the Keeper's reopen reads the link's one again later.
 const pinGateway = Effect.fn("sshLink.pinGateway")(function* (
@@ -176,21 +193,11 @@ const pinGateway = Effect.fn("sshLink.pinGateway")(function* (
         }),
     ),
   );
-  yield* fs
-    .writeFileString(
-      files.knownHosts,
-      `${config.hostKeys.map((hostKey) => `${config.endpoint} ${hostKey}`).join("\n")}\n`,
-      { mode: 0o600 },
-    )
-    .pipe(
-      Effect.mapError(
-        (error) =>
-          new ProviderError({
-            provider: "namespace",
-            reason: platformReason(error),
-          }),
-      ),
-    );
+  yield* writePrivate(
+    fs,
+    files.knownHosts,
+    `${config.hostKeys.map((hostKey) => `${config.endpoint} ${hostKey}`).join("\n")}\n`,
+  );
   yield* Effect.addFinalizer(() =>
     fs.remove(files.key, { force: true }).pipe(Effect.ignore),
   );
@@ -254,12 +261,7 @@ export const makeOpenLink = (
     ctl,
     "-i",
     key,
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    `UserKnownHostsFile=${hosts}`,
+    ...trustOptions(hosts),
     "-o",
     "LogLevel=ERROR",
     ...KEEP_ALIVE,
@@ -300,12 +302,7 @@ export const makeOpenLink = (
                 sshBin,
                 "-i",
                 key,
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                `UserKnownHostsFile=${paths.knownHosts}`,
+                ...trustOptions(paths.knownHosts),
                 "-o",
                 "LogLevel=ERROR",
                 ...KEEP_ALIVE,
@@ -421,17 +418,7 @@ export const makeOpenLink = (
       // refreshes.
       const { key } = linkFiles(ctl);
       yield* pinGateway(fs, config, { key, knownHosts: paths.knownHosts });
-      yield* fs
-        .writeFileString(targetFile, `${gateway}\n`, { mode: 0o600 })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new ProviderError({
-                provider: "namespace",
-                reason: platformReason(error),
-              }),
-          ),
-        );
+      yield* writePrivate(fs, targetFile, `${gateway}\n`);
       const ssh = sshFor(ctl, key, gateway);
       // A master that died mid-attempt can leave its socket file; each
       // attempt runs in its own scope so a failure drops the half-built
@@ -673,12 +660,7 @@ export const makeSshForward = (
             "-v",
             "-i",
             key,
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            `UserKnownHostsFile=${hosts}`,
+            ...trustOptions(hosts),
             ...KEEP_ALIVE,
             "-o",
             "ExitOnForwardFailure=yes",

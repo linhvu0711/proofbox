@@ -191,8 +191,8 @@ importers:
         specifier: 0.51.0
         version: 0.51.0(@effect/typeclass@0.41.0(effect@3.22.2))(effect@3.22.2)
       '@namespacelabs/sdk':
-        specifier: 1.1.0
-        version: 1.1.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect-node@2.2.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0)))(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0))
+        specifier: 1.6.0
+        version: 1.6.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect-node@2.2.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0)))(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0))
       effect:
         specifier: 3.22.2
         version: 3.22.2
@@ -671,8 +671,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@namespacelabs/sdk@1.1.0':
-    resolution: {integrity: sha512-OiPfywPySMJ+dIsx0T8WdVREi6m63wOERVpCGu9lcI9CuQAOOt2RLDjWKdXIh0cRqT3jWUECxnJhEocOhlkHaQ==}
+  '@namespacelabs/sdk@1.6.0':
+    resolution: {integrity: sha512-suh38elVi+q5c2RLwNPeLca6FQOup/u+ENcWsTvjPGwSXM4L14GX+utcmACSeppqxcRa0es6gYQoTZrZEL2PAg==}
     peerDependencies:
       '@bufbuild/protobuf': ^2.2.0
       '@connectrpc/connect': ^2.0.0
@@ -1946,7 +1946,7 @@ snapshots:
   '@msgpackr-extract/msgpackr-extract-win32-x64@3.0.4':
     optional: true
 
-  '@namespacelabs/sdk@1.1.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect-node@2.2.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0)))(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0))':
+  '@namespacelabs/sdk@1.6.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect-node@2.2.0(@bufbuild/protobuf@2.16.0)(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0)))(@connectrpc/connect@2.2.0(@bufbuild/protobuf@2.16.0))':
     dependencies:
       '@bufbuild/protobuf': 2.16.0
       '@connectrpc/connect': 2.2.0(@bufbuild/protobuf@2.16.0)

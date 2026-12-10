@@ -394,7 +394,10 @@ describe("Namespace Provider", () => {
         );
       });
       // Then
-      const [address, passwordLine] = lines as [string, string];
+      const [address, passwordLine] = lines;
+      if (address === undefined || passwordLine === undefined) {
+        throw new Error(`live printed ${lines.length} lines, want 2`);
+      }
       expect(address).toMatch(/^127\.0\.0\.1:\d+$/);
       expect(passwordLine).toMatch(/^password [a-z0-9]{8}$/);
       port = Number(address.split(":")[1]);
@@ -478,7 +481,13 @@ describe("Namespace Provider", () => {
       // Then
       expect(entry === undefined || !("ingress" in entry)).toBe(true);
       const addresses = [...ip.matchAll(/inet (\d+\.\d+\.\d+\.\d+)\//g)].map(
-        (match) => match[1] as string,
+        (match) => {
+          const address = match[1];
+          if (address === undefined) {
+            throw new Error(`no address in ${match[0]}`);
+          }
+          return address;
+        },
       );
       const isPrivate = (address: string) =>
         address.startsWith("10.") ||

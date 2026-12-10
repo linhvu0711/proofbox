@@ -1,25 +1,22 @@
-import { Clock, Duration, Effect, Option, Schedule } from "effect";
-import {
-  type BadLoginsFileError,
-  BadSpanError,
-  type LoginExpiredError,
-  type NotLoggedInError,
-  type ProviderError,
-  type ProviderLimitError,
-  type ProviderUnavailableError,
-  type SandboxGoneError,
-  type TokenPermissionError,
-  type TokenRejectedError,
-} from "./errors.ts";
-import type { Os, Provider, SandboxInfo, SandboxRef } from "./provider.ts";
+import { Clock, Duration, Effect, Option, Schedule, Schema } from "effect";
+import { BadSpanError } from "./errors.ts";
+import type {
+  Os,
+  Provider,
+  SandboxCallError,
+  SandboxInfo,
+  SandboxRef,
+} from "./provider.ts";
 
 export const idleDefault = (os: Os): Duration.Duration =>
   os === "macos" ? Duration.minutes(5) : Duration.minutes(15);
 
 export const MAX_LIFE_DEFAULT = Duration.hours(3);
 
+const SpanUnit = Schema.Literal("ms", "s", "m", "h", "d", "y");
+
 interface SpanSpec {
-  readonly units: ReadonlyArray<"ms" | "s" | "m" | "h" | "d" | "y">;
+  readonly units: ReadonlyArray<typeof SpanUnit.Type>;
   readonly zero: boolean;
   readonly example: string;
 }
@@ -43,7 +40,7 @@ export const TOKEN_SPAN: SpanSpec = {
 };
 
 // A `y` is 365 days.
-const UNIT_MILLIS: Record<SpanSpec["units"][number], number> = {
+const UNIT_MILLIS: Record<typeof SpanUnit.Type, number> = {
   ms: 1,
   s: 1_000,
   m: 60_000,
@@ -81,19 +78,11 @@ export const parseSpan = Effect.fn("deadline.parseSpan")(
     spec: SpanSpec = IDLE_SPAN,
   ): Effect.Effect<Duration.Duration, BadSpanError> => {
     const match = spanPattern(spec).exec(value);
-    if (match === null) {
-      return Effect.fail(
-        new BadSpanError({
-          flag,
-          value,
-          units: spec.units,
-          example: spec.example,
-        }),
-      );
-    }
-    const count = Number(match[1]);
-    // The match proves match[2] is one of the spec's units.
-    const millis = count * UNIT_MILLIS[match[2] as keyof typeof UNIT_MILLIS];
+    const unit = Schema.decodeUnknownOption(SpanUnit)(match?.[2]);
+    const millis =
+      match === null || Option.isNone(unit)
+        ? Number.NaN
+        : Number(match[1]) * UNIT_MILLIS[unit.value];
     if (
       !Number.isFinite(millis) ||
       Number.isNaN(new Date(Date.now() + millis).getTime())
@@ -172,54 +161,32 @@ export const deadlinePush = Effect.fn("deadline.deadlinePush")(
     provider: Provider,
     sandbox: SandboxRef,
     info: SandboxInfo,
-  ): Effect.Effect<
-    void,
-    | BadLoginsFileError
-    | LoginExpiredError
-    | NotLoggedInError
-    | SandboxGoneError
-    | ProviderError
-    | ProviderLimitError
-    | ProviderUnavailableError
-    | TokenRejectedError
-    | TokenPermissionError
-  > =>
+  ): Effect.Effect<void, SandboxCallError> =>
     Effect.flatMap(pushedDeadline(info), (deadline) =>
       provider.extend(sandbox, deadline),
     ),
 );
 
-export const withDeadlinePush =
-  (provider: Provider, sandbox: SandboxRef, info: SandboxInfo) =>
-  <A, E, R>(
+export const withDeadlinePush = (
+  provider: Provider,
+  sandbox: SandboxRef,
+  info: SandboxInfo,
+) =>
+  Effect.fn("deadline.withDeadlinePush")(function* <A, E, R>(
     effect: Effect.Effect<A, E, R>,
-  ): Effect.Effect<
-    A,
-    | BadLoginsFileError
-    | E
-    | LoginExpiredError
-    | NotLoggedInError
-    | ProviderError
-    | ProviderLimitError
-    | ProviderUnavailableError
-    | SandboxGoneError
-    | TokenPermissionError
-    | TokenRejectedError,
-    R
-  > =>
-    Effect.gen(function* () {
-      const idle = Duration.seconds(info.idleSeconds);
-      const push = deadlinePush(provider, sandbox, info);
-      yield* push;
-      // The repeated push never ends (Effect.never after it), so the race
-      // gives the raced effect's value.
-      const result = yield* effect.pipe(
-        Effect.raceFirst(
-          Effect.repeat(push, Schedule.spaced(pushInterval(idle))).pipe(
-            Effect.zipRight(Effect.never),
-          ),
+  ) {
+    const idle = Duration.seconds(info.idleSeconds);
+    const push = deadlinePush(provider, sandbox, info);
+    yield* push;
+    // The repeated push never ends (Effect.never after it), so the race
+    // gives the raced effect's value.
+    const result = yield* effect.pipe(
+      Effect.raceFirst(
+        Effect.repeat(push, Schedule.spaced(pushInterval(idle))).pipe(
+          Effect.zipRight(Effect.never),
         ),
-      );
-      yield* push;
-      return result;
-    });
+      ),
+    );
+    yield* push;
+    return result;
+  });

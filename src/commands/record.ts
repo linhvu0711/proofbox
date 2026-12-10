@@ -117,6 +117,12 @@ const fetchFailure = (code: number | undefined, stderr: string) => {
   return code === undefined ? "no exit code" : `exit ${code}`;
 };
 
+// How a stop ends: download the Proof video to `out`, or discard the
+// Recording.
+type StopEnding =
+  | { readonly _tag: "Out"; readonly out: string }
+  | { readonly _tag: "Discard" };
+
 export const stopRecording = Effect.fn("record.stopRecording")(
   function* (options: {
     readonly id: string;
@@ -131,6 +137,10 @@ export const stopRecording = Effect.fn("record.stopRecording")(
     if (options.out !== undefined && options.discard === true) {
       return yield* new StopFlagsError({ both: true });
     }
+    const ending: StopEnding =
+      options.out === undefined
+        ? { _tag: "Discard" }
+        : { _tag: "Out", out: options.out };
     const helperFailed = (result: {
       readonly provider: string;
       readonly code: number | undefined;
@@ -153,8 +163,8 @@ export const stopRecording = Effect.fn("record.stopRecording")(
     const info = yield* Schema.decodeUnknown(
       Schema.parseJson(StoppedRecording),
     )(stopped.stdout.toString("utf8").trim());
-    const out = options.out;
-    const base = out?.replace(/\.[^./\\]+$/, "") ?? "proof";
+    const base =
+      ending._tag === "Out" ? ending.out.replace(/\.[^./\\]+$/, "") : "proof";
     if (info.blocked !== undefined) {
       const screen = yield* fetchHelper(
         options.id,
@@ -179,7 +189,7 @@ export const stopRecording = Effect.fn("record.stopRecording")(
         screen,
       });
     }
-    if (options.discard === true) {
+    if (ending._tag === "Discard") {
       const output = yield* CliOutput;
       const progress = yield* Progress;
       yield* progress.note(
@@ -192,9 +202,7 @@ export const stopRecording = Effect.fn("record.stopRecording")(
       }
       return;
     }
-    if (out === undefined) {
-      return yield* Effect.die(new Error("record stop lost --out"));
-    }
+    const out = ending.out;
     // Checking and building the Proof video run as long as the Recording,
     // so they get its length on top of the wait.
     const buildLimit: HelperLimit = {
@@ -333,7 +341,11 @@ export const stopRecording = Effect.fn("record.stopRecording")(
     if (video.code !== 0) {
       return yield* helperFailed(video);
     }
-    const screenshots: { step: number; label?: string; path: string }[] = [];
+    const screenshots: Array<{
+      readonly step: number;
+      readonly label?: string;
+      readonly path: string;
+    }> = [];
     for (let k = 1; k <= info.steps; k++) {
       const path = `${base}-${k}.png`;
       const shot = yield* fetchHelper(

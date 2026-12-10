@@ -129,6 +129,41 @@ describe("Namespace API", () => {
     }),
   );
 
+  it.effect("a GetSSHConfig answer with no host keys is refused", () =>
+    Effect.gen(function* () {
+      // Given: GetSSHConfig answers every field but an empty host-key list
+      const ns = yield* Effect.promise(() =>
+        fakeNamespace((call) =>
+          call.method === "GetSSHConfig"
+            ? {
+                json: {
+                  username: "abc123def4567",
+                  endpoint: "127.0.0.1",
+                  sshPrivateKey: Buffer.from("key").toString("base64"),
+                  sshHostKeys: [],
+                },
+              }
+            : { json: {} },
+        ),
+      );
+      // When
+      const error = yield* makeNamespaceApi({ login })
+        .sshConfig("us", "abc123def4567")
+        .pipe(
+          Effect.withConfigProvider(
+            ConfigProvider.fromMap(
+              new Map([["PROOFBOX_NAMESPACE_COMPUTE_URL", ns.url]]),
+            ),
+          ),
+          Effect.flip,
+        );
+      // Then
+      expect(error.message).toBe(
+        "Provider namespace failed: ComputeService.GetSSHConfig gave an incomplete answer",
+      );
+    }),
+  );
+
   it.effect(
     "list gives when each instance started and whether Namespace still makes it",
     () =>

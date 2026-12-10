@@ -41,13 +41,13 @@ const clientFor = (region: string): ComputeClient => {
       tokenSource: fromBearerToken(token),
       baseUrl,
     }),
-  }) as ComputeClient;
+  });
 };
 
 const listIn = async (region: string): Promise<Array<LiveInstance>> => {
   const client = clientFor(region);
   const found: Array<LiveInstance> = [];
-  let cursor = new Uint8Array();
+  let cursor: Uint8Array = new Uint8Array();
   for (;;) {
     const page = await client.compute.listInstances({
       paginationCursor: cursor,
@@ -58,7 +58,7 @@ const listIn = async (region: string): Promise<Array<LiveInstance>> => {
     if (page.paginationCursor.length === 0) {
       return found;
     }
-    cursor = page.paginationCursor as Uint8Array<ArrayBuffer>;
+    cursor = page.paginationCursor;
   }
 };
 

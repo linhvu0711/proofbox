@@ -22,11 +22,7 @@ import { envToken, envTokenName } from "./login/provider-login.ts";
 import type { Provider } from "./provider.ts";
 import { formatSandboxId } from "./sandbox-id.ts";
 
-// The Sandboxes this machine started for one Provider: each has a Max life
-// file in the runtime dir, which the detached host-expiry watches, so these
-// are the Sandboxes that need this machine's login to stop. The file stem
-// is `fileStem`'s `<region>:<name>`, or `<name>` without a region.
-const localSandboxes = Effect.fn("localSandboxes.localSandboxes")(function* (
+const runtimeEntries = Effect.fn("localSandboxes.runtimeEntries")(function* (
   prefix: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -40,6 +36,17 @@ const localSandboxes = Effect.fn("localSandboxes.localSandboxes")(function* (
         }),
     ),
   );
+  return { dir, entries };
+});
+
+// The Sandboxes this machine started for one Provider: each has a Max life
+// file in the runtime dir, which the detached host-expiry watches, so these
+// are the Sandboxes that need this machine's login to stop. The file stem
+// is `fileStem`'s `<region>:<name>`, or `<name>` without a region.
+const localSandboxes = Effect.fn("localSandboxes.localSandboxes")(function* (
+  prefix: string,
+) {
+  const { entries } = yield* runtimeEntries(prefix);
   return entries.flatMap((entry) => {
     const stem = /^(.+)\.max-life$/.exec(entry)?.[1];
     if (stem === undefined || !stem.startsWith(`${prefix}-`)) {
@@ -100,16 +107,7 @@ const liveCreates = Effect.fn("localSandboxes.liveCreates")(function* (
   prefix: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const dir = yield* runtimeDir(prefix);
-  const entries = yield* fs.readDirectory(dir).pipe(
-    Effect.mapError(
-      (error) =>
-        new ProviderError({
-          provider: prefix,
-          reason: platformReason(error),
-        }),
-    ),
-  );
+  const { dir, entries } = yield* runtimeEntries(prefix);
   const marks: Array<{ readonly name: string; readonly text: string }> = [];
   for (const entry of entries) {
     if (

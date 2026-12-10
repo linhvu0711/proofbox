@@ -4,6 +4,7 @@ import { type CommandExecutor, FileSystem } from "@effect/platform";
 import type { PlatformError } from "@effect/platform/Error";
 import { Clock, Data, Duration, Effect, Option, Schedule } from "effect";
 import { ownStart, stillRuns } from "./keeper/paths.ts";
+import { readOptionalFile } from "./optional-file.ts";
 
 // A held lock, inside this file only: it tells the retry to try again.
 class LockHeldError extends Data.TaggedError("LockHeldError") {}
@@ -21,17 +22,14 @@ const removeDir = Effect.fn("fileLock.removeDir")(function* (dir: string) {
 
 // The owner of the lock at `dir`, or undefined when no owner file is there.
 const readOwner = Effect.fn("fileLock.readOwner")(function* (dir: string) {
-  const fs = yield* FileSystem.FileSystem;
-  return yield* fs.readFileString(join(dir, "owner")).pipe(
+  return yield* readOptionalFile(join(dir, "owner")).pipe(
     Effect.map((text): Owner | undefined => {
+      if (text === undefined) {
+        return undefined;
+      }
       const [pid = "", token = "", started = ""] = text.split("\n");
       return { pid: Number(pid), token, started };
     }),
-    Effect.catchTag("SystemError", (error) =>
-      error.reason === "NotFound"
-        ? Effect.succeed(undefined)
-        : Effect.fail(error),
-    ),
   );
 });
 

@@ -26,7 +26,6 @@ export class Style extends Effect.Service<Style>()("proofbox/Style", {
     return {
       look,
       live: terminal,
-      color,
       columns: output.terminal.columns,
       paint,
       mark: (tone: keyof typeof marks) => paint(tone, marks[tone]),

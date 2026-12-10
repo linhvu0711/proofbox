@@ -12,11 +12,8 @@ import type { DockerClient } from "./docker-client.ts";
 
 export const BASE_IMAGE_DIR = packagePath("images/linux/");
 
-export const baseImageVersion = (
-  dir: string,
-  bundle: ReadonlyArray<unknown>,
-): Effect.Effect<string, ProviderError, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
+export const baseImageVersion = Effect.fn("baseImage.baseImageVersion")(
+  function* (dir: string, bundle: ReadonlyArray<unknown>) {
     const fs = yield* FileSystem.FileSystem;
     const entries = yield* Effect.tryPromise({
       try: () => readdir(dir, { recursive: true, withFileTypes: true }),
@@ -50,7 +47,8 @@ export const baseImageVersion = (
     }
     hash.update(JSON.stringify(bundle));
     return hash.digest("hex").slice(0, 12);
-  });
+  },
+);
 
 export const baseImageTag = (version: string) =>
   `proofbox-base-linux:${version}`;

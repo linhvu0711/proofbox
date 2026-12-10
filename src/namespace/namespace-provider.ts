@@ -7,6 +7,7 @@ import {
   platformReason,
 } from "../errors.ts";
 import { type KeeperPaths, keeperPaths, runtimeDir } from "../keeper/paths.ts";
+import { readOptionalFile } from "../optional-file.ts";
 import type {
   ListResult,
   Provider,
@@ -17,7 +18,12 @@ import type {
 import { fileStem } from "../sandbox-id.ts";
 import { pushHostLife } from "./host-life.ts";
 import type { LinuxHost } from "./linux-host.ts";
-import type { ApiError, ApiLoginError, NamespaceApi } from "./namespace-api.ts";
+import type {
+  ApiError,
+  ApiLoginError,
+  ListError,
+  NamespaceApi,
+} from "./namespace-api.ts";
 import { makeNamespaceCreate } from "./namespace-create.ts";
 import {
   fail,
@@ -27,7 +33,6 @@ import {
   sandboxId,
 } from "./namespace-host.ts";
 import { NAMESPACE_LOGIN_FILES, tenantTokenFor } from "./namespace-login.ts";
-import { unreachable } from "./namespace-request.ts";
 import { completeLogin, startLogin } from "./namespace-signin.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
 import type { Link, OpenLink, SshForward } from "./ssh-link.ts";
@@ -66,19 +71,12 @@ export const makeNamespaceProvider = (deps: {
     ref: SandboxRef,
   ) {
     const file = (yield* refPaths(ref)).os;
-    const text = yield* deps.fs
-      .readFileString(file)
-      .pipe(
-        Effect.catchAll((error) =>
-          error._tag === "SystemError" && error.reason === "NotFound"
-            ? Effect.succeed(undefined)
-            : Effect.fail(
-                fail(
-                  `could not read the OS file ${file}: ${platformReason(error)}`,
-                ),
-              ),
-        ),
-      );
+    const text = yield* readOptionalFile(file).pipe(
+      Effect.provideService(FileSystem.FileSystem, deps.fs),
+      Effect.mapError((error) =>
+        fail(`could not read the OS file ${file}: ${platformReason(error)}`),
+      ),
+    );
     if (text !== undefined) {
       return hostFor(text.trim());
     }
@@ -235,8 +233,11 @@ export const makeNamespaceProvider = (deps: {
       (region) => listHostsFor(region).pipe(Effect.either),
       { concurrency: 2 },
     );
-    const unreached: Array<{ where: string; reason: string }> = [];
-    const failures: Array<ApiError | ApiLoginError> = [];
+    const unreached: Array<{
+      readonly where: string;
+      readonly reason: string;
+    }> = [];
+    const failures: Array<ListError> = [];
     const hosts = perRegion.flatMap((entry, index) => {
       if (Either.isLeft(entry)) {
         failures.push(entry.left);
@@ -259,9 +260,9 @@ export const makeNamespaceProvider = (deps: {
     const byId = new Map<
       string,
       {
-        host: NamespaceHost;
-        region: string;
-        instance: (typeof hosts)[number]["instance"];
+        readonly host: NamespaceHost;
+        readonly region: string;
+        readonly instance: (typeof hosts)[number]["instance"];
       }
     >();
     for (const host of hosts) {
@@ -365,7 +366,6 @@ export const makeNamespaceProvider = (deps: {
       unfinished,
     } satisfies ListResult;
   }).pipe(
-    Effect.catchTag("SandboxGoneError", () => Effect.fail(unreachable())),
     Effect.catchTag("NotLoggedInError", () =>
       Effect.succeed({
         infos: [],
@@ -378,9 +378,7 @@ export const makeNamespaceProvider = (deps: {
   const del = Effect.fn("NamespaceProvider.del")(function* (ref: SandboxRef) {
     const region = ref.region ?? "";
     const instanceId = ref.name;
-    const hosts = yield* listHostsFor(region).pipe(
-      Effect.catchTag("SandboxGoneError", () => Effect.succeed([])),
-    );
+    const hosts = yield* listHostsFor(region);
     const present = hosts.some((host) => host.instance.id === instanceId);
     if (present) {
       yield* api

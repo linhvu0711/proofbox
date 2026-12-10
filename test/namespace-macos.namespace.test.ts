@@ -269,7 +269,10 @@ describe("Namespace macOS Provider", () => {
         );
       });
       // Then
-      const [address, passwordLine] = lines as [string, string];
+      const [address, passwordLine] = lines;
+      if (address === undefined || passwordLine === undefined) {
+        throw new Error(`live printed ${lines.length} lines, want 2`);
+      }
       expect(address).toMatch(/^127\.0\.0\.1:\d+$/);
       expect(passwordLine).toMatch(/^password [A-Za-z0-9]{8}$/);
       port = Number(address.split(":")[1]);
@@ -348,7 +351,13 @@ describe("Namespace macOS Provider", () => {
       const entry = (await liveInstances()).find((item) => item.id === host);
       const net = await runCli(env, ["exec", id, "--", "ifconfig"]);
       const addresses = [...net.stdout.matchAll(/inet (\d+\.\d+\.\d+\.\d+)/g)]
-        .map((match) => match[1] as string)
+        .map((match) => {
+          const address = match[1];
+          if (address === undefined) {
+            throw new Error(`no address in ${match[0]}`);
+          }
+          return address;
+        })
         .filter((address) => address !== "127.0.0.1");
       // Then
       expect(entry === undefined || !("ingress" in entry)).toBe(true);
@@ -957,11 +966,9 @@ describe("Namespace macOS Recording", () => {
       "/var/lib/proofbox/action-log.jsonl",
     ]);
     // Then
-    const entry = JSON.parse(tail.stdout.trim()) as {
-      kind: string;
-      x: number;
-      y: number;
-    };
+    const entry = Schema.decodeUnknownSync(Schema.parseJson(ActionLogLine))(
+      tail.stdout.trim(),
+    );
     expect(entry.kind).toBe("click");
     expect(entry.x).toBe(640);
     expect(entry.y).toBe(400);
@@ -989,8 +996,10 @@ describe("Namespace macOS Recording", () => {
     const frames = /frame=\s*(\d+)/.exec(last.stdout)?.[1];
     const at = /time=(\d+):(\d+):([\d.]+)/.exec(last.stdout);
     expect(frames).toBeDefined();
-    expect(at).not.toBeNull();
-    const [h, m, s] = (at as RegExpExecArray).slice(1).map(Number);
+    if (at === null) {
+      throw new Error(`no time= in ffmpeg output: ${last.stdout}`);
+    }
+    const [h, m, s] = at.slice(1).map(Number);
     const elapsed = (h ?? 0) * 3600 + (m ?? 0) * 60 + (s ?? 0);
     expect(Number(frames)).toBeGreaterThanOrEqual(
       Math.floor(elapsed * 30 * 0.98),

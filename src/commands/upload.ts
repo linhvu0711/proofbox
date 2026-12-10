@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from "node:path";
+import { CommandExecutor } from "@effect/platform";
 import { Duration, Effect, Schema, Stream } from "effect";
 import { withDeadlinePush } from "../deadline.ts";
 import {
@@ -214,11 +215,17 @@ export const sendWorkFolder = Effect.fn("upload.sendWorkFolder")(function* (
             );
           }
           if (diff.send.length !== 0) {
+            const executor = yield* CommandExecutor.CommandExecutor;
             yield* runInSandbox(
               keeper,
               rawId,
               ["tar", "-x", "-f", "-"],
-              packFiles(folder, rawId, diff.send, maxSize),
+              packFiles(folder, rawId, diff.send, maxSize).pipe(
+                Stream.provideService(
+                  CommandExecutor.CommandExecutor,
+                  executor,
+                ),
+              ),
             );
           }
           if (
@@ -227,7 +234,17 @@ export const sendWorkFolder = Effect.fn("upload.sendWorkFolder")(function* (
             old === undefined
           ) {
             const list = new TextEncoder().encode(
-              JSON.stringify(Schema.encodeSync(HashList)(toHashList(files))),
+              yield* Schema.encode(Schema.parseJson(HashList))(
+                toHashList(files),
+              ).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new ProviderError({
+                      provider: id.provider.name,
+                      reason: causeText(error),
+                    }),
+                ),
+              ),
             );
             yield* runInSandbox(
               keeper,
@@ -254,9 +271,9 @@ export const sendWorkFolder = Effect.fn("upload.sendWorkFolder")(function* (
 
 export const uploadWorkFolder = Effect.fn("upload.uploadWorkFolder")(
   function* (args: {
-    id: string;
-    folder: string;
-    maxSize?: number | undefined;
+    readonly id: string;
+    readonly folder: string;
+    readonly maxSize?: number | undefined;
   }) {
     const maxSize = args.maxSize ?? MAX_SIZE_DEFAULT;
     const files = yield* readWorkFolder(args.folder, maxSize);

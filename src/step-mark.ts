@@ -3,7 +3,7 @@ import { BadMarkError } from "./errors.ts";
 import { Progress } from "./progress.ts";
 
 // The most characters a mark keeps; a longer label is cut to this many.
-export const MARK_MAX = 60;
+const MARK_MAX = 60;
 
 // Characters are code points. The cut never splits an emoji: one that would
 // cross the limit, such as a thumbs-up with a skin tone, is left out whole.

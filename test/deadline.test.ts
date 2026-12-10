@@ -23,7 +23,7 @@ import {
   pushInterval,
 } from "../src/deadline.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
-import { type ProviderEntry, Providers } from "../src/provider.ts";
+import { Providers } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
@@ -56,10 +56,12 @@ const sandboxName = Effect.gen(function* () {
   return Chunk.toReadonlyArray(out).join("").trim().replace("fake:", "");
 });
 
-const fake = Effect.flatMap(
-  Providers,
-  (providers) => (providers.get("fake") as ProviderEntry).load,
-);
+const fake = Effect.flatMap(Providers, (providers) => {
+  const entry = providers.get("fake");
+  return entry === undefined
+    ? Effect.dieMessage("Providers has no fake entry")
+    : entry.load;
+});
 
 describe("Deadline", () => {
   afterEach(() => {
@@ -151,6 +153,17 @@ describe("Deadline", () => {
       expect(Duration.toSeconds(yield* parseSpan("idle", "15m"))).toBe(900);
       expect(Duration.toSeconds(yield* parseSpan("max-life", "3h"))).toBe(
         10800,
+      );
+    }),
+  );
+
+  it.effect("parseSpan refuses a span past the date range", () =>
+    Effect.gen(function* () {
+      // When
+      const error = yield* Effect.flip(parseSpan("idle", "9999999999h"));
+      // Then
+      expect(error.message).toBe(
+        'Bad --idle "9999999999h": use a whole number with s, m, or h, for example 15m',
       );
     }),
   );

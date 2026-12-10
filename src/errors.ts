@@ -86,6 +86,13 @@ export class KeeperLostError extends Data.TaggedError("KeeperLostError")<{
   readonly reason?: string | undefined;
 }> {}
 
+// The first line from a Caller is not a request the Keeper knows.
+export class BadRequestError extends Data.TaggedError("BadRequestError") {
+  get message() {
+    return "bad request";
+  }
+}
+
 export class BadSpanError extends Data.TaggedError("BadSpanError")<{
   readonly flag: string;
   readonly value: string;

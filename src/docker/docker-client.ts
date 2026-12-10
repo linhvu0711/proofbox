@@ -144,11 +144,12 @@ export const localDockerHost = (
       : fail(error.message);
   return {
     provider: "docker",
-    run: (argv) =>
+    run: Effect.fn("DockerHost.run")((argv: ReadonlyArray<string>) =>
       captureCommand(Command.make("docker", ...argv)).pipe(
         Effect.provideService(CommandExecutor.CommandExecutor, executor),
         Effect.mapError((error) => spawnError(error)),
       ),
+    ),
     stream: (argv, options) =>
       commandEvents<DockerError>(
         executor,
@@ -361,13 +362,14 @@ export const makeDockerClient = <E = never>(
     }
   });
 
-  const run = (args: ReadonlyArray<string>) => capture(["run", "-d", ...args]);
+  const run = Effect.fn("DockerClient.run")((args: ReadonlyArray<string>) =>
+    capture(["run", "-d", ...args]),
+  );
 
-  const execText = (
-    container: string,
-    user: string,
-    argv: ReadonlyArray<string>,
-  ) => capture(["exec", "-u", user, container, ...argv]);
+  const execText = Effect.fn("DockerClient.execText")(
+    (container: string, user: string, argv: ReadonlyArray<string>) =>
+      capture(["exec", "-u", user, container, ...argv]),
+  );
 
   const execStream = (
     container: string,

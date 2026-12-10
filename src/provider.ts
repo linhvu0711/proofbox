@@ -12,6 +12,7 @@ import {
 import type { Transport } from "./command-checks.ts";
 import {
   type BadLoginsFileError,
+  type LinkDroppedError,
   type LoginExpiredError,
   type MacPrepareError,
   MissingCapabilityError,
@@ -94,16 +95,18 @@ interface BrowserWay {
   >;
 }
 
+export type CheckToken = (
+  token: Redacted.Redacted<string>,
+  region: Option.Option<string>,
+) => Effect.Effect<
+  ProviderAccount,
+  TokenRejectedError | TokenPermissionError | ProviderUnavailableError
+>;
+
 interface LoginWays {
   readonly _tag: "Ways";
   readonly browser?: BrowserWay;
-  readonly checkToken: (
-    token: Redacted.Redacted<string>,
-    region: Option.Option<string>,
-  ) => Effect.Effect<
-    ProviderAccount,
-    TokenRejectedError | TokenPermissionError | ProviderUnavailableError
-  >;
+  readonly checkToken: CheckToken;
 }
 
 // What a Provider offers `proofbox auth`: no login at all, or its own
@@ -166,6 +169,11 @@ export type ExecEvent =
 export interface ExecOptions {
   readonly stdin?: Stream.Stream<Uint8Array, ProviderError>;
 }
+
+export type ExecStream = Stream.Stream<
+  ExecEvent,
+  ProviderError | ProviderUnavailableError | SandboxGoneError | LinkDroppedError
+>;
 
 // What a read or a Deadline push of one Sandbox can fail with.
 export type SandboxCallError =

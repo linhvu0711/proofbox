@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Schema } from "effect";
 import { type CliEnv, runCli } from "./cli.ts";
 
 // A browser page on a Mac that logs each input event it sees, the macOS
@@ -7,17 +8,18 @@ import { type CliEnv, runCli } from "./cli.ts";
 
 const DIR = "/tmp/proofbox-events";
 
-export interface PageEvent {
-  readonly type: string;
-  readonly x?: number;
-  readonly y?: number;
-  readonly button?: number;
-  readonly key?: string;
-  readonly ctrl?: boolean;
-  readonly meta?: boolean;
-  readonly value?: string;
-  readonly dir?: string;
-}
+export const PageEvent = Schema.Struct({
+  type: Schema.String,
+  x: Schema.optional(Schema.Number),
+  y: Schema.optional(Schema.Number),
+  button: Schema.optional(Schema.Number),
+  key: Schema.optional(Schema.String),
+  ctrl: Schema.optional(Schema.Boolean),
+  meta: Schema.optional(Schema.Boolean),
+  value: Schema.optional(Schema.String),
+  dir: Schema.optional(Schema.String),
+});
+export type PageEvent = typeof PageEvent.Type;
 
 const sendFile = (env: CliEnv, id: string, name: string) =>
   runCli(env, [
@@ -46,7 +48,7 @@ export const readEvents = async (
   return result.stdout
     .split("\n")
     .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as PageEvent);
+    .map((line) => Schema.decodeUnknownSync(Schema.parseJson(PageEvent))(line));
 };
 
 // The modifiers the Mac thinks are held, as held-modifiers.swift prints

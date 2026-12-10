@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import {
@@ -256,10 +256,16 @@ describe("Docker Provider", () => {
       /^docker:[a-z0-9]{6} {2}linux {2}base [0-9a-f]{12} {2}deadline \S+ {2}max life \S+$/,
     );
     expect(row).toContain(`base ${version}`);
-    const rows = JSON.parse(json.stdout) as ReadonlyArray<{
-      id: string;
-      base?: string;
-    }>;
+    const rows = Schema.decodeUnknownSync(
+      Schema.parseJson(
+        Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            base: Schema.optional(Schema.String),
+          }),
+        ),
+      ),
+    )(json.stdout);
     expect(rows.find((entry) => entry.id === id)?.base).toBe(version);
   });
 

@@ -4,6 +4,7 @@ import { FileSystem } from "@effect/platform";
 import { Config, Duration, Effect, Schema } from "effect";
 import { BadLoginsFileError, LoginsBusyError } from "../errors.ts";
 import { withFileLock } from "../file-lock.ts";
+import { readOptionalFile } from "../optional-file.ts";
 
 export const SavedLogin = Schema.Union(
   // The token way: the token itself, saved verbatim.
@@ -38,18 +39,11 @@ const loginsPath = Effect.map(Config.string("HOME"), (home) =>
 
 // A missing file means no logins; anything unreadable is a bad one.
 export const readLogins = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* loginsPath;
   const bad = (reason: string) => new BadLoginsFileError({ path, reason });
-  const text = yield* fs
-    .readFileString(path)
-    .pipe(
-      Effect.catchAll((error) =>
-        error._tag === "SystemError" && error.reason === "NotFound"
-          ? Effect.succeed(undefined)
-          : Effect.fail(bad("could not be read")),
-      ),
-    );
+  const text = yield* readOptionalFile(path).pipe(
+    Effect.mapError(() => bad("could not be read")),
+  );
   if (text === undefined) {
     return {};
   }

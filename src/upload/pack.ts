@@ -1,5 +1,4 @@
-import { Command } from "@effect/platform";
-import { NodeContext } from "@effect/platform-node";
+import { Command, type CommandExecutor } from "@effect/platform";
 import { Effect, Stream } from "effect";
 import {
   localFailure,
@@ -16,7 +15,8 @@ export const packFiles = (
   limit: number,
 ): Stream.Stream<
   Uint8Array,
-  ProviderError | UploadFailedError | WorkFileGrewError
+  ProviderError | UploadFailedError | WorkFileGrewError,
+  CommandExecutor.CommandExecutor
 > =>
   Stream.unwrapScoped(
     Effect.gen(function* () {
@@ -69,4 +69,4 @@ export const packFiles = (
       ).pipe(Stream.drain);
       return Stream.concat(Stream.merge(outputs, drained), checked);
     }),
-  ).pipe(Stream.provideSomeLayer(NodeContext.layer));
+  );

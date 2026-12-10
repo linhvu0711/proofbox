@@ -189,10 +189,7 @@ describe("Base image", () => {
   it.effect("a Base image that exists is not built again", () =>
     Effect.gen(function* () {
       // Given: the image tag already exists
-      const client = stubClient(
-        true,
-        Effect.die("should not build"),
-      ) as DockerClient;
+      const client = stubClient(true, Effect.die("should not build"));
       // When
       yield* ensureBaseImage(client, {
         dir: "/unused",

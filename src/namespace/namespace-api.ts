@@ -9,7 +9,7 @@ import {
 import { extractClaims, fromBearerToken } from "@namespacelabs/sdk/auth";
 import { InstanceMetadata_Status } from "@namespacelabs/sdk/proto/namespace/cloud/compute/v1beta/compute_pb";
 import { LabelFilterEntry_LabelFilterOp } from "@namespacelabs/sdk/proto/namespace/stdlib/labels_pb";
-import { Config, Effect, Option, Redacted, Schema } from "effect";
+import { Config, Effect, Option, Redacted } from "effect";
 import {
   type BadLoginsFileError,
   LoginExpiredError,
@@ -23,6 +23,7 @@ import {
   TokenRejectedError,
 } from "../errors.ts";
 import type {
+  CheckToken,
   ProviderAccount,
   ProviderLogin,
   TokenRequest,
@@ -32,7 +33,6 @@ import {
   limitedTransport,
   type Meanings,
   namespaceError,
-  postJson,
   unreachable,
 } from "./namespace-request.ts";
 import { DEFAULT_REGION } from "./regions.ts";
@@ -50,6 +50,9 @@ export type ApiError =
   | SandboxGoneError
   | TokenRejectedError
   | TokenPermissionError;
+
+// `list` names no instance, so no answer of it means a Sandbox is gone.
+export type ListError = Exclude<ApiError, SandboxGoneError> | ApiLoginError;
 
 // One Namespace instance as `list` reports it: its id, its labels as a
 // name → value record, and the continent it runs on — every endpoint's
@@ -77,15 +80,6 @@ export interface SshConfig {
   readonly privateKey: Uint8Array;
   readonly hostKeys: ReadonlyArray<string>;
 }
-
-// GetSSHConfig's Connect-JSON answer: strings and a non-empty host-key
-// list (each entry base64 as it arrives).
-const SshConfigBody = Schema.Struct({
-  username: Schema.String,
-  endpoint: Schema.String,
-  sshPrivateKey: Schema.String,
-  sshHostKeys: Schema.NonEmptyArray(Schema.String),
-});
 
 // What a create asks the Compute API for; proofbox shapes it.
 export interface CreateReq {
@@ -122,7 +116,7 @@ export interface NamespaceApi {
   readonly list: (
     region: string,
     labels: ReadonlyArray<LabelEntry>,
-  ) => Effect.Effect<ReadonlyArray<InstanceListed>, ApiError | ApiLoginError>;
+  ) => Effect.Effect<ReadonlyArray<InstanceListed>, ListError>;
   readonly sshConfig: (
     region: string,
     instanceId: string,
@@ -131,13 +125,7 @@ export interface NamespaceApi {
     image: string,
     hours: number,
   ) => Effect.Effect<void, ApiError | ApiLoginError>;
-  readonly checkToken: (
-    token: Redacted.Redacted<string>,
-    region: Option.Option<string>,
-  ) => Effect.Effect<
-    ProviderAccount,
-    TokenRejectedError | TokenPermissionError | ProviderUnavailableError
-  >;
+  readonly checkToken: CheckToken;
   readonly makeToken: (
     tenant: Redacted.Redacted<string>,
     request: TokenRequest,
@@ -154,13 +142,11 @@ export interface NamespaceApi {
 // ends at the first `)` so the size is included.
 const capacityClause = /ran out of capacity:[^)]*\)/;
 
-// What a refused Compute or registry call means: `host` is the instance a
-// `not_found` is about, `need` the right a permission error names.
+// What a refused Compute or registry call means: `need` is the right a
+// permission error names.
 const apiMeanings = (options?: {
-  readonly host?: { readonly region: string; readonly instanceId: string };
   readonly need?: string;
-}): Meanings<ApiError> => {
-  const host = options?.host;
+}): Meanings<Exclude<ApiError, SandboxGoneError>> => {
   return {
     unauthenticated: () => new TokenRejectedError({ provider: "namespace" }),
     permissionDenied: (call) =>
@@ -176,20 +162,25 @@ const apiMeanings = (options?: {
         limit: found === null ? message : found[0],
       });
     },
-    ...(host === undefined
-      ? {}
-      : {
-          notFound: () =>
-            new SandboxGoneError({
-              id: formatSandboxId({
-                provider: "ns",
-                region: host.region,
-                name: host.instanceId,
-              }),
-            }),
-        }),
   };
 };
+
+// What a refused call about one instance means: a `not_found` is that
+// instance gone.
+const hostMeanings = (host: {
+  readonly region: string;
+  readonly instanceId: string;
+}): Meanings<ApiError> => ({
+  ...apiMeanings(),
+  notFound: () =>
+    new SandboxGoneError({
+      id: formatSandboxId({
+        provider: "ns",
+        region: host.region,
+        name: host.instanceId,
+      }),
+    }),
+});
 
 // The Compute API base URL for a region; `{region}` in
 // PROOFBOX_NAMESPACE_COMPUTE_URL is replaced by the region.
@@ -409,7 +400,7 @@ export const makeNamespaceApi = (deps: {
       try: () => client.compute.waitInstanceSync({ instanceId }),
       catch: namespaceError(
         "ComputeService.WaitInstanceSync",
-        apiMeanings({ host: { region, instanceId } }),
+        hostMeanings({ region, instanceId }),
       ),
     });
   });
@@ -423,7 +414,7 @@ export const makeNamespaceApi = (deps: {
       try: () => client.compute.destroyInstance({ instanceId }),
       catch: namespaceError(
         "ComputeService.DestroyInstance",
-        apiMeanings({ host: { region, instanceId } }),
+        hostMeanings({ region, instanceId }),
       ),
     });
   });
@@ -442,50 +433,40 @@ export const makeNamespaceApi = (deps: {
         }),
       catch: namespaceError(
         "ComputeService.ExtendInstance",
-        apiMeanings({ host: { region, instanceId } }),
+        hostMeanings({ region, instanceId }),
       ),
     });
   });
 
-  // GetSSHConfig answers an `sshHostKeys` field the SDK's proto does not
-  // model yet, so this one call goes over Connect JSON itself: a POST to
-  // `/<service>/<method>` with a JSON body, errors in Connect's shape.
   const sshConfig = Effect.fn("NamespaceApi.sshConfig")(function* (
     region: string,
     instanceId: string,
   ) {
-    const hand = yield* deps.login;
-    const base = (yield* computeUrlTemplate.pipe(
-      Effect.mapError(
-        (error) =>
-          new ProviderError({ provider: "namespace", reason: error.message }),
+    const client = yield* loggedClient(region);
+    const answer = yield* Effect.tryPromise({
+      try: () => client.compute.getSSHConfig({ instanceId }),
+      catch: namespaceError(
+        "ComputeService.GetSSHConfig",
+        hostMeanings({ region, instanceId }),
       ),
-    )).replaceAll("{region}", region);
-    const answer = yield* postJson({
-      base,
-      service: "namespace.cloud.compute.v1beta.ComputeService",
-      method: "GetSSHConfig",
-      body: { instanceId },
-      bearer: Redacted.value(hand.token),
-      meanings: apiMeanings({ host: { region, instanceId } }),
     });
-    const decoded = yield* Schema.decodeUnknown(SshConfigBody)(answer).pipe(
-      Effect.option,
-    );
-    if (Option.isNone(decoded)) {
+    // The SDK reads a field missing from the answer as empty.
+    if (
+      answer.username === "" ||
+      answer.endpoint === "" ||
+      answer.sshPrivateKey.length === 0 ||
+      answer.sshHostKeys.length === 0
+    ) {
       return yield* new ProviderError({
         provider: "namespace",
         reason: "ComputeService.GetSSHConfig gave an incomplete answer",
       });
     }
-    const body = decoded.value;
     return {
-      username: body.username,
-      endpoint: body.endpoint,
-      privateKey: new Uint8Array(Buffer.from(body.sshPrivateKey, "base64")),
-      hostKeys: body.sshHostKeys.map((key) =>
-        Buffer.from(key, "base64").toString("utf8"),
-      ),
+      username: answer.username,
+      endpoint: answer.endpoint,
+      privateKey: answer.sshPrivateKey,
+      hostKeys: answer.sshHostKeys.map((key) => new TextDecoder().decode(key)),
     } satisfies SshConfig;
   });
 
