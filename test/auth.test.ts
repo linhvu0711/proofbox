@@ -1479,9 +1479,9 @@ describe("auth", () => {
     expect(
       readdirSync(env.runtime).filter((f) => f.includes("creating")),
     ).toEqual([]);
-    // The create goes on to start a Keeper for the Sandbox logout deleted,
-    // which takes about ten seconds to give up.
-  }, 60_000);
+    // The create goes on to start a Keeper for the Sandbox logout deleted;
+    // it ends once that Keeper exits.
+  });
 
   it("auth logout interrupted while it waits keeps the login", async () => {
     // Given: a create still running
