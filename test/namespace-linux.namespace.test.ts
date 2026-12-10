@@ -16,13 +16,13 @@ import {
 } from "./support/namespace-live.ts";
 import { recordStop, rightClickCentre } from "./support/recording.ts";
 
-// Real Namespace hosts cost money, so the describe makes one Linux host,
-// shares it, and deletes it.
-
 describe("Namespace Linux Provider over sshd", () => {
   let env: CliEnv;
   let id: string;
 
+  // Real Namespace hosts cost money: this describe pays for one Linux host,
+  // made in beforeAll and deleted in afterAll, in place of one host per
+  // test. Each test makes its own files on it.
   beforeAll(async () => {
     env = makeEnv({ docker: true, namespace: true });
     const created = await runCli(env, [
@@ -51,7 +51,11 @@ describe("Namespace Linux Provider over sshd", () => {
     });
   });
 
-  it("record stop after 25 Step marks gets its Proof video with no stall line", async () => {
+  // Needs up to 15 min: 25 Step marks with a right click each, then a
+  // record stop that may take 5 min.
+  it("record stop after 25 Step marks gets its Proof video with no stall line", {
+    timeout: 900_000,
+  }, async () => {
     // Given: the host from beforeAll, a Recording with 25 Step marks
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     trackTempDir(dir);
@@ -76,7 +80,7 @@ describe("Namespace Linux Provider over sshd", () => {
     expect(stopped.stderr).not.toContain("sent no bytes");
     const bytes = readFileSync(join(dir, "proof.mp4"));
     expect(bytes.subarray(4, 8).toString("ascii")).toBe("ftyp");
-  }, 900_000);
+  });
 
   it("exec sh -c 'exit 3' on Linux exits 3", async () => {
     // Given: the host from beforeAll
@@ -88,21 +92,33 @@ describe("Namespace Linux Provider over sshd", () => {
 
   it("Ctrl-C ends a Linux exec within 10 s", async () => {
     // Given: the host from beforeAll
-    // When: Ctrl-C 5 s after a 600 s command starts
-    const start = performance.now();
-    await runCli(env, ["exec", id, "--", "sleep", "600"], {
-      onSpawn: (interrupt) => {
-        setTimeout(interrupt, 5000);
+    // When: Ctrl-C once a 600 s command says it started
+    let sent = 0;
+    await runCli(
+      env,
+      ["exec", id, "--", "sh", "-c", "echo started >&2; exec sleep 600"],
+      {
+        onStderr: (chunk, interrupt) => {
+          if (chunk.includes("started") && sent === 0) {
+            sent = performance.now();
+            interrupt();
+          }
+        },
       },
-    });
-    const millis = performance.now() - start;
+    );
+    const millis = performance.now() - sent;
     // Then
-    expect(millis).toBeLessThan(15000);
+    expect(sent).toBeGreaterThan(0);
+    expect(millis).toBeLessThan(10_000);
   });
 
-  it("a quiet 600 s exec on Linux ends with exit 0", async () => {
+  // Needs up to 12 min: the exec sleeps 600 s on the host and must end by
+  // 660 s.
+  it("a quiet 600 s exec on Linux ends with exit 0", {
+    timeout: 720_000,
+  }, async () => {
     // Given: the host from beforeAll
     // When, Then
     await expectQuietExec(env, id);
-  }, 720_000);
+  });
 });
