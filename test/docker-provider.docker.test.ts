@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -51,17 +52,46 @@ const containerExists = async (name: string): Promise<boolean> =>
     out.split("\n").includes(name),
   );
 
-// Ends when the container stops. It runs with --rm, so one already gone
-// ends it too (P4).
-const gone = (name: string) =>
-  docker(["wait", name]).then(
-    () => undefined,
+// Ends when the container is removed: Docker's destroy event, replayed
+// from the container's creation, so a removal that already happened ends
+// it too. docker wait ends at the stop, before the removal.
+const gone = async (name: string) => {
+  const created = await docker([
+    "inspect",
+    "--format",
+    "{{.Created}}",
+    name,
+  ]).then(
+    (out) => out.trim(),
     (error: unknown) => {
-      if (!String(error).includes("No such container")) {
+      if (!String(error).includes("No such object")) {
         throw error;
       }
+      return undefined;
     },
   );
+  if (created === undefined) {
+    return;
+  }
+  const events = spawn("docker", [
+    "events",
+    "--since",
+    created,
+    "--filter",
+    `container=${name}`,
+    "--filter",
+    "event=destroy",
+    "--format",
+    "{{.Action}}",
+  ]);
+  await new Promise<void>((resolve, reject) => {
+    events.stdout.once("data", () => resolve());
+    events.once("error", reject);
+    events.once("close", (code) =>
+      reject(new Error(`docker events ended with ${code}`)),
+    );
+  }).finally(() => events.kill());
+};
 
 describe("Docker Provider", () => {
   const containers: string[] = [];
