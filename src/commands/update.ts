@@ -1,12 +1,12 @@
 import { Command, CommandExecutor } from "@effect/platform";
-import { Config, Effect, Option, Stream } from "effect";
+import { Config, Effect, Option, Schema, Stream } from "effect";
 import { CliOutput } from "../cli-output.ts";
 import { commandEvents } from "../command-events.ts";
 import { causeText, isSystemError, UpdateError } from "../errors.ts";
 import { Progress } from "../progress.ts";
 
 const REPO = "linhvu0711/proofbox";
-const HASH = /^[0-9a-fA-F]{7,40}$/;
+const CommitHash = Schema.String.pipe(Schema.pattern(/^[0-9a-fA-F]{7,40}$/));
 const FULL_HASH = /^[0-9a-f]{40}$/;
 
 // The GitHub REST API base, overridable for tests.
@@ -60,7 +60,7 @@ export const updateProofbox = Effect.fn("update.updateProofbox")(
     const progress = yield* Progress;
     const executor = yield* CommandExecutor.CommandExecutor;
     const ref = Option.getOrElse(options.commit, () => "main");
-    if (Option.isSome(options.commit) && !HASH.test(ref)) {
+    if (Option.isSome(options.commit) && !Schema.is(CommitHash)(ref)) {
       return yield* new UpdateError({
         reason:
           "--commit takes a commit hash of 7 to 40 hex characters, for example d527832.",

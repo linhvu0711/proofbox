@@ -1,9 +1,11 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { BadStepsError } from "../errors.ts";
 import { runAction } from "../pixel.ts";
 import { Progress } from "../progress.ts";
 
 const BUTTONS = { up: "4", down: "5", left: "6", right: "7" } as const;
+
+const ScrollSteps = Schema.Number.pipe(Schema.int(), Schema.positive());
 
 export const scrollAt = Effect.fn("scroll.scrollAt")(function* (options: {
   readonly id: string;
@@ -17,9 +19,9 @@ export const scrollAt = Effect.fn("scroll.scrollAt")(function* (options: {
   readonly glide?: string | undefined;
   readonly settle?: string | undefined;
 }) {
-  if (options.steps < 1) {
-    return yield* new BadStepsError({ steps: options.steps });
-  }
+  yield* Schema.decodeUnknown(ScrollSteps)(options.steps).pipe(
+    Effect.mapError(() => new BadStepsError({ steps: options.steps })),
+  );
   yield* runAction(options, {
     name: "scroll",
     points: [[options.x, options.y]],

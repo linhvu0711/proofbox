@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, ParseResult, Schema } from "effect";
 import { BadSizeError } from "./errors.ts";
 
 export const Size = Schema.Struct({
@@ -11,19 +11,26 @@ export const formatSize = (size: Size): string => `${size.cpu}x${size.ramGb}`;
 
 const SIZE_PATTERN = /^([1-9][0-9]*)x([1-9][0-9]*)$/;
 
-export const parseSize = Effect.fn("size.parseSize")(
-  (value: string): Effect.Effect<Size, BadSizeError> => {
+// A size as `--size` takes it, `<cpu>x<ramGb>`.
+const SizeText = Schema.transformOrFail(Schema.String, Size, {
+  strict: true,
+  decode: (value, _, ast) => {
     const match = SIZE_PATTERN.exec(value);
-    if (match === null) {
-      return Effect.fail(new BadSizeError({ value }));
-    }
-    const cpu = Number(match[1]);
-    const ramGb = Number(match[2]);
-    if (!Number.isSafeInteger(cpu) || !Number.isSafeInteger(ramGb)) {
-      return Effect.fail(new BadSizeError({ value }));
-    }
-    return Effect.succeed({ cpu, ramGb });
+    return match === null
+      ? ParseResult.fail(new ParseResult.Type(ast, value))
+      : ParseResult.succeed({
+          cpu: Number(match[1]),
+          ramGb: Number(match[2]),
+        });
   },
+  encode: (size) => ParseResult.succeed(formatSize(size)),
+});
+
+export const parseSize = Effect.fn("size.parseSize")(
+  (value: string): Effect.Effect<Size, BadSizeError> =>
+    Schema.decodeUnknown(SizeText)(value).pipe(
+      Effect.mapError(() => new BadSizeError({ value })),
+    ),
 );
 
 export const OUT_OF_MEMORY_EXIT = 122;

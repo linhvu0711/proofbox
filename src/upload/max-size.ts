@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, ParseResult, Schema } from "effect";
 import { BadSpanError } from "../errors.ts";
 
 export const MAX_SIZE_DEFAULT = 500_000_000;
@@ -13,24 +13,33 @@ const badMaxSize = (value: string) =>
     example: "800MB",
   });
 
-export const parseMaxSize = Effect.fn("maxSize.parseMaxSize")(
-  (value: string): Effect.Effect<number, BadSpanError> => {
-    const match = SIZE_PATTERN.exec(value);
-    if (match === null) {
-      return Effect.fail(badMaxSize(value));
-    }
-    const count = Number(match[1]);
-    const unit = match[2] === "MB" ? 1_000_000 : 1_000_000_000;
-    const bytes = count * unit;
-    if (!Number.isSafeInteger(bytes)) {
-      return Effect.fail(badMaxSize(value));
-    }
-    return Effect.succeed(bytes);
-  },
-);
-
 // The inverse of parseMaxSize: GB when the bytes are whole GB, else MB.
 export const formatMaxSize = (bytes: number): string =>
   bytes % 1_000_000_000 === 0
     ? `${bytes / 1_000_000_000}GB`
     : `${bytes / 1_000_000}MB`;
+
+// A byte count as `--max-size` takes it, `<count>MB` or `<count>GB`.
+const MaxSizeText = Schema.transformOrFail(
+  Schema.String,
+  Schema.Number.pipe(Schema.int(), Schema.positive()),
+  {
+    strict: true,
+    decode: (value, _, ast) => {
+      const match = SIZE_PATTERN.exec(value);
+      return match === null
+        ? ParseResult.fail(new ParseResult.Type(ast, value))
+        : ParseResult.succeed(
+            Number(match[1]) * (match[2] === "MB" ? 1_000_000 : 1_000_000_000),
+          );
+    },
+    encode: (bytes) => ParseResult.succeed(formatMaxSize(bytes)),
+  },
+);
+
+export const parseMaxSize = Effect.fn("maxSize.parseMaxSize")(
+  (value: string): Effect.Effect<number, BadSpanError> =>
+    Schema.decodeUnknown(MaxSizeText)(value).pipe(
+      Effect.mapError(() => badMaxSize(value)),
+    ),
+);
