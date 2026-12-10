@@ -32,13 +32,11 @@ import {
   ProviderError,
   ProviderUnavailableError,
 } from "../src/errors.ts";
-import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { runHelper } from "../src/helper.ts";
 import { runKeeper } from "../src/keeper/keeper.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { keeperAnswers } from "../src/keeper/lifecycle.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
-import { Progress } from "../src/progress.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
 import { sleepsNear } from "./support/clock.ts";
@@ -48,10 +46,8 @@ import {
   keeperClientLayers,
   startKeeper,
 } from "./support/keeper.ts";
-import { noProgress } from "./support/layers.ts";
-import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
-import { providerEntry } from "./support/providers.ts";
+import { fakeSandbox, providerEntry } from "./support/providers.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -84,31 +80,38 @@ const runtimeConfig = (env: { runtime: string }) =>
     ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]])),
   );
 
+type SandboxOptions = {
+  readonly maxLife?: Duration.Duration;
+  readonly desktop?: boolean;
+  readonly linkLostReads?: number;
+};
+
+// A Keeper for the fake Sandbox `name`, run in this process until it ends.
+const fakeKeeper = Effect.fn("keeperTest.fakeKeeper")(function* (
+  fake: Provider,
+  name: string,
+  giveUpAt?: Date,
+) {
+  return yield* runKeeper(`fake:${name}`, giveUpAt).pipe(
+    Effect.provideService(Providers, new Map([["fake", providerEntry(fake)]])),
+    Effect.provide(NodeContext.layer),
+  );
+});
+
 // A fake Sandbox made at t=0, and a Provider that counts the `get` and
 // `extend` calls made to it from the CLI side in `calls`, and the Keeper's
 // own reads of the Sandbox over its Connection (the gone-watch) in
 // `watched`. The first `linkLostReads` gone-watch reads fail link-lost.
 const countedSandbox = (
   env: { root: string; runtime: string },
-  options: {
-    readonly maxLife?: Duration.Duration;
-    readonly desktop?: boolean;
-    readonly linkLostReads?: number;
-  } = {},
+  options: SandboxOptions = {},
 ) =>
   Effect.gen(function* () {
-    const fake = makeFakeProvider({
-      fs: nodeFs,
-      root: env.root,
-      watch: "none",
-    });
-    const info = yield* fake
-      .create({
-        os: "linux",
-        idle: Duration.minutes(15),
-        maxLife: options.maxLife ?? Duration.hours(3),
-      })
-      .pipe(Effect.provideService(Progress, noProgress));
+    const { fake, info } = yield* fakeSandbox(
+      env.root,
+      Duration.minutes(15),
+      options.maxLife ?? Duration.hours(3),
+    );
     const calls = { get: 0, extend: 0 };
     const watched = { get: 0, extend: 0 };
     const linux = fake.offers.linux;
@@ -168,11 +171,7 @@ const countedSandbox = (
 // a command needs to reach it.
 const warmKeeper = (
   env: { root: string; runtime: string },
-  options: {
-    readonly maxLife?: Duration.Duration;
-    readonly desktop?: boolean;
-    readonly linkLostReads?: number;
-  } = {},
+  options: SandboxOptions = {},
 ) =>
   Effect.gen(function* () {
     const sandbox = yield* countedSandbox(env, options);
@@ -359,32 +358,14 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given: a Sandbox with no made mark, the clock at 0
         const env = makeEnv();
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         // When
         const keeper = yield* Effect.fork(
-          runKeeper(`fake:${info.name}`, new Date(1000)).pipe(
-            Effect.provideService(
-              Providers,
-              new Map([["fake", providerEntry(fake)]]),
-            ),
-            Effect.provide(NodeContext.layer),
-            Effect.withConfigProvider(
-              ConfigProvider.fromMap(
-                new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]]),
-              ),
-            ),
-          ),
+          fakeKeeper(fake, info.name, new Date(1000)).pipe(runtimeConfig(env)),
         );
         yield* TestClock.adjust("1 second");
         const error = yield* Fiber.join(keeper).pipe(Effect.flip);
@@ -645,31 +626,15 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given: a Sandbox, and a folder where the Keeper's pid file goes
         const env = makeEnv();
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         mkdirSync(join(env.runtime, `fake-${info.name}.pid`));
         // When
-        const error = yield* runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
-          Effect.withConfigProvider(
-            ConfigProvider.fromMap(
-              new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]]),
-            ),
-          ),
+        const error = yield* fakeKeeper(fake, info.name).pipe(
+          runtimeConfig(env),
           Effect.flip,
         );
         // Then
@@ -690,25 +655,12 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Sandbox
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
-        const keeper = runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
         );
+        const keeper = fakeKeeper(fake, info.name);
         // When: two Keepers start together, and the one that lost ends
         const first = yield* Effect.forkScoped(keeper);
         const second = yield* Effect.forkScoped(keeper);
@@ -728,30 +680,15 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Sandbox, and the start lock of a Keeper killed mid-start
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         staleStartLock(env, info.name);
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         // When
-        yield* Effect.forkScoped(
-          runKeeper(`fake:${info.name}`).pipe(
-            Effect.provideService(
-              Providers,
-              new Map([["fake", providerEntry(fake)]]),
-            ),
-            Effect.provide(NodeContext.layer),
-          ),
-        );
+        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
         for (let i = 0; i < 100 && !existsSync(socket); i++) {
           yield* Effect.sleep("100 millis");
         }
@@ -767,26 +704,13 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Sandbox, and the start lock of a Keeper killed mid-start
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
-        staleStartLock(env, info.name);
-        const keeper = runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
         );
+        staleStartLock(env, info.name);
+        const keeper = fakeKeeper(fake, info.name);
         // When: two Keepers start together, and the one that lost ends
         const first = yield* Effect.forkScoped(keeper);
         const second = yield* Effect.forkScoped(keeper);
@@ -807,18 +731,11 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given: a Sandbox, and a start lock whose pid is this process,
         // which started at another time than the owner did
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(5),
-            maxLife: Duration.hours(1),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
         const lock = join(env.runtime, `fake-${info.name}.start-lock`);
         mkdirSync(lock);
         writeFileSync(
@@ -827,15 +744,7 @@ describe("Keeper", () => {
         );
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         // When
-        yield* Effect.forkScoped(
-          runKeeper(`fake:${info.name}`).pipe(
-            Effect.provideService(
-              Providers,
-              new Map([["fake", providerEntry(fake)]]),
-            ),
-            Effect.provide(NodeContext.layer),
-          ),
-        );
+        yield* Effect.forkScoped(fakeKeeper(fake, info.name));
         for (let i = 0; i < 20 && !existsSync(socket); i++) {
           yield* Effect.sleep("100 millis");
         }
@@ -849,30 +758,16 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a Sandbox, and the start lock of a Keeper that still runs
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(5),
-          maxLife: Duration.hours(1),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(5),
+        Duration.hours(1),
+      );
       const lock = join(env.runtime, `fake-${info.name}.start-lock`);
       mkdirSync(lock);
       writeFileSync(join(lock, "owner"), `${process.pid}\nlive\n\n`);
       // When
-      yield* runKeeper(`fake:${info.name}`).pipe(
-        Effect.provideService(
-          Providers,
-          new Map([["fake", providerEntry(fake)]]),
-        ),
-        Effect.provide(NodeContext.layer),
-        Effect.flip,
-      );
+      yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
       // Then
       expect(readFileSync(join(lock, "owner"), "utf8")).toBe(
         `${process.pid}\nlive\n\n`,
@@ -884,28 +779,13 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a Sandbox and its Keeper starting in this process
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(5),
-          maxLife: Duration.hours(1),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
-      const socket = join(env.runtime, `fake-${info.name}.sock`);
-      yield* Effect.forkScoped(
-        runKeeper(`fake:${info.name}`).pipe(
-          Effect.provideService(
-            Providers,
-            new Map([["fake", providerEntry(fake)]]),
-          ),
-          Effect.provide(NodeContext.layer),
-        ),
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(5),
+        Duration.hours(1),
       );
+      const socket = join(env.runtime, `fake-${info.name}.sock`);
+      yield* Effect.forkScoped(fakeKeeper(fake, info.name));
       // When: the socket shows up, the pid file is read at once
       let pid: number | undefined;
       for (let i = 0; i < 5000 && pid === undefined; i++) {
@@ -1563,18 +1443,11 @@ describe("Keeper", () => {
     const env = makeEnv();
     return Effect.gen(function* () {
       // Given: a Provider whose exec fails with the command line in its text
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       const failing: Provider = {
         ...fake,
         connect: (ref) =>
@@ -1614,18 +1487,11 @@ describe("Keeper", () => {
       const env = makeEnv();
       return Effect.gen(function* () {
         // Given: a Provider whose exec loses its link mid-command
-        const fake = makeFakeProvider({
-          fs: nodeFs,
-          root: env.root,
-          watch: "none",
-        });
-        const info = yield* fake
-          .create({
-            os: "linux",
-            idle: Duration.minutes(15),
-            maxLife: Duration.hours(3),
-          })
-          .pipe(Effect.provideService(Progress, noProgress));
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(15),
+          Duration.hours(3),
+        );
         const dropping: Provider = {
           ...fake,
           connect: (ref) =>
@@ -1690,18 +1556,11 @@ describe("Keeper", () => {
     events: ReadonlyArray<ExecEvent | "pause">,
   ) =>
     Effect.gen(function* () {
-      const fake = makeFakeProvider({
-        fs: nodeFs,
-        root: env.root,
-        watch: "none",
-      });
-      const info = yield* fake
-        .create({
-          os: "linux",
-          idle: Duration.minutes(15),
-          maxLife: Duration.hours(3),
-        })
-        .pipe(Effect.provideService(Progress, noProgress));
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
       const scripted: Provider = {
         ...fake,
         connect: (ref) =>
