@@ -8,6 +8,8 @@ import {
   withDeadlinePush,
 } from "../deadline.ts";
 import {
+  causeText,
+  keptSandbox,
   localFailure,
   MissingCapabilityError,
   platformReason,
@@ -190,7 +192,8 @@ export const createSandbox = Effect.fn("create.createSandbox")(
         ),
       );
     // A failed upload or Setup script must not leave the made Sandbox
-    // behind: this deletes it for every way the steps fail.
+    // behind: this deletes it for every way the steps fail, and says so
+    // when the delete fails too.
     yield* Effect.gen(function* () {
       if (options.work !== undefined && files !== undefined) {
         yield* sendWorkFolder(id, options.work, files, workLimit);
@@ -241,11 +244,23 @@ export const createSandbox = Effect.fn("create.createSandbox")(
         yield* sendSecrets(id, secrets);
       }
     }).pipe(
-      Effect.tapError(() =>
-        provider.delete(sandbox).pipe(
-          Effect.zipRight(keeper.stop(id)),
-          Effect.catchAll(() => Effect.void),
-        ),
+      Effect.catchAll((error) =>
+        Effect.gen(function* () {
+          const deleted = yield* provider.delete(sandbox).pipe(
+            Effect.as(true),
+            Effect.catchAll((failure) =>
+              output
+                .err(
+                  `Could not delete Sandbox ${id}: ${causeText(failure)}. It may still run until its Deadline. Run: proofbox delete ${id}\n`,
+                )
+                .pipe(Effect.as(false)),
+            ),
+          );
+          // A stop that fails needs no word: the Keeper's gone-watch ends
+          // it once the Sandbox goes.
+          yield* Effect.ignore(keeper.stop(id));
+          return yield* Effect.fail(deleted ? error : keptSandbox(error));
+        }),
       ),
     );
     yield* output.out(`${id}\n`);

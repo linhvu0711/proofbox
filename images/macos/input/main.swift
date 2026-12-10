@@ -37,7 +37,8 @@ func post(_ event: CGEvent?) {
 }
 
 func pointer() -> CGPoint {
-  CGEvent(source: nil)?.location ?? .zero
+  guard let event = CGEvent(source: nil) else { die("could not read the pointer location") }
+  return event.location
 }
 
 // Ease in and out like images/linux/pixel.sh, in steps of about 20 ms.

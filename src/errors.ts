@@ -74,7 +74,7 @@ export class SandboxGoneError extends Data.TaggedError("SandboxGoneError")<{
   readonly unfinished?: boolean | undefined;
 }> {
   get message() {
-    return `Sandbox ${this.id} is gone`;
+    return `Sandbox ${this.id} is gone. Make a new one: proofbox create`;
   }
 }
 
@@ -144,9 +144,13 @@ export class SecretsSendFailedError extends Data.TaggedError(
 )<{
   readonly id: string;
   readonly code: number;
+  readonly kept?: true | undefined;
 }> {
   get message() {
-    return `Sending Secrets to ${this.id} failed: sh exited ${this.code}. This Sandbox was deleted; create again.`;
+    const fate = this.kept
+      ? "; create again."
+      : ". This Sandbox was deleted; create again.";
+    return `Sending Secrets to ${this.id} failed: sh exited ${this.code}${fate}`;
   }
 }
 
@@ -224,14 +228,15 @@ export class CaptureBlockedError extends Data.TaggedError(
     | "the capture stopped"
     | "the capture stalled"
     | "an alert is on screen";
-  readonly screenshot?: string | undefined;
+  // Where the blocked screen was saved, or why it could not be.
+  readonly screen: { readonly saved: string } | { readonly lost: string };
 }> {
   get message() {
-    const saved =
-      this.screenshot === undefined
-        ? ""
-        : `Saved the screen to ${this.screenshot}. `;
-    return `Recording on ${this.id} failed: ${this.what}, so no Proof video was made. ${saved}Record the walk again.`;
+    const screen =
+      "saved" in this.screen
+        ? `Saved the screen to ${this.screen.saved}. `
+        : `Could not save the screen: ${this.screen.lost}. `;
+    return `Recording on ${this.id} failed: ${this.what}, so no Proof video was made. ${screen}Record the walk again.`;
   }
 }
 
@@ -285,7 +290,8 @@ export class MacPrepareError extends Data.TaggedError("MacPrepareError")<{
     | "the display can still sleep"
     | "the login password is not runner"
     | "the login keychain does not unlock with runner"
-    | "Apple Events to System Events are blocked";
+    | "Apple Events to System Events are blocked"
+    | "Chrome's quarantine flag cannot be cleared";
   readonly screenshot?: string | undefined;
 }> {
   get message() {
@@ -331,32 +337,66 @@ export class SecretsFileLineError extends Data.TaggedError(
   }
 }
 
+// The last sentence of a create step's error, unless create's cleanup
+// could not delete the Sandbox.
+const deletedNote = (kept: true | undefined) =>
+  kept ? "" : " This Sandbox was deleted.";
+
 export class SetupScriptFailedError extends Data.TaggedError(
   "SetupScriptFailedError",
 )<{
   readonly code: number;
+  readonly kept?: true | undefined;
 }> {
   get message() {
-    return `Setup script failed with exit code ${this.code}; its last 50 lines are above. Fix the script and create again. This Sandbox was deleted.`;
+    return `Setup script failed with exit code ${this.code}; its last 50 lines are above. Fix the script and create again.${deletedNote(this.kept)}`;
   }
 }
 
 export class SetupEnvLineError extends Data.TaggedError("SetupEnvLineError")<{
   readonly line: number;
+  readonly kept?: true | undefined;
 }> {
   get message() {
-    return `$PROOFBOX_ENV line ${this.line} is not NAME=VALUE; fix the Setup script and create again. This Sandbox was deleted.`;
+    return `$PROOFBOX_ENV line ${this.line} is not NAME=VALUE; fix the Setup script and create again.${deletedNote(this.kept)}`;
   }
 }
 
 export class SetupEnvClashError extends Data.TaggedError("SetupEnvClashError")<{
   readonly name: string;
   readonly path: string;
+  readonly kept?: true | undefined;
 }> {
   get message() {
-    return `${this.name} is in both the Setup env and the Secrets file ${this.path}; remove it from one and create again. This Sandbox was deleted.`;
+    return `${this.name} is in both the Setup env and the Secrets file ${this.path}; remove it from one and create again.${deletedNote(this.kept)}`;
   }
 }
+
+// A create step's error once create's cleanup could not delete the
+// Sandbox: the same error, without the sentence that says it was deleted.
+export const keptSandbox = <E>(error: E): E => {
+  if (error instanceof SecretsSendFailedError) {
+    return new SecretsSendFailedError({
+      id: error.id,
+      code: error.code,
+      kept: true,
+    }) as E;
+  }
+  if (error instanceof SetupScriptFailedError) {
+    return new SetupScriptFailedError({ code: error.code, kept: true }) as E;
+  }
+  if (error instanceof SetupEnvLineError) {
+    return new SetupEnvLineError({ line: error.line, kept: true }) as E;
+  }
+  if (error instanceof SetupEnvClashError) {
+    return new SetupEnvClashError({
+      name: error.name,
+      path: error.path,
+      kept: true,
+    }) as E;
+  }
+  return error;
+};
 
 export class BadSizeError extends Data.TaggedError("BadSizeError")<{
   readonly value: string;
@@ -559,7 +599,7 @@ export class NoLoginNeededError extends Data.TaggedError("NoLoginNeededError")<{
   readonly provider: string;
 }> {
   get message() {
-    return `${this.provider} needs no login.`;
+    return `${this.provider} needs no login. Run: proofbox create --provider ${this.provider}`;
   }
 }
 
@@ -584,7 +624,7 @@ export class NoTokenMakingError extends Data.TaggedError("NoTokenMakingError")<{
   readonly provider: string;
 }> {
   get message() {
-    return `${this.provider} cannot make tokens.`;
+    return `${this.provider} cannot make tokens. See: proofbox auth token --help`;
   }
 }
 

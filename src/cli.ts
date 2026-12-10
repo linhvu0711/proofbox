@@ -105,7 +105,7 @@ const makeCommands = (providers: ReadonlyArray<string>) => {
       ),
       setup: Options.text("setup").pipe(
         Options.withDescription(
-          "the Setup script to run after the upload, for example setup-linux.sh; needs --work. NAME=value lines it writes to the file at $PROOFBOX_ENV, such as PATH=/tmp/pb/bin:$PATH, reach every later exec",
+          "the Setup script to run after the upload, for example setup-linux.sh; needs --work; default none. NAME=value lines it writes to the file at $PROOFBOX_ENV, such as PATH=/tmp/pb/bin:$PATH, reach every later exec",
         ),
         Options.optional,
       ),
@@ -593,7 +593,7 @@ const recordStop = Command.make(
     id: sandboxId,
     out: Options.text("out").pipe(
       Options.withDescription(
-        "the Proof video file to write, for example proof.mp4; Proof screenshots go next to it",
+        "the Proof video file to write, for example proof.mp4; no default: needed unless --discard; Proof screenshots go next to it",
       ),
       Options.optional,
     ),

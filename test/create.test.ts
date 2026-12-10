@@ -373,6 +373,67 @@ describe("create", () => {
     expect(existsSync(env.root) ? readdirSync(env.root) : []).toEqual([]);
   });
 
+  it.each([
+    {
+      step: "Setup script",
+      script: "#!/bin/sh\nexit 3\n",
+      secrets: undefined,
+      line: () =>
+        "Setup script failed with exit code 3; its last 50 lines are above. Fix the script and create again.",
+    },
+    {
+      step: "Setup env line",
+      script: '#!/bin/sh\necho nope >> "$PROOFBOX_ENV"\n',
+      secrets: undefined,
+      line: () =>
+        "$PROOFBOX_ENV line 1 is not NAME=VALUE; fix the Setup script and create again.",
+    },
+    {
+      step: "Setup env clash",
+      script: '#!/bin/sh\necho API_KEY=from-setup-41c >> "$PROOFBOX_ENV"\n',
+      secrets: "API_KEY=tok-5f2a9c\n",
+      line: (path: string) =>
+        `API_KEY is in both the Setup env and the Secrets file ${path}; remove it from one and create again.`,
+    },
+  ])(
+    "a failing create step whose Sandbox cannot be deleted says how to delete it ($step)",
+    async ({ script, secrets, line }) => {
+      // Given: a Setup step that fails, and a fake Provider whose every
+      // delete fails
+      const env = makeEnv();
+      const path = secrets === undefined ? "" : secretsFile(secrets);
+      // When
+      const result = await runCli(
+        env,
+        [
+          "create",
+          "--os",
+          "linux",
+          "--provider",
+          "fake",
+          "--work",
+          workFixture(),
+          "--setup",
+          setupScript(script),
+          ...(secrets === undefined ? [] : ["--secrets", path]),
+        ],
+        { set: { PROOFBOX_FAKE_DELETE_DOWN: "*" } },
+      );
+      // Then
+      const name = (existsSync(env.root) ? readdirSync(env.root) : [])[0];
+      expect({
+        lines: result.stderr.split("\n").slice(-3, -1),
+        keeperPid: existsSync(join(env.runtime, `fake-${name}.pid`)),
+      }).toEqual({
+        lines: [
+          `Could not delete Sandbox fake:${name}: fake Sandbox ${name} did not answer. It may still run until its Deadline. Run: proofbox delete fake:${name}`,
+          line(path),
+        ],
+        keeperPid: false,
+      });
+    },
+  );
+
   it("a Setup script printing one endless line still reports a bounded tail", async () => {
     // Given: a git folder and a Setup script that prints 3 MB with no
     // newline, then fails

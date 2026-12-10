@@ -134,7 +134,9 @@ describe("Sandbox id", () => {
     // When
     const result = await runCli(env, ["exec", "fake:zzzzzz", "--", "true"]);
     // Then
-    expect(result.stderr).toBe("Sandbox fake:zzzzzz is gone\n");
+    expect(result.stderr).toBe(
+      "Sandbox fake:zzzzzz is gone. Make a new one: proofbox create\n",
+    );
     expect(result.exitCode).toBe(125);
   });
 });

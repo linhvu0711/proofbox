@@ -48,8 +48,15 @@ const tempRoots: string[] = [];
 
 // A fake Sandbox that reports itself as a Mac, whose exec answers
 // `/opt/proofbox/record stop` with a blocked-capture report and `fetch`
-// with one PNG header.
-const blockedMac = (root: string, blocked: string): Provider => {
+// with one PNG header, or with `screen`.
+const blockedMac = (
+  root: string,
+  blocked: string,
+  screen: Stream.Stream<ExecEvent, ProviderError> = Stream.make(
+    { _tag: "Stdout" as const, bytes: PNG_HEAD },
+    { _tag: "Exit" as const, code: 0 },
+  ),
+): Provider => {
   const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const answer = (argv: ReadonlyArray<string>) => {
     const [, action, remote] = argv;
@@ -68,10 +75,7 @@ const blockedMac = (root: string, blocked: string): Provider => {
       action === "fetch" &&
       remote === "/var/lib/proofbox/recordings/1/blocked.png"
     ) {
-      return Stream.make(
-        { _tag: "Stdout" as const, bytes: PNG_HEAD },
-        { _tag: "Exit" as const, code: 0 },
-      );
+      return screen;
     }
     return Stream.make({ _tag: "Exit" as const, code: 1 });
   };
@@ -908,6 +912,63 @@ describe("Recording and the Proof video", () => {
         expect(new Uint8Array(readFileSync(saved))).toEqual(PNG_HEAD);
       }).pipe(Effect.provide(layers(mac)));
     },
+  );
+
+  effectIt.scoped.each([
+    {
+      case: "a stderr line",
+      screen: Stream.make(
+        {
+          _tag: "Stderr" as const,
+          bytes: new TextEncoder().encode(
+            "cat: /var/lib/proofbox/recordings/1/blocked.png: No such file or directory\n",
+          ),
+        },
+        { _tag: "Exit" as const, code: 1 },
+      ),
+      reason:
+        "cat: /var/lib/proofbox/recordings/1/blocked.png: No such file or directory",
+    },
+    {
+      case: "no stderr",
+      screen: Stream.make({
+        _tag: "Exit" as const,
+        code: 2,
+      }),
+      reason: "exit 2",
+    },
+    {
+      case: "a failed call",
+      screen: Stream.fail(
+        new ProviderError({ provider: "fake", reason: "link dropped" }),
+      ),
+      reason: "Provider fake failed: link dropped",
+    },
+  ])(
+    "record stop on a blocked Mac capture whose screen cannot be fetched says why ($case)",
+    ({ screen, reason }) =>
+      Effect.gen(function* () {
+        // Given: the stub Mac above, whose blocked screen cannot be fetched
+        const root = yield* nodeFs.makeTempDirectoryScoped();
+        const dir = yield* nodeFs.makeTempDirectoryScoped();
+        const mac = blockedMac(root, "the capture stopped", screen);
+        yield* Effect.gen(function* () {
+          const info = yield* mac.create({
+            os: "macos",
+            idle: Duration.minutes(5),
+            maxLife: Duration.hours(1),
+          });
+          const id = `fake:${info.name}`;
+          // When
+          const error = yield* Effect.flip(
+            stopRecording({ id, out: join(dir, "proof.mp4") }),
+          );
+          // Then
+          expect(error.message).toBe(
+            `Recording on ${id} failed: the capture stopped, so no Proof video was made. Could not save the screen: ${reason}. Record the walk again.`,
+          );
+        }).pipe(Effect.provide(layers(mac)));
+      }),
   );
 
   effectIt.effect(

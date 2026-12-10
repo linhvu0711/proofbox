@@ -296,6 +296,24 @@ const grantPrivacy = Effect.fn("macHost.grantPrivacy")(function* (link: Link) {
   );
 });
 
+// Namespace's image ships Chrome still marked as a download, whose first
+// start shows a Gatekeeper alert (ADR 0012). A Mac with no Chrome skips it.
+const CHROME = "/Applications/Google Chrome.app";
+
+const clearChromeQuarantine = Effect.fn("macHost.clearChromeQuarantine")(
+  function* (link: Link, ref: SandboxRef) {
+    const cleared = yield* link.run(
+      `[ ! -d ${shellJoin([CHROME])} ] || sudo -n xattr -dr com.apple.quarantine ${shellJoin([CHROME])}`,
+    );
+    if (cleared.exitCode !== 0) {
+      return yield* new MacPrepareError({
+        id: sandboxId(ref),
+        what: "Chrome's quarantine flag cannot be cleared",
+      });
+    }
+  },
+);
+
 // The kernel's jetsam kills, logged from create on; `log show` per exec
 // would cost about 2 s twice. Not `nohup`: without a terminal, macOS nohup
 // fails and never starts the command. Its pid goes where only root writes.
@@ -502,7 +520,10 @@ const prepareMac = Effect.fn("macHost.prepareMac")(function* (
   );
   yield* progress.step(
     "setting up screen access",
-    grantPrivacy(link).pipe(Effect.zipRight(watchMemory(link))),
+    grantPrivacy(link).pipe(
+      Effect.zipRight(clearChromeQuarantine(link, req.ref)),
+      Effect.zipRight(watchMemory(link)),
+    ),
   );
   yield* progress.step(
     "making the Secrets RAM disk",

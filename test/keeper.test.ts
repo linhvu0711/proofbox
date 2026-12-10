@@ -284,6 +284,21 @@ const nap = `61.${process.pid}`;
 describe("Keeper", () => {
   afterEach(cleanupEnvs);
 
+  it("keeper-main with no id exits 1 and says it needs one", () => {
+    // Given: none
+    // When
+    const run = spawnSync(process.execPath, ["src/keeper/keeper-main.ts"], {
+      encoding: "utf8",
+    });
+    // Then
+    expect({
+      status: run.status,
+      named: run.stderr.includes(
+        "KeeperIdMissingError: keeper-main needs a Sandbox id: keeper-main <id> [<give-up epoch ms>]",
+      ),
+    }).toEqual({ status: 1, named: true });
+  });
+
   it("create starts a Keeper", async () => {
     // Given
     const env = makeEnv();
@@ -991,7 +1006,9 @@ describe("Keeper", () => {
           Effect.flip,
         );
         // Then
-        expect(error.message).toBe(`Sandbox ${keeper.id} is gone`);
+        expect(error.message).toBe(
+          `Sandbox ${keeper.id} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1065,7 +1082,7 @@ describe("Keeper", () => {
         );
         // Then
         expect({ message: error.message, err }).toEqual({
-          message: `Sandbox fake:${sandbox.name} is gone`,
+          message: `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
           err: "",
         });
       }).pipe(runtimeConfig(env));
@@ -1085,7 +1102,9 @@ describe("Keeper", () => {
           client.info(sandbox.id),
         ).pipe(Effect.flip, Effect.provide(sandbox.layers));
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1132,7 +1151,9 @@ describe("Keeper", () => {
           Effect.provide(sandbox.layers),
         );
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1151,7 +1172,9 @@ describe("Keeper", () => {
           Effect.provide(sandbox.layers),
         );
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1191,7 +1214,9 @@ describe("Keeper", () => {
           Effect.provide(sandbox.layers),
         );
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );
@@ -1308,7 +1333,9 @@ describe("Keeper", () => {
           client.info(sandbox.id),
         ).pipe(Effect.flip, Effect.provide(sandbox.layers));
         // Then
-        expect(error.message).toBe(`Sandbox fake:${sandbox.name} is gone`);
+        expect(error.message).toBe(
+          `Sandbox fake:${sandbox.name} is gone. Make a new one: proofbox create`,
+        );
       }).pipe(runtimeConfig(env));
     },
   );

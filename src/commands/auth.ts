@@ -1,5 +1,13 @@
 import { text } from "node:stream/consumers";
-import { Clock, Config, Duration, Effect, Option, Redacted } from "effect";
+import {
+  Clock,
+  Config,
+  Duration,
+  Effect,
+  Either,
+  Option,
+  Redacted,
+} from "effect";
 import { CliOutput } from "../cli-output.ts";
 import { parseSpan, TOKEN_SPAN } from "../deadline.ts";
 import {
@@ -324,12 +332,13 @@ const okStatus = (
 export const showAuthStatus = Effect.fn("auth.showAuthStatus")(
   function* (options: { readonly json: boolean }) {
     const providers = yield* Providers;
-    const logins = yield* Effect.cached(readLogins);
+    const logins = yield* Effect.cached(Effect.either(readLogins));
     const output = yield* CliOutput;
     const now = yield* Clock.currentTimeMillis;
     // The JSON needs every Provider first; a plain line goes out as soon
     // as its Provider is checked, so a later failure keeps it.
     const items: ReturnType<typeof statusJson>[] = [];
+    let unread: Effect.Effect.Error<typeof readLogins> | undefined;
     for (const entry of providers.values()) {
       const provider = yield* entry.load;
       const part = provider.login;
@@ -366,12 +375,14 @@ export const showAuthStatus = Effect.fn("auth.showAuthStatus")(
             ),
           );
         } else {
-          // A logins file that cannot be read counts as no saved login.
-          const saved = (yield* logins.pipe(
-            Effect.catchAll(() =>
-              Effect.succeed<Record<string, SavedLogin>>({}),
-            ),
-          ))[provider.name];
+          // A logins file that cannot be read leaves out each line that
+          // needs it, and fails the command once every Provider is checked.
+          const read = yield* logins;
+          if (Either.isLeft(read)) {
+            unread = read.left;
+            continue;
+          }
+          const saved = read.right[provider.name];
           if (saved === undefined) {
             status = { login: "none" };
           } else if (
@@ -405,6 +416,9 @@ export const showAuthStatus = Effect.fn("auth.showAuthStatus")(
           yield* progress.hint(`log in: proofbox auth login ${provider.name}`);
         }
       }
+    }
+    if (unread !== undefined) {
+      return yield* Effect.fail(unread);
     }
     if (options.json) {
       yield* output.out(`${JSON.stringify(items)}\n`);

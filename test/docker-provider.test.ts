@@ -185,7 +185,8 @@ describe("Docker Deadline file", () => {
       // Then
       expect({ _tag: error._tag, message: error.message }).toEqual({
         _tag: "SandboxGoneError",
-        message: "Sandbox docker:abc123 is gone",
+        message:
+          "Sandbox docker:abc123 is gone. Make a new one: proofbox create",
       });
     }).pipe(Effect.scoped, Effect.provide(NodeContext.layer)),
   );
