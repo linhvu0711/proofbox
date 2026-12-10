@@ -48,15 +48,31 @@ const createMac = async (env: CliEnv, extra: ReadonlyArray<string> = []) => {
   return { result, id: result.stdout.trim() };
 };
 
+// The Mac folder of the running Recording, so a test never reads another
+// one by number. The link lives until record stop
+// (images/macos/record.sh:80).
+const recordingFolder = async (env: CliEnv, id: string) => {
+  const link = await runCli(env, [
+    "exec",
+    id,
+    "--",
+    "readlink",
+    "/var/lib/proofbox/recordings/recording",
+  ]);
+  expect(link.exitCode, link.stderr).toBe(0);
+  return link.stdout.trim();
+};
+
 // Makes a tracked temp folder for the Proof, then starts a Recording on
-// the Mac. Gives the folder and the proof.mp4 path in it.
+// the Mac. Gives the folder, the proof.mp4 path in it, and the Mac folder
+// of this Recording.
 const startRecording = async (env: CliEnv, id: string) => {
   const dir = mkdtempSync(join(tmpdir(), "proofbox-proof-"));
   trackTempDir(dir);
   const out = join(dir, "proof.mp4");
   const started = await runCli(env, ["record", "start", id]);
   expect(started.exitCode, started.stderr).toBe(0);
-  return { dir, out };
+  return { dir, out, folder: await recordingFolder(env, id) };
 };
 
 // Right-clicks the middle of the Mac's screen at fast pace, to open a menu.
@@ -396,6 +412,7 @@ describe("Namespace macOS Provider", () => {
 
     it("click glides at human pace and lands on the point", async () => {
       // Given: the events page open
+      const before = (await readEvents(env, id)).length;
       const started = performance.now();
       // When
       const result = await runCli(env, ["click", id, "640", "400"]);
@@ -403,7 +420,7 @@ describe("Namespace macOS Provider", () => {
       const elapsed = performance.now() - started;
       expect(result.exitCode).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(1100);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "mousedown",
         x: 640,
@@ -421,32 +438,36 @@ describe("Namespace macOS Provider", () => {
     it("type enters the text", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      await runCli(env, ["key", id, "cmd+a"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["type", id, "hello mac"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const inputs = (await readEvents(env, id)).filter(
-        (event) => event.type === "input",
-      );
+      const inputs = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "input");
       expect(inputs.at(-1)).toEqual({ type: "input", value: "hello mac" });
     });
 
     it("type after a cmd combo enters the text", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       await runCli(env, ["key", id, "cmd+a"]);
       const result = await runCli(env, ["type", id, "after"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const inputs = (await readEvents(env, id)).filter(
-        (event) => event.type === "input",
-      );
+      const inputs = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "input");
       expect(inputs.at(-1)).toEqual({ type: "input", value: "after" });
     });
 
     it("key leaves no modifier held", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
       // When
       const result = await runCli(env, [
         "key",
@@ -460,13 +481,15 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends a combo and a named key", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const combo = await runCli(env, ["key", id, "ctrl+a"]);
       const named = await runCli(env, ["key", id, "Return"]);
       // Then
       expect(combo.exitCode).toBe(0);
       expect(named.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "keydown",
         key: "a",
@@ -483,11 +506,13 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends xdotool punctuation names", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["key", id, "ctrl+equal comma"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "keydown",
         key: "=",
@@ -504,15 +529,17 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends a lone modifier and a shifted symbol", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["key", id, "shift ctrl+plus"]);
       // Then
       expect(result.exitCode).toBe(0);
       // Chrome on a Mac names Control+Shift+Equal "=", as a real keyboard
       // does, so the Shift keydown inside the combo is what shows "plus".
-      const keydowns = (await readEvents(env, id)).filter(
-        (event) => event.type === "keydown",
-      );
+      const keydowns = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "keydown");
       expect(keydowns.slice(-4)).toEqual([
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
         { type: "keydown", key: "Control", ctrl: true, meta: false },
@@ -524,6 +551,7 @@ describe("Namespace macOS Provider", () => {
 
     it("key takes every xdotool modifier name alone", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
       // When
       const result = await runCli(env, [
         "key",
@@ -537,13 +565,15 @@ describe("Namespace macOS Provider", () => {
 
     it("key presses both sides of a left and right modifier chord", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, ["key", id, "Shift_L+Shift_R+a"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const keydowns = (await readEvents(env, id)).filter(
-        (event) => event.type === "keydown",
-      );
+      const keydowns = (await readEvents(env, id))
+        .slice(before)
+        .filter((event) => event.type === "keydown");
       expect(keydowns.slice(-3)).toEqual([
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
@@ -554,6 +584,8 @@ describe("Namespace macOS Provider", () => {
 
     it("key sends every US shifted-symbol name", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, [
         "key",
@@ -562,7 +594,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       for (const key of '+!@#$%^&*()_:"<>?{}|~') {
         expect(events).toContainEqual({
           type: "keydown",
@@ -575,6 +607,7 @@ describe("Namespace macOS Provider", () => {
 
     it("key refuses an unknown key name", async () => {
       // Given: the input focused
+      await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
       // When
       const result = await runCli(env, ["key", id, "nosuchkey"]);
       // Then
@@ -607,19 +640,21 @@ describe("Namespace macOS Provider", () => {
 
     it("scroll sends wheel steps down and up", async () => {
       // Given: the events page open
+      const before = (await readEvents(env, id)).length;
       // When
       const down = await runCli(env, ["scroll", id, "640", "400", "down", "3"]);
       const up = await runCli(env, ["scroll", id, "640", "400", "up", "3"]);
       // Then
       expect(down.exitCode).toBe(0);
       expect(up.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({ type: "wheel", dir: "down" });
       expect(events).toContainEqual({ type: "wheel", dir: "up" });
     });
 
     it("drag presses at the start and releases at the end", async () => {
       // Given: the events page open
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, [
         "drag",
@@ -631,7 +666,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({
         type: "mousedown",
         x: 200,
@@ -661,6 +696,7 @@ describe("Namespace macOS Provider", () => {
       if (at === undefined) {
         throw new Error("no marker in the screenshot");
       }
+      const before = (await readEvents(env, id)).length;
       // When
       const result = await runCli(env, [
         "click",
@@ -672,7 +708,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = await readEvents(env, id);
+      const events = (await readEvents(env, id)).slice(before);
       expect(events).toContainEqual({ type: "marker" });
     });
   });
@@ -811,7 +847,7 @@ describe("Namespace macOS Recording", () => {
   it("record stop on a Mac downloads a 1440x972 H.264 MP4 with the index first and a caption bar", async () => {
     // Given: the Mac from beforeAll
     // When
-    const { out } = await startRecording(env, id);
+    const { out, folder } = await startRecording(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     await rightClickMenu(env, id);
     await untilWindows(env, id, 101, "", true);
@@ -827,11 +863,7 @@ describe("Namespace macOS Recording", () => {
     const moov = bytes.indexOf("moov");
     expect(moov).toBeGreaterThan(-1);
     expect(moov).toBeLessThan(bytes.indexOf("mdat"));
-    const probe = await probeVideo(
-      env,
-      id,
-      "/var/lib/proofbox/recordings/1/proof.mp4",
-    );
+    const probe = await probeVideo(env, id, `${folder}/proof.mp4`);
     expect(probe.stderr).toContain("h264 (High)");
     expect(probe.stderr).toContain("yuv420p");
     expect(probe.stderr).toContain("1440x972");
@@ -917,8 +949,7 @@ describe("Namespace macOS Recording", () => {
   it("a 60 s Recording on a Mac runs at real speed with no drops", async () => {
     // Given: the Mac from beforeAll
     // When
-    const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    const { folder } = await startRecording(env, id);
     // Real time: the test checks 60 s of capture runs at real speed.
     await setTimeout(60_000);
     const stopped = await runCli(env, ["record", "stop", id, "--discard"]);
@@ -930,7 +961,9 @@ describe("Namespace macOS Recording", () => {
       "--",
       "sh",
       "-c",
-      'd=/var/lib/proofbox/recordings/$(ls /var/lib/proofbox/recordings | grep -E "^[0-9]+$" | sort -n | tail -1); tr "\\r" "\\n" < "$d/ffmpeg.log" | grep "speed=" | tail -n 1',
+      'tr "\\r" "\\n" < "$1/ffmpeg.log" | grep "speed=" | tail -n 1',
+      "sh",
+      folder,
     ]);
     // avfoundation prints no drop= counter; the frame count is the proof:
     // 1868 frames over 62.26 s at 30 fps is every frame, no drops.
@@ -1035,7 +1068,8 @@ describe("Namespace macOS Recording", () => {
     // Given: a Recording on the Mac of the describe, with the clock
     // stepped 30 s forward before the second mark and its click
     const started = await runCli(env, ["record", "start", id]);
-    expect(started.exitCode).toBe(0);
+    expect(started.exitCode, started.stderr).toBe(0);
+    let folder = "";
     let stepped = false;
     try {
       await runCli(env, ["mark", id, "step 1: open the menu"]);
@@ -1045,6 +1079,8 @@ describe("Namespace macOS Recording", () => {
       stepped = true;
       await runCli(env, ["mark", id, "step 2: close the menu"]);
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
+      // Read after the marks, so this exec adds no time before them
+      folder = await recordingFolder(env, id);
       await runCli(env, ["record", "stop", id, "--discard"]);
     } finally {
       if (stepped) {
@@ -1058,7 +1094,9 @@ describe("Namespace macOS Recording", () => {
       "--",
       "sh",
       "-c",
-      'd=/var/lib/proofbox/recordings/$(ls /var/lib/proofbox/recordings | grep -E "^[0-9]+$" | sort -n | tail -1); cat "$d/start"; echo; tail -2 /var/lib/proofbox/action-log.jsonl',
+      'cat "$1/start"; echo; tail -2 /var/lib/proofbox/action-log.jsonl',
+      "sh",
+      folder,
     ]);
     // Then: a wall clock would put both over 30 s after the start
     const [start, ...lines] = read.stdout.trim().split("\n");
@@ -1116,10 +1154,9 @@ describe("Namespace macOS Recording", () => {
   });
 
   it("a Wait mark on a Mac puts its reason on the label", async () => {
-    // Given: the Mac from beforeAll; last so the recordings/<n> probes in
-    // the earlier tests keep their numbers.
+    // Given: the Mac from beforeAll
     // When
-    const { out } = await startRecording(env, id);
+    const { out, folder } = await startRecording(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     // Real time: a Still part of 3 s or more for the Wait mark to name
     // (src/commands/record.ts:224, :236-238).
@@ -1136,9 +1173,8 @@ describe("Namespace macOS Recording", () => {
       "exec",
       id,
       "--",
-      "sh",
-      "-c",
-      'cat "$(ls -dt /var/lib/proofbox/recordings/[0-9]*/ | head -n 1)edit.txt"',
+      "cat",
+      `${folder}/edit.txt`,
     ]);
     expect(edit.stdout).toMatch(
       /:text=» \d+ s later · waiting for the menu:expansion=none:/,
