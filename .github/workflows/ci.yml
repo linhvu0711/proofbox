@@ -12,6 +12,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels the run still going for its last push. A push
+# to main gets a group of its own, so it never cancels or waits for another
+# run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   changes:
     runs-on: ubuntu-latest
