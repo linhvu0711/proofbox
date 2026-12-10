@@ -1,7 +1,7 @@
 import { Command, CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, Duration, Effect, Option, Stream } from "effect";
+import { Chunk, Effect, Option, Stream } from "effect";
 import { describe, expect } from "vitest";
 import { captureCommand, commandEvents } from "../src/command-events.ts";
 
@@ -19,13 +19,7 @@ describe("command events", () => {
           spawn: (error) => error.message,
           fail: (reason) => reason,
         },
-      ).pipe(
-        Stream.runCollect,
-        Effect.timeoutFail({
-          duration: Duration.seconds(5),
-          onTimeout: () => "no end of input within 5 s",
-        }),
-      );
+      ).pipe(Stream.runCollect);
       // Then
       const stdout = Chunk.toReadonlyArray(events).flatMap((event) =>
         event._tag === "Stdout" ? [new TextDecoder().decode(event.bytes)] : [],

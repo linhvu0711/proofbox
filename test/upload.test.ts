@@ -416,7 +416,7 @@ describe("upload", () => {
         "code" in error &&
         error.code === "EILSEQ"
       ) {
-        ctx.skip("the file system refuses a name that is not UTF-8");
+        ctx.skip("#34: the file system refuses a name that is not UTF-8");
       }
       throw error;
     }

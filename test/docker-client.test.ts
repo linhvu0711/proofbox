@@ -191,7 +191,7 @@ describe("Docker client build", () => {
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
-  // Root reads a mode 000 folder, so tar writes no errors there.
+  // #274: root reads a mode 000 folder, so tar writes no errors there.
   it.scopedLive.skipIf(process.getuid?.() === 0)(
     "a build whose folder tar writes many errors reports the tar",
     () =>
@@ -228,7 +228,6 @@ describe("Docker client build", () => {
         // Then
         expect(failed).toEqual({ _tag: "ProviderError", packs: true });
       }).pipe(Effect.provide(NodeContext.layer)),
-    20_000,
   );
 
   it.scopedLive("a build whose folder tar fails reports the tar", () =>

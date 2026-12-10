@@ -86,7 +86,7 @@ describe("CLI", () => {
     expect(result.exitCode).toBe(125);
   });
 
-  it("without a terminal a parser error prints today's bytes", async () => {
+  it("without a terminal a parser error prints the plain message and exits 125", async () => {
     const env = makeEnv();
     const result = await runCli(env, ["exec"]);
     expect(result.stderr).toBe("Missing argument <id>\n\n");

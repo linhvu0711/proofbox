@@ -1,6 +1,22 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { NodeContext } from "@effect/platform-node";
+import { it as effectIt } from "@effect/vitest";
+import {
+  Chunk,
+  ConfigProvider,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Ref,
+  Stream,
+  TestClock,
+} from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+import { CliOutput } from "../src/cli-output.ts";
+import { execInSandbox } from "../src/commands/exec.ts";
+import type { ExecEvent, Provider } from "../src/provider.ts";
 import {
   cleanupEnvs,
   keeperCannotStart,
@@ -8,6 +24,10 @@ import {
   makeSandbox,
   runCli,
 } from "./support/cli.ts";
+import { withCall } from "./support/connection.ts";
+import { startKeeper } from "./support/keeper.ts";
+import { CapturedOutput } from "./support/output.ts";
+import { fakeSandbox } from "./support/providers.ts";
 
 describe("exec", () => {
   afterEach(cleanupEnvs);
@@ -100,20 +120,62 @@ describe("exec", () => {
     );
   });
 
-  it("exec has no time limit", async () => {
-    // Given: a created Sandbox id, and a helper wait of 1 s
+  effectIt.scoped("exec has no time limit", () => {
     const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
-    // When: the command runs for 2 s
-    const result = await runCli(
-      env,
-      ["exec", id, "--", "sh", "-c", "sleep 2; echo done"],
-      { set: { PROOFBOX_ANSWER_WAIT: "1s" } },
+    return Effect.gen(function* () {
+      // Given: a Sandbox whose command runs until the test lets it end,
+      // then prints done and exits 0
+      const { fake, info } = yield* fakeSandbox(
+        env.root,
+        Duration.minutes(15),
+        Duration.hours(3),
+      );
+      const started = yield* Deferred.make<void>();
+      const end = yield* Deferred.make<void>();
+      const events: ReadonlyArray<ExecEvent> = [
+        { _tag: "Stdout", bytes: new TextEncoder().encode("done\n") },
+        { _tag: "Exit", code: 0 },
+      ];
+      const held: Provider = {
+        ...fake,
+        connect: (ref) =>
+          Effect.map(fake.connect(ref), (connection) =>
+            withCall(connection, () =>
+              Stream.fromEffect(
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.zipRight(Deferred.await(end)),
+                ),
+              ).pipe(Stream.drain, Stream.concat(Stream.fromIterable(events))),
+            ),
+          ),
+      };
+      const id = `fake:${info.name}`;
+      const layers = yield* startKeeper(id, held);
+      // When: the command runs for 10 minutes, past the 120 s answer wait
+      const caller = yield* Effect.fork(
+        execInSandbox(id, ["sh"]).pipe(
+          Effect.zipRight(CapturedOutput),
+          Effect.flatMap((output) => Ref.get(output.out)),
+          Effect.zip(Effect.flatMap(CliOutput, (output) => output.exitCode)),
+          Effect.provide(layers),
+        ),
+      );
+      yield* Deferred.await(started);
+      yield* TestClock.adjust(Duration.minutes(10));
+      yield* Deferred.succeed(end, undefined);
+      const [out, exitCode] = yield* Fiber.join(caller);
+      // Then
+      expect({ stdout: Chunk.join(out, ""), exitCode }).toEqual({
+        stdout: "done\n",
+        exitCode: 0,
+      });
+    }).pipe(
+      Effect.provide(NodeContext.layer),
+      Effect.withConfigProvider(
+        ConfigProvider.fromMap(
+          new Map([["PROOFBOX_RUNTIME_DIR", env.runtime]]),
+        ),
+      ),
     );
-    // Then
-    expect({ stdout: result.stdout, exitCode: result.exitCode }).toEqual({
-      stdout: "done\n",
-      exitCode: 0,
-    });
   });
 });

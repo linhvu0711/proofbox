@@ -30,6 +30,7 @@ import type {
 } from "../src/namespace/ssh-link.ts";
 import { Progress } from "../src/progress.ts";
 import type { ExecEvent } from "../src/provider.ts";
+import type { Size } from "../src/size.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer } from "./support/checks.ts";
 import { cleanupEnvs, scopedTempDir } from "./support/cli.ts";
@@ -276,7 +277,7 @@ const withRuntime =
         ),
     );
 
-const createMac = (size?: { cpu: number; ramGb: number }) => ({
+const createMac = (size?: Size) => ({
   os: "macos" as const,
   idle: Duration.minutes(5),
   maxLife: Duration.hours(3),
@@ -286,7 +287,7 @@ const createMac = (size?: { cpu: number; ramGb: number }) => ({
 // Makes a Mac behind fakes and runs one create on it; gives the Mac, what
 // create returned, and the lines its link ran.
 const createdMac = Effect.fn("namespaceMacosTest.createdMac")(function* (
-  options: MacOptions & { readonly size?: { cpu: number; ramGb: number } } = {},
+  options: MacOptions & { readonly size?: Size } = {},
 ) {
   const mac = yield* makeMac(options);
   const info = yield* mac.provider.create(createMac(options.size));

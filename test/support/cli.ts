@@ -221,14 +221,14 @@ export interface RunCliOptions {
 }
 
 // Runs a Node entry file from the repo root and gives its child, for a
-// caller that writes to it or signals it, and its result. A signal or the
-// timeout that ends it gives exit code 1.
+// caller that writes to it or signals it, and its result. A signal, or a
+// timeout when one is given, that ends it gives exit code 1.
 export const runNodeEntry = (
   entry: string,
   args: ReadonlyArray<string>,
   options: {
     readonly env: Record<string, string | undefined>;
-    readonly timeout: number;
+    readonly timeout?: number;
     readonly maxBuffer?: number;
   },
 ): { readonly child: ChildProcess; readonly result: Promise<CliResult> } => {

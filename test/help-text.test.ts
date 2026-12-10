@@ -271,7 +271,7 @@ describe("Help text", () => {
     );
   });
 
-  it("no line of proofbox --help is wider than 100 characters", async () => {
+  it("the widest line of proofbox --help is 85 characters", async () => {
     // Given
     const env = makeEnv();
     // When

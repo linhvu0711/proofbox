@@ -3,15 +3,7 @@ import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import {
-  ConfigProvider,
-  Deferred,
-  Duration,
-  Effect,
-  Fiber,
-  Layer,
-  Ref,
-} from "effect";
+import { ConfigProvider, Deferred, Effect, Fiber, Layer, Ref } from "effect";
 import { describe, expect } from "vitest";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
@@ -255,44 +247,74 @@ describe("Logout and creates", () => {
       // Given
       Effect.flatMap(makeMachine(), (machine) =>
         Effect.gen(function* () {
-          for (let round = 0; round < 8; round++) {
-            yield* saveFakeLogin(machine.home);
-            // When: a create's login reads, 20 ms apart, while it is marked
-            const create = (i: number) =>
-              Effect.sleep(Duration.millis((round * 7 + i * 5) % 40)).pipe(
-                Effect.zipRight(
-                  withCreateMark(
-                    machine.provider,
-                    Effect.gen(function* () {
-                      const first = Object.keys(yield* readLogins);
-                      yield* Effect.sleep(Duration.millis(20));
-                      const second = Object.keys(yield* readLogins);
-                      return { first, second };
-                    }),
-                  ),
-                ),
-              );
-            const [, reads] = yield* Effect.all(
-              [
-                logOut(machine.provider, () => Effect.void),
-                Effect.all([create(0), create(1), create(2)], {
-                  concurrency: "unbounded",
-                }),
-              ],
-              { concurrency: "unbounded" },
+          const listing = yield* Deferred.make<void>();
+          const listed = yield* Deferred.make<void>();
+          const waiting = yield* Deferred.make<void>();
+          const provider: Provider = {
+            ...machine.provider,
+            list: Deferred.succeed(listing, undefined).pipe(
+              Effect.zipRight(Deferred.await(listed)),
+              Effect.zipRight(machine.provider.list),
+            ),
+          };
+          // A create that reads its login once it is marked, runs `hold`,
+          // and reads it again.
+          const create = (hold: Effect.Effect<void>) =>
+            withCreateMark(
+              provider,
+              Effect.gen(function* () {
+                const first = Object.keys(yield* readLogins);
+                yield* hold;
+                const second = Object.keys(yield* readLogins);
+                return { first, second };
+              }),
             );
-            // Then: no create saw its login go while it was marked
-            expect(
-              reads.filter(
-                (read) =>
-                  read.first.includes("fake") && !read.second.includes("fake"),
-              ),
-            ).toEqual([]);
-            expect(yield* savedLogins(machine.home)).toEqual({});
-          }
+          const held = (
+            marked: Deferred.Deferred<void>,
+            release: Deferred.Deferred<void>,
+          ) =>
+            Deferred.succeed(marked, undefined).pipe(
+              Effect.zipRight(Deferred.await(release)),
+            );
+          const listMarked = yield* Deferred.make<void>();
+          const listRelease = yield* Deferred.make<void>();
+          const waitMarked = yield* Deferred.make<void>();
+          const waitRelease = yield* Deferred.make<void>();
+          // When: one create marks while logout lists, one once logout
+          // waits, and one starts after logout ends
+          const logout = yield* Effect.fork(
+            logOut(provider, () => Deferred.succeed(waiting, undefined)),
+          );
+          yield* Deferred.await(listing);
+          const duringList = yield* Effect.fork(
+            create(held(listMarked, listRelease)),
+          );
+          yield* Deferred.await(listMarked);
+          yield* Deferred.succeed(listed, undefined);
+          yield* Deferred.await(waiting);
+          const duringWait = yield* Effect.fork(
+            create(held(waitMarked, waitRelease)),
+          );
+          yield* Deferred.await(waitMarked);
+          yield* Deferred.succeed(listRelease, undefined);
+          yield* Deferred.succeed(waitRelease, undefined);
+          yield* Fiber.join(logout);
+          const reads = [
+            yield* Fiber.join(duringList),
+            yield* Fiber.join(duringWait),
+            yield* create(Effect.void),
+          ];
+          // Then: no create saw its login go while it was marked
+          expect(
+            reads.filter(
+              (read) =>
+                read.first.includes("fake") && !read.second.includes("fake"),
+            ),
+          ).toEqual([]);
+          expect(reads[2]).toEqual({ first: [], second: [] });
+          expect(yield* savedLogins(machine.home)).toEqual({});
         }).pipe(machine.configured),
       ),
-    30_000,
   );
 
   it.scopedLive(
@@ -323,7 +345,7 @@ describe("Logout and creates", () => {
       ),
   );
 
-  // Where process 1 is this user's (root, or some containers), the case
+  // #75: where process 1 is this user's (root, or some containers), the case
   // cannot happen.
   it.scopedLive.skipIf(ownsPid1())(
     "a create mark whose process id belongs to another user does not hold logout",

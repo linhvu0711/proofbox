@@ -61,8 +61,7 @@ const runMain = async (
   } else {
     delete env.PROOFBOX_NAMESPACE_TOKEN;
   }
-  const result = await runNodeEntry(script, args, { env, timeout: 60_000 })
-    .result;
+  const result = await runNodeEntry(script, args, { env }).result;
   await ns.close();
   return { result, calls: ns.calls };
 };
