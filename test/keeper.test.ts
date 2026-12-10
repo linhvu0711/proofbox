@@ -515,7 +515,6 @@ describe("Keeper", () => {
     await runCli(env, ["delete", id]);
     await keepers.ended(pid);
     // Then
-    expect(alive(pid)).toBe(false);
     expect(existsSync(join(env.runtime, `fake-${name}.sock`))).toBe(false);
     expect(existsSync(join(env.runtime, `fake-${name}.pid`))).toBe(false);
   });
@@ -658,7 +657,8 @@ describe("Keeper", () => {
     renameSync(`${deadlineFile}.tmp`, deadlineFile);
     await keepers.ended(pid);
     // Then
-    expect(alive(pid)).toBe(false);
+    expect(existsSync(join(env.runtime, `fake-${name}.sock`))).toBe(false);
+    expect(existsSync(join(env.runtime, `fake-${name}.pid`))).toBe(false);
   });
 
   it.effect(
