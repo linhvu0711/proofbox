@@ -521,6 +521,10 @@ describe("Recording and the Proof video", () => {
     const { env, id, dir } = await recordingSandbox();
     await rightClickCentre(env, id);
     await untilMenu(env, id, "open");
+    // Real time: the Still part before the click ends 1 s after the
+    // menu's motion starts (src/proof/edit-plan.ts:250), so a Wait mark
+    // sent sooner takes it.
+    await wait(1000);
     const marked = await runCli(env, [
       "mark",
       id,
