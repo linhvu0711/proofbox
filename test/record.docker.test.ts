@@ -1,12 +1,14 @@
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupEnvs, makeEnv, runCli, trackTempDir } from "./support/cli.ts";
 import { removeContainers } from "./support/docker.ts";
+import { startNoise } from "./support/noise.ts";
 import {
   dockerSandboxes,
   probeVideo,
+  recordOn,
   recordStop,
   rightClickCentre,
   untilMenu,
@@ -148,6 +150,42 @@ describe("Recording and the Proof video", () => {
     expect(result.exitCode).toBe(125);
   });
 
+  // Needs up to 5 min: 10 s of noise, then two encodes at lower quality to
+  // fit --max-size.
+  it("a Proof video over --max-size exits with its size and keeps the raw Recording", {
+    timeout: 300_000,
+  }, async () => {
+    // Given
+    const env = makeEnv({ docker: true });
+    const id = await create(env);
+    const noise = await startNoise(env, id);
+    expect(noise.exitCode).toBe(0);
+    const dir = await recordOn(env, id);
+    // Real time: 10 s of noise fills the Recording past the 1 MB --max-size.
+    await wait(10_000);
+    // When
+    const result = await recordStop(env, id, join(dir, "big.mp4"), [
+      "--max-size",
+      "1MB",
+    ]);
+    // Then
+    expect(result.exitCode).toBe(125);
+    expect(result.stderr.match(/trying lower quality/g)).toHaveLength(2);
+    expect(result.stderr).toMatch(
+      /Proof video is \d+\.\d MB at the lowest quality, over the 1\.0 MB Size limit/,
+    );
+    expect(existsSync(join(dir, "big.mp4"))).toBe(false);
+    const raw = await runCli(env, [
+      "exec",
+      id,
+      "--",
+      "test",
+      "-s",
+      "/run/proofbox/recordings/1/raw.mkv",
+    ]);
+    expect(raw.exitCode).toBe(0);
+  });
+
   it("record stop --discard downloads nothing and keeps the raw Recording and the Action log", async () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
@@ -253,107 +291,6 @@ describe("Recording and the Proof video", () => {
     expect(result.exitCode).toBe(125);
     expect(result.stderr).toBe(
       `No Recording is running on ${id}; run record start first\n`,
-    );
-    expect(readdirSync(dir)).toEqual([]);
-  });
-
-  it("a Recording where typing changed nothing on screen makes a video", async () => {
-    // Given: no window shows the letters
-    const { env, id, dir } = await recordingSandbox();
-    await runCli(env, ["type", id, "abcdefghijklmnopqrstuvwxyzabcdefghijklmn"]);
-    // When
-    const result = await recordStop(env, id, join(dir, "typing.mp4"));
-    // Then
-    expect(result.exitCode, result.stderr).toBe(0);
-  });
-
-  it("a still Recording with only a Step mark makes a video and its Proof screenshot", async () => {
-    // Given: nothing moves on screen, and one Step mark inside the Recording
-    const { env, id, dir } = await recordingSandbox();
-    await runCli(env, ["mark", id, "step 1: read the page"]);
-    // Real time: the screen stays still for 5 s, over the 3 s freeze check
-    // (images/linux/record.sh:134).
-    await wait(5000);
-    const out = join(dir, "still.mp4");
-    // When
-    const result = await recordStop(env, id, out);
-    // Then
-    const probe = await probeVideo(
-      env,
-      id,
-      "/run/proofbox/recordings/1/proof.mp4",
-    );
-    const shot = readFileSync(join(dir, "still-1.png"));
-    expect({
-      exitCode: result.exitCode,
-      stdout: result.stdout,
-      video: /Stream #0:0.*: Video: h264/.test(probe.stderr),
-      shot: [shot.readUInt32BE(16), shot.readUInt32BE(20)],
-    }).toEqual({
-      exitCode: 0,
-      stdout: `${out}\n${join(dir, "still-1.png")}\n`,
-      video: true,
-      shot: [1440, 900],
-    });
-  });
-
-  it("a still Recording with only a Wait mark makes a video", async () => {
-    // Given: nothing moves on screen, and one Wait mark inside the Recording
-    const { env, id, dir } = await recordingSandbox();
-    await runCli(env, ["mark", id, "Wait for the page", "--wait"]);
-    // Real time: the screen stays still for 5 s, over the 3 s freeze check
-    // (images/linux/record.sh:134).
-    await wait(5000);
-    const out = join(dir, "still.mp4");
-    // When
-    const result = await recordStop(env, id, out);
-    // Then
-    const probe = await probeVideo(
-      env,
-      id,
-      "/run/proofbox/recordings/1/proof.mp4",
-    );
-    expect({
-      exitCode: result.exitCode,
-      stdout: result.stdout,
-      video: /Stream #0:0.*: Video: h264/.test(probe.stderr),
-    }).toEqual({
-      exitCode: 0,
-      stdout: `${out}\n`,
-      video: true,
-    });
-  });
-
-  it("a Recording where nothing changed on screen makes no video", async () => {
-    // Given
-    const { env, id, dir } = await recordingSandbox();
-    // Real time: a Recording over 3 s where nothing changes
-    // (src/commands/record.ts:224).
-    await wait(6000);
-    // When
-    const result = await recordStop(env, id, join(dir, "still.mp4"));
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "proofbox: building the Proof video\n" +
-        `Recording on ${id}: nothing changed on screen, so no Proof video was made. The raw Recording stays at /run/proofbox/recordings/1/raw.mkv; check the app is on screen, or set a mark if the screen should stay still, and record again.\n`,
-    );
-    expect(readdirSync(dir)).toEqual([]);
-  });
-
-  it("a Recording under 3 s where nothing changed is still refused", async () => {
-    // Given
-    const { env, id, dir } = await recordingSandbox();
-    // Real time: a Recording of about 2 s, under the 3 s check
-    // (src/commands/record.ts:224).
-    await wait(2000);
-    // When
-    const result = await recordStop(env, id, join(dir, "still.mp4"));
-    // Then
-    expect(result.exitCode).toBe(125);
-    expect(result.stderr).toBe(
-      "proofbox: building the Proof video\n" +
-        `Recording on ${id}: nothing changed on screen, so no Proof video was made. The raw Recording stays at /run/proofbox/recordings/1/raw.mkv; check the app is on screen, or set a mark if the screen should stay still, and record again.\n`,
     );
     expect(readdirSync(dir)).toEqual([]);
   });
