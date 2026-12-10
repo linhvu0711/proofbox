@@ -10,6 +10,7 @@ import {
   makeEnv,
   makeSandbox,
   runCli,
+  trackTempDir,
 } from "./support/cli.ts";
 import {
   containerOf,
@@ -21,6 +22,12 @@ import { readXev, startXev, type XevEvent } from "./support/xev.ts";
 
 const LETTERS_59 =
   "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456";
+
+// fluxbox shows its 1438x18 toolbar last, after it writes its files and
+// sets the desktop (P2). X has no event a shell can block on, so the
+// Sandbox checks every 50 ms and the loop's end is the signal.
+const FLUXBOX_READY =
+  "until xwininfo -root -tree | grep -q ' 1438x18+'; do sleep 0.05; done; ";
 
 // The mean X server time in ms from one key press to the next.
 const letterGap = (keys: ReadonlyArray<XevEvent>) => {
@@ -87,7 +94,9 @@ describe("Pixel actions", () => {
     // Given
     const env = makeEnv({ docker: true });
     const id = await create(env);
-    const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
+    const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
+    const out = join(dir, "shot.png");
     // When
     const result = await runCli(env, ["screenshot", id, "--out", out]);
     // Then
@@ -113,7 +122,7 @@ describe("Pixel actions", () => {
       "--",
       "sh",
       "-c",
-      "sleep 3; tree=$(xwininfo -root -tree) && { printf '%s\\n' \"$tree\" | grep -c xmessage; true; }",
+      `${FLUXBOX_READY}tree=$(xwininfo -root -tree) && { printf '%s\\n' "$tree" | grep -c xmessage; true; }`,
     ]);
     // Then
     expect({ exitCode: result.exitCode, stdout: result.stdout }).toEqual({
@@ -133,7 +142,7 @@ describe("Pixel actions", () => {
       "--",
       "sh",
       "-c",
-      "sleep 3; /opt/proofbox/tools/ffmpeg -loglevel error -f x11grab -video_size 1x1 -i :99+700,600 -frames:v 1 -f rawvideo -pix_fmt rgb24 -y /tmp/pixel.rgb && od -An -tu1 /tmp/pixel.rgb | tr -s ' '",
+      `${FLUXBOX_READY}/opt/proofbox/tools/ffmpeg -loglevel error -f x11grab -video_size 1x1 -i :99+700,600 -frames:v 1 -f rawvideo -pix_fmt rgb24 -y /tmp/pixel.rgb && od -An -tu1 /tmp/pixel.rgb | tr -s ' '`,
     ]);
     // Then
     expect({ exitCode: result.exitCode, stdout: result.stdout }).toEqual({
@@ -153,7 +162,7 @@ describe("Pixel actions", () => {
       "--",
       "sh",
       "-c",
-      "sleep 3; pgrep -x fluxbox >/dev/null && ls -A /home/app/.fluxbox",
+      `${FLUXBOX_READY}pgrep -x fluxbox >/dev/null && ls -A /home/app/.fluxbox`,
     ]);
     // Then
     expect({ exitCode: result.exitCode, stdout: result.stdout }).toEqual({
@@ -167,6 +176,7 @@ describe("Pixel actions", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
     const warm = await runCli(env, [
       "screenshot",
       id,
@@ -232,10 +242,11 @@ describe("Pixel actions", () => {
   it("click glides at human pace by default", async () => {
     // Given
     const { env, id } = await createWatched();
-    // When
-    const start = Date.now();
+    // When: timed, as the Docker suite checks real time on purpose
+    // (CODING_STANDARDS.md:98)
+    const start = performance.now();
     const result = await runCli(env, ["click", id, "100", "100"]);
-    const elapsed = Date.now() - start;
+    const elapsed = performance.now() - start;
     // Then
     expect(result.exitCode).toBe(0);
     expect(elapsed).toBeGreaterThanOrEqual(1100);
@@ -274,10 +285,12 @@ describe("Pixel actions", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
     await runCli(env, ["screenshot", id, "--out", join(dir, "warm.png")]);
     const out = join(dir, "shot.png");
-    // When
-    const start = Date.now();
+    // When: timed, as the Docker suite checks real time on purpose
+    // (CODING_STANDARDS.md:98)
+    const start = performance.now();
     const result = await runCli(env, [
       "click",
       id,
@@ -288,7 +301,7 @@ describe("Pixel actions", () => {
       "--screenshot",
       out,
     ]);
-    const elapsed = Date.now() - start;
+    const elapsed = performance.now() - start;
     // Then
     expect(result.exitCode).toBe(0);
     expect(elapsed).toBeLessThan(2000);
@@ -523,6 +536,7 @@ describe("Pixel actions", () => {
     const env = makeEnv({ docker: true });
     const id = await create(env);
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
     const startSec = await sandboxUptime(env, id);
     // When
     for (const argv of [
@@ -575,7 +589,9 @@ describe("Pixel actions", () => {
     // Given
     const env = makeEnv({ docker: true });
     const id = await create(env);
-    const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
+    const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
+    const out = join(dir, "shot.png");
     const set = { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" };
     // When
     const stderrs: string[] = [];
@@ -603,7 +619,9 @@ describe("Pixel actions", () => {
   it("click --screenshot writes the screen after the click", async () => {
     // Given
     const { env, id } = await createWatched();
-    const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
+    const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
+    const out = join(dir, "shot.png");
     // When
     const result = await runCli(env, [
       "click",
@@ -631,7 +649,9 @@ describe("Pixel actions", () => {
     // Given
     const { env, id } = await createWatched();
     await runCli(env, ["record", "start", id]);
-    const out = join(mkdtempSync(join(tmpdir(), "proofbox-shot-")), "shot.png");
+    const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
+    trackTempDir(dir);
+    const out = join(dir, "shot.png");
     // When
     const result = await runCli(env, [
       "click",
