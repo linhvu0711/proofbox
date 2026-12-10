@@ -1,8 +1,8 @@
 import { join } from "node:path";
-import { FileSystem } from "@effect/platform";
+import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, Duration, Effect, Stream } from "effect";
+import { Chunk, Duration, Effect, Layer, Stream } from "effect";
 import { describe, expect } from "vitest";
 import { runCommand } from "../src/command-checks.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
@@ -16,6 +16,27 @@ import { fakeSandbox } from "./support/providers.ts";
 const makeRoot = Effect.map(scopedTempDir("proofbox-fake-"), (parent) =>
   join(parent, "root"),
 );
+
+// The fake Sandbox's clock stopped at `seconds`: each command the fake
+// runs finds a `date` first on its PATH that prints them.
+const stoppedSandboxClock = (seconds: number) =>
+  Layer.scoped(
+    CommandExecutor.CommandExecutor,
+    Effect.gen(function* () {
+      const bin = yield* scopedTempDir("proofbox-date-");
+      yield* (yield* FileSystem.FileSystem).writeFileString(
+        join(bin, "date"),
+        `#!/bin/sh\necho ${seconds}\n`,
+        { mode: 0o755 },
+      );
+      const real = yield* CommandExecutor.CommandExecutor;
+      return CommandExecutor.makeExecutor((command) =>
+        real.start(
+          Command.env(command, { PATH: `${bin}:${process.env.PATH ?? ""}` }),
+        ),
+      );
+    }),
+  );
 
 describe("fake Provider", () => {
   it.scoped("create refuses an idle time that is not whole seconds", () =>
@@ -156,7 +177,8 @@ describe("fake Provider", () => {
   it.scoped("a command on the fake pushes the Deadline that get reads", () =>
     Effect.gen(function* () {
       // Given: a fake Sandbox idle 15 min, made at TestClock second 0, so
-      // its Deadline is second 900
+      // its Deadline is second 900, and the Sandbox's clock stopped at
+      // second 5000
       const root = yield* makeRoot;
       const { fake, info: sandbox } = yield* fakeSandbox(
         root,
@@ -164,25 +186,27 @@ describe("fake Provider", () => {
         Duration.hours(3),
       );
       const ref = { name: sandbox.name, region: undefined };
-      // When: a command prints the Sandbox's clock as its last act
+      // When: a command prints the Sandbox's clock
       const events = yield* fake.connect(ref).pipe(
         Effect.flatMap((connection) =>
           Stream.runCollect(runCommand(connection, ["date", "+%s"])),
         ),
         Effect.scoped,
+        Effect.provide(stoppedSandboxClock(5000)),
       );
       const info = yield* fake.get(ref);
       // Then: the push after the command set the Deadline 15 min from the
-      // Sandbox's clock, read in the same second or the next
+      // second the command printed
       const printed = Number(
         Chunk.toReadonlyArray(events)
           .filter((event) => event._tag === "Stdout")
           .map((event) => new TextDecoder().decode(event.bytes))
           .join(""),
       );
-      expect([printed + 900, printed + 901]).toContain(
-        info.deadline.getTime() / 1000,
-      );
+      expect({ printed, deadline: info.deadline.getTime() / 1000 }).toEqual({
+        printed: 5000,
+        deadline: 5900,
+      });
     }).pipe(Effect.provide(NodeContext.layer)),
   );
 
