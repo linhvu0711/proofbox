@@ -9,3 +9,16 @@ export const recordStop = (
   extra: ReadonlyArray<string> = [],
   options: RunCliOptions = {},
 ) => runCli(env, ["record", "stop", id, "--out", out, ...extra], options);
+
+// Runs the Sandbox's own ffmpeg on the video at path; ffmpeg names its streams
+// on stderr.
+export const probeVideo = (env: CliEnv, id: string, path: string) =>
+  runCli(env, [
+    "exec",
+    id,
+    "--",
+    "/opt/proofbox/tools/ffmpeg",
+    "-hide_banner",
+    "-i",
+    path,
+  ]);

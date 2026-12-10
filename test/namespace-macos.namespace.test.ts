@@ -31,7 +31,7 @@ import {
   timedExec,
 } from "./support/namespace-live.ts";
 import { findColor } from "./support/png.ts";
-import { recordStop } from "./support/recording.ts";
+import { probeVideo, recordStop } from "./support/recording.ts";
 
 // Real Namespace Macs cost money and the workspace quota holds one 6x14 Mac
 // at a time, so each describe makes one Mac, shares it, and deletes it.
@@ -787,15 +787,11 @@ describe("Namespace macOS Recording", () => {
     const moov = bytes.indexOf("moov");
     expect(moov).toBeGreaterThan(-1);
     expect(moov).toBeLessThan(bytes.indexOf("mdat"));
-    const probe = await runCli(env, [
-      "exec",
+    const probe = await probeVideo(
+      env,
       id,
-      "--",
-      "/opt/proofbox/tools/ffmpeg",
-      "-hide_banner",
-      "-i",
       "/var/lib/proofbox/recordings/1/proof.mp4",
-    ]);
+    );
     expect(probe.stderr).toContain("h264 (High)");
     expect(probe.stderr).toContain("yuv420p");
     expect(probe.stderr).toContain("1440x972");

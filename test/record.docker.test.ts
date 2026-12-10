@@ -17,7 +17,7 @@ import {
   sandboxUptime,
 } from "./support/docker.ts";
 import { startFlicker, startNoise } from "./support/noise.ts";
-import { recordStop } from "./support/recording.ts";
+import { probeVideo, recordStop } from "./support/recording.ts";
 import { readXev, startXev } from "./support/xev.ts";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -63,15 +63,11 @@ describe("Recording and the Proof video", () => {
     const bytes = readFileSync(out);
     expect(bytes.subarray(4, 8).toString("ascii")).toBe("ftyp");
     expect(bytes.indexOf("moov")).toBeLessThan(bytes.indexOf("mdat"));
-    const probe = await runCli(env, [
-      "exec",
+    const probe = await probeVideo(
+      env,
       id,
-      "--",
-      "/opt/proofbox/tools/ffmpeg",
-      "-hide_banner",
-      "-i",
       "/run/proofbox/recordings/1/proof.mp4",
-    ]);
+    );
     expect(probe.stderr).toContain("h264 (High)");
     expect(probe.stderr).toContain("yuv420p");
   });
@@ -101,15 +97,11 @@ describe("Recording and the Proof video", () => {
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
-    const probe = await runCli(env, [
-      "exec",
+    const probe = await probeVideo(
+      env,
       id,
-      "--",
-      "/opt/proofbox/tools/ffmpeg",
-      "-hide_banner",
-      "-i",
       "/run/proofbox/recordings/1/proof.mp4",
-    ]);
+    );
     expect(probe.stderr).toContain("1440x972");
   });
 
@@ -293,15 +285,11 @@ describe("Recording and the Proof video", () => {
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
     expect(result.exitCode, result.stderr).toBe(0);
-    const probe = await runCli(env, [
-      "exec",
+    const probe = await probeVideo(
+      env,
       id,
-      "--",
-      "/opt/proofbox/tools/ffmpeg",
-      "-hide_banner",
-      "-i",
       "/run/proofbox/recordings/1/proof.mp4",
-    ]);
+    );
     const duration = /Duration: (\d+):(\d+):(\d+\.\d+)/.exec(probe.stderr);
     const seconds =
       Number(duration?.[1]) * 3600 +
@@ -1005,15 +993,11 @@ describe("Recording and the Proof video", () => {
     // When
     const result = await recordStop(env, id, out);
     // Then
-    const probe = await runCli(env, [
-      "exec",
+    const probe = await probeVideo(
+      env,
       id,
-      "--",
-      "/opt/proofbox/tools/ffmpeg",
-      "-hide_banner",
-      "-i",
       "/run/proofbox/recordings/1/proof.mp4",
-    ]);
+    );
     const shot = readFileSync(join(dir, "still-1.png"));
     expect({
       exitCode: result.exitCode,
@@ -1041,15 +1025,11 @@ describe("Recording and the Proof video", () => {
     // When
     const result = await recordStop(env, id, out);
     // Then
-    const probe = await runCli(env, [
-      "exec",
+    const probe = await probeVideo(
+      env,
       id,
-      "--",
-      "/opt/proofbox/tools/ffmpeg",
-      "-hide_banner",
-      "-i",
       "/run/proofbox/recordings/1/proof.mp4",
-    ]);
+    );
     expect({
       exitCode: result.exitCode,
       stdout: result.stdout,
