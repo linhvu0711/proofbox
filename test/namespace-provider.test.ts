@@ -1,12 +1,3 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
@@ -31,14 +22,10 @@ import { afterEach, describe, expect } from "vitest";
 import { CliOutput } from "../src/cli-output.ts";
 import { CHECKS_START } from "../src/command-checks.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
-import {
-  type DockerClient,
-  makeDockerClient,
-} from "../src/docker/docker-client.ts";
+import { makeDockerClient } from "../src/docker/docker-client.ts";
 import {
   LinkDroppedError,
   NotLoggedInError,
-  ProviderError,
   ProviderLimitError,
   ProviderUnavailableError,
   SandboxGoneError,
@@ -59,10 +46,16 @@ import type {
   SshForward,
 } from "../src/namespace/ssh-link.ts";
 import { Progress } from "../src/progress.ts";
-import type { ExecEvent, Os, Provider, SandboxRef } from "../src/provider.ts";
+import type {
+  ExecEvent,
+  ExecStream,
+  Os,
+  Provider,
+  SandboxRef,
+} from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
-import { cleanupEnvs } from "./support/cli.ts";
+import { cleanupEnvs, scopedTempDir } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
 import { runOnFakeNamespace } from "./support/fake-namespace-api.ts";
 import { startKeeper } from "./support/keeper.ts";
@@ -77,153 +70,42 @@ import { unusedHost } from "./support/namespace-hosts.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 
-const fakeDocker = (options: {
-  readonly tokenFile?: number;
-  readonly tokenService?: number;
-  // Collects the image of every `docker run`, its last argument.
-  readonly images?: Array<string>;
-  // What the registry holds for the Base tag: its index and child digests.
-  readonly registryDigests?: ReadonlyArray<string> | "missing";
-  // Whether the host already has the image, and what a pull answers.
-  readonly exists?: boolean;
-  readonly pull?: (
-    tag: string,
-  ) => Effect.Effect<"pulled" | "missing", ProviderError>;
-  // Collect the tag of every pull and every push.
-  readonly pulls?: Array<string>;
-  readonly pushed?: Array<string>;
-  // What every `execStream` sends, such as the Live view's x11vnc start.
-  readonly liveEvents?: ReadonlyArray<ExecEvent>;
-  // What every `execStream` fails with in place of its events.
-  readonly liveError?: SandboxGoneError | LinkDroppedError;
-  // Collects the argv of every `execText`, joined by spaces.
-  readonly execs?: Array<string>;
-  // Collects the container of every `inspect`.
-  readonly inspects?: Array<string>;
-}): DockerClient<SandboxGoneError> => {
-  let labels: Record<string, string> = {};
-  const ok = (stdout = "") =>
-    Effect.succeed({ exitCode: 0, stdout, stderr: "" });
-  return {
-    serverArch: Effect.succeed("amd64"),
-    imageExists: () => Effect.succeed(options.exists ?? true),
-    pull: (tag) =>
-      Effect.suspend(() => {
-        options.pulls?.push(tag);
-        return options.pull?.(tag) ?? Effect.succeed("pulled" as const);
-      }),
-    push: (tag) =>
-      Effect.sync(() => {
-        options.pushed?.push(tag);
-      }),
-    commit: () => Effect.void,
-    repoDigest: () =>
-      Effect.succeed("nscr.io/tenant_x/proofbox-snapshot-linux@sha256:ab12"),
-    registryDigests: () =>
-      Effect.succeed(
-        options.registryDigests ?? [
-          "sha256:ba5e",
-          "sha256:cd34",
-          "sha256:ef56",
-        ],
-      ),
-    build: () => Effect.void,
-    run: (args) =>
-      Effect.sync(() => {
-        options.images?.push(args[args.length - 1] ?? "");
-        labels = {};
-        for (let i = 0; i < args.length - 1; i++) {
-          if (args[i] === "--label") {
-            const [key, value] = (args[i + 1] ?? "").split("=", 2);
-            if (key !== undefined && value !== undefined) {
-              labels[key] = value;
-            }
-          }
-        }
-        return { exitCode: 0, stdout: "", stderr: "" };
-      }),
-    execText: (_container, _user, argv) => {
-      const line = argv.join(" ");
-      options.execs?.push(line);
-      if (argv[0] === "sha256sum") {
-        const file = TOOL_BUNDLE.find((tool) => tool.path === argv[1]);
-        return ok(`${file?.linux?.amd64.sha256 ?? ""}  ${argv[1]}\n`);
-      }
-      if (line.includes("xdpyinfo")) {
-        return ok();
-      }
-      if (line.includes("/run/proofbox/deadline")) {
-        return ok("9999999999\n");
-      }
-      // The token check script: exit 3 for the token file, 4 for the
-      // token service.
-      if (line.includes("/var/run/nsc/token.json")) {
-        return Effect.succeed({
-          exitCode:
-            (options.tokenFile ?? 0) !== 0
-              ? 3
-              : (options.tokenService ?? 0) !== 0
-                ? 4
-                : 0,
-          stdout: "",
-          stderr: "",
-        });
-      }
-      return ok();
-    },
-    execStream: () =>
-      options.liveError !== undefined
-        ? Stream.fail(options.liveError)
-        : options.liveEvents === undefined
-          ? Stream.empty
-          : Stream.fromIterable(options.liveEvents),
-    inspect: (container) =>
-      Effect.sync(() => {
-        options.inspects?.push(container);
-        return Option.some({ labels: { ...labels }, running: true });
-      }),
-    listNames: Effect.succeed([]),
-    remove: () => Effect.void,
-  };
-};
+// The real Progress, writing to output the test reads back.
+const capturedProgress = Progress.Default.pipe(Layer.provideMerge(testOutput));
 
-const liveLayers = (warnings?: Array<string>) =>
-  Layer.mergeAll(
-    testOutput,
-    // A heartbeat-less Progress, like test/deadline.test.ts.
-    Layer.succeed(
-      Progress,
-      new Progress({
-        note: () => Effect.void,
-        done: () => Effect.void,
-        hint: () => Effect.void,
-        step: (_label, effect) => effect,
-        warn: (text) =>
-          Effect.sync(() => {
-            warnings?.push(text);
-          }),
-      }),
-    ),
-  );
+// Everything the test's Progress and output wrote to stderr so far.
+const stderrText = Effect.gen(function* () {
+  const output = yield* CapturedOutput;
+  return Chunk.join(yield* Ref.get(output.err), "");
+});
 
-// A fresh runtime folder, with the OS file of us:abc123def4567 when os is
-// given; each `pinned` Sandbox (`<region>:<name>`) gets the sshd host key pin
-// create would have written.
-const runtimeFor = (os: Os | undefined, pinned: ReadonlyArray<string>) => {
-  const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-  if (os !== undefined) {
-    writeFileSync(join(runtime, "ns-us:abc123def4567.os"), `${os}\n`);
-  }
-  for (const stem of pinned) {
-    writeFileSync(
-      join(runtime, `ns-${stem}.sshd-known-hosts`),
-      "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
-    );
-  }
-  return Effect.withConfigProvider(
+const withRuntime = (runtime: string) =>
+  Effect.withConfigProvider(
     ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
   );
-};
+
+// Runs the test in a fresh runtime folder, with the OS file of
+// us:abc123def4567 when os is given; each `pinned` Sandbox
+// (`<region>:<name>`) gets the sshd host key pin create would have written.
+const runtimeFor =
+  (os: Os | undefined, pinned: ReadonlyArray<string>) =>
+  <A, E, R>(test: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const runtime = yield* scopedTempDir("proofbox-runtime-");
+      if (os !== undefined) {
+        yield* nodeFs.writeFileString(
+          join(runtime, "ns-us:abc123def4567.os"),
+          `${os}\n`,
+        );
+      }
+      for (const stem of pinned) {
+        yield* nodeFs.writeFileString(
+          join(runtime, `ns-${stem}.sshd-known-hosts`),
+          "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
+        );
+      }
+      return yield* test.pipe(withRuntime(runtime));
+    }).pipe(Effect.scoped);
 
 // A fresh runtime folder; each `pinned` Sandbox (`<region>:<name>`) gets
 // the sshd host key pin create would have written.
@@ -249,6 +131,12 @@ interface RunResult {
 }
 
 const done = (stdout = ""): RunResult => ({ exitCode: 0, stdout, stderr: "" });
+
+const exited = (exitCode: number, stderr = ""): RunResult => ({
+  exitCode,
+  stdout: "",
+  stderr,
+});
 
 const BASE_EXPIRY = [
   "ensureImageExpiry proofbox-base-linux@sha256:ba5e 336",
@@ -292,77 +180,175 @@ const listRun = (commandLine: string) => {
   return tenantRun(commandLine);
 };
 
-// A link that answers the Snapshot's docker commands; `ran` collects
-// every command line it got.
-const snapshotRun =
-  (
-    answers: {
-      readonly commit?: RunResult;
-      readonly push?: RunResult;
+type DockerSubcommand =
+  | "version"
+  | "image"
+  | "buildx"
+  | "pull"
+  | "push"
+  | "commit"
+  | "run"
+  | "exec"
+  | "inspect"
+  | "rm";
+
+// What the host's docker answers to one subcommand, given the whole command
+// line and `usual`, the answer a working host gives it.
+type DockerAnswer = (
+  commandLine: string,
+  usual: Effect.Effect<RunResult>,
+) => ReturnType<Link["run"]>;
+
+type DockerAnswers = Partial<Record<DockerSubcommand, DockerAnswer>>;
+
+// The labels of a `docker run` command line.
+const runLabels = (commandLine: string): Record<string, string> =>
+  Object.fromEntries(
+    [...commandLine.matchAll(/'--label' '([^'=]*)=([^']*)'/g)].map(
+      ([, key = "", value = ""]) => [key, value],
+    ),
+  );
+
+// A link's `run` for a Linux host: each `'docker' ...` line the real Docker
+// client sends answers from `answers`, by subcommand, or as a working host
+// would: the registry has the Snapshot and the Base, `inspect` gives the
+// labels of the last `run`, and the Deadline reads as far future. Every
+// other line goes to `host`. `ran` keeps each line in order.
+const dockerRun = Effect.fn("namespaceProviderTest.dockerRun")(function* (
+  answers: DockerAnswers = {},
+  host: Link["run"] = tenantRun,
+) {
+  const ran = yield* Ref.make<ReadonlyArray<string>>([]);
+  const labels = yield* Ref.make<Record<string, string>>({});
+  const usual: Record<
+    DockerSubcommand,
+    (commandLine: string) => Effect.Effect<RunResult>
+  > = {
+    version: () => Effect.succeed(done("amd64\n")),
+    image: () =>
+      Effect.succeed(
+        done("nscr.io/tenant_x/proofbox-snapshot-linux@sha256:ab12\n"),
+      ),
+    buildx: () =>
+      Effect.succeed(
+        done(
+          `${JSON.stringify({
+            digest: "sha256:ba5e",
+            manifests: [{ digest: "sha256:cd34" }, { digest: "sha256:ef56" }],
+          })}\n`,
+        ),
+      ),
+    pull: () => Effect.succeed(done()),
+    push: () => Effect.succeed(done()),
+    commit: () => Effect.succeed(done()),
+    run: (commandLine) =>
+      Ref.set(labels, runLabels(commandLine)).pipe(Effect.as(done())),
+    exec: (commandLine) => {
+      const file = /'sha256sum' '([^']*)'/.exec(commandLine)?.[1];
+      if (file !== undefined) {
+        const tool = TOOL_BUNDLE.find((each) => each.path === file);
+        return Effect.succeed(
+          done(`${tool?.linux?.amd64.sha256 ?? ""}  ${file}\n`),
+        );
+      }
+      return Effect.succeed(
+        done(
+          commandLine.includes("'cat' '/run/proofbox/deadline'")
+            ? "9999999999\n"
+            : "",
+        ),
+      );
     },
-    ran?: Array<string>,
-  ) =>
-  (commandLine: string) =>
-    Effect.sync(() => {
-      ran?.push(commandLine);
-      if (commandLine.includes("cat /etc/ssh/ssh_host_ed25519_key.pub")) {
-        return done(SSHD_HOST_KEY);
-      }
-      if (commandLine.startsWith("'docker' 'commit'")) {
-        return answers.commit ?? done();
-      }
-      if (commandLine.startsWith("'docker' 'push'")) {
-        return answers.push ?? done();
-      }
-      if (commandLine.startsWith("'docker' 'image' 'inspect'")) {
-        return done("nscr.io/tenant_x/proofbox-snapshot-linux@sha256:ab12\n");
-      }
-      return done(commandLine.includes("metadata.json") ? "tenant_x\n" : "");
-    });
+    inspect: () =>
+      Effect.map(Ref.get(labels), (all) =>
+        done(`${JSON.stringify(all)}|true\n`),
+      ),
+    rm: () => Effect.succeed(done()),
+  };
+  const isSubcommand = (name: string): name is DockerSubcommand =>
+    Object.hasOwn(usual, name);
+  const run: Link["run"] = (commandLine) =>
+    Ref.update(ran, (all) => [...all, commandLine]).pipe(
+      Effect.zipRight(
+        Effect.suspend(() => {
+          const subcommand = /^'docker' '([^']*)'/.exec(commandLine)?.[1];
+          if (subcommand === undefined) {
+            return host(commandLine);
+          }
+          if (!isSubcommand(subcommand)) {
+            return Effect.dieMessage(`no docker answer for ${commandLine}`);
+          }
+          const normal = usual[subcommand](commandLine);
+          return answers[subcommand]?.(commandLine, normal) ?? normal;
+        }),
+      ),
+    );
+  return { run, ran };
+});
+
+// The last argument of each `docker <subcommand>` line: the image of a run,
+// the tag of a pull or a push.
+const lastArgs = (lines: ReadonlyArray<string>, subcommand: DockerSubcommand) =>
+  lines
+    .filter((line) => line.startsWith(`'docker' '${subcommand}' `))
+    .map((line) => /'([^']*)'$/.exec(line)?.[1] ?? "");
+
+// A Linux Live view's link: `run` as given, and every stream, such as the
+// x11vnc start, sends `events`.
+const liveLink =
+  (run: Link["run"], events: ExecStream): OpenLink =>
+  () =>
+    Effect.succeed<Link>({ ssh: [], stream: () => events, run });
+
+// x11vnc's start, which prints the settled password.
+const X11VNC_STARTS = Stream.fromIterable<ExecEvent>([
+  { _tag: "Stdout", bytes: new TextEncoder().encode("Pw4xQ9zT") },
+  { _tag: "Exit", code: 0 },
+]);
 
 // Links that keep where each one went, `<owner> <to>[ <user>]`, and which
 // route each command line took; `sshdDown` fails the sshd open as a dead
 // sshd would.
-const routedLinks = (run: Link["run"], sshdDown = false) => {
-  const links: Array<string> = [];
-  const routed: Array<readonly [LinkRoute["to"], string]> = [];
+const routedLinks = Effect.fn("namespaceProviderTest.routedLinks")(function* (
+  run: Link["run"],
+  sshdDown = false,
+) {
+  const links = yield* Ref.make<ReadonlyArray<string>>([]);
+  const routed = yield* Ref.make<
+    ReadonlyArray<readonly [LinkRoute["to"], string]>
+  >([]);
   const openLink: OpenLink = (_ref, _paths, owner, route) =>
-    Effect.suspend(() => {
-      links.push(
-        `${owner} ${route.to}${route.to === "sshd" ? ` ${route.user}` : ""}`,
-      );
-      return route.to === "sshd" && sshdDown
-        ? Effect.fail(
-            new ProviderUnavailableError({
-              provider: "namespace",
-              reason:
-                "Could not connect to Sandbox ns:us:abc123def4567 over SSH (ssh exited). Try again in a minute.",
-            }),
-          )
-        : Effect.succeed<Link>({
-            ssh: [],
-            stream: () => Stream.empty,
-            run: (line) =>
-              Effect.suspend(() => {
-                routed.push([route.to, line]);
-                return run(line);
+    Ref.update(links, (all) => [
+      ...all,
+      `${owner} ${route.to}${route.to === "sshd" ? ` ${route.user}` : ""}`,
+    ]).pipe(
+      Effect.zipRight(
+        route.to === "sshd" && sshdDown
+          ? Effect.fail(
+              new ProviderUnavailableError({
+                provider: "namespace",
+                reason:
+                  "Could not connect to Sandbox ns:us:abc123def4567 over SSH (ssh exited). Try again in a minute.",
               }),
-          });
-    });
+            )
+          : Effect.succeed<Link>({
+              ssh: [],
+              stream: () => Stream.empty,
+              run: (line) =>
+                Ref.update(routed, (all) => [
+                  ...all,
+                  [route.to, line] as const,
+                ]).pipe(Effect.zipRight(run(line))),
+            }),
+      ),
+    );
   return { openLink, links, routed };
-};
-
-const withRuntime = (runtime: string) =>
-  Effect.withConfigProvider(
-    ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-  );
+});
 
 const BASE_IMAGE = /^nscr\.io\/tenant_x\/proofbox-base-linux:[0-9a-f]{12}$/;
 
 interface ProviderOptions {
-  // With no `docker`, the host's reads go through the real Docker client
-  // over the fake link, so `run` answers its docker commands.
-  readonly docker?: DockerClient<SandboxGoneError>;
+  // With no `run`, the link answers as `dockerRun()` does.
   readonly run?: Link["run"];
   readonly instances?: ReadonlyArray<InstanceListed>;
   readonly answers?: Partial<NamespaceApi>;
@@ -373,7 +359,8 @@ interface ProviderOptions {
 }
 
 // A Namespace Provider on the shared Compute API fake, where each host call
-// works unless `answers` says otherwise; gives it and the fake's calls.
+// works unless `answers` says otherwise, and the real Docker client over
+// the link; gives it and the fake's calls.
 const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
   options: ProviderOptions = {},
 ) {
@@ -381,8 +368,7 @@ const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
     instances: options.instances ?? [],
     answers: { ...hostAnswers, ...options.answers },
   });
-  const run = options.run ?? tenantRun;
-  const docker = options.docker;
+  const run = options.run ?? (yield* dockerRun()).run;
   const openLink =
     options.openLink ??
     (() =>
@@ -407,7 +393,7 @@ const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
         api,
         fs: nodeFs,
         dockerFor: (link) =>
-          docker ?? makeDockerClient(nodeExecutor, linkDockerHost(link)),
+          makeDockerClient(nodeExecutor, linkDockerHost(link)),
       }),
       macos: options.macos ?? unusedHost("macos"),
     },
@@ -426,60 +412,43 @@ const createOptions = (
   ...extra,
 });
 
-// A fresh runtime folder, with the prep limit set when one is given.
-const prepConfig = (prepTimeout?: string, createTimeout?: string) => {
-  const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-  return Effect.withConfigProvider(
-    ConfigProvider.fromMap(
-      new Map([
-        ["PROOFBOX_RUNTIME_DIR", runtime],
-        ...(prepTimeout === undefined
-          ? []
-          : [["PROOFBOX_NS_PREPARE_TIMEOUT", prepTimeout] as const]),
-        ...(createTimeout === undefined
-          ? []
-          : [["PROOFBOX_NS_CREATE_TIMEOUT", createTimeout] as const]),
-      ]),
-    ),
-  );
-};
+// Runs the test in a fresh runtime folder, with the prep limit and the
+// create limit set when given.
+const prepConfig =
+  (prepTimeout?: string, createTimeout?: string) =>
+  <A, E, R>(test: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const runtime = yield* scopedTempDir("proofbox-runtime-");
+      return yield* test.pipe(
+        Effect.withConfigProvider(
+          ConfigProvider.fromMap(
+            new Map([
+              ["PROOFBOX_RUNTIME_DIR", runtime],
+              ...(prepTimeout === undefined
+                ? []
+                : [["PROOFBOX_NS_PREPARE_TIMEOUT", prepTimeout] as const]),
+              ...(createTimeout === undefined
+                ? []
+                : [["PROOFBOX_NS_CREATE_TIMEOUT", createTimeout] as const]),
+            ]),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped);
 
-// A Docker client whose pull never ends, as a stalled registry pull would.
-// It fires `stuck`, when given, once the pull starts.
-const stalledPull = (stuck?: Deferred.Deferred<void>) =>
-  fakeDocker({
-    pull: () =>
-      (stuck === undefined
-        ? Effect.void
-        : Deferred.succeed(stuck, undefined)
-      ).pipe(Effect.zipRight(Effect.never)),
-  });
+// A docker pull that never ends, as a stalled registry pull would. It
+// fires `stuck` once the pull starts.
+const stalledPull = (stuck: Deferred.Deferred<void>): DockerAnswers => ({
+  pull: () =>
+    Deferred.succeed(stuck, undefined).pipe(Effect.zipRight(Effect.never)),
+});
 
-// A short real pause, so the create's file and ssh-keygen work can finish
-// between two TestClock moves.
-const realPause = Effect.promise(
-  () => new Promise<void>((resolve) => setTimeout(resolve, 25)),
-);
-
-// Moves the TestClock `step` at a time, with a real pause before each move,
-// until the fiber ends or `rounds` moves are made.
-const driveClock = <A, E>(
-  fiber: Fiber.RuntimeFiber<A, E>,
-  step: Duration.DurationInput,
-  rounds: number,
-) =>
-  Effect.gen(function* () {
-    for (let round = 0; round < rounds; round++) {
-      yield* realPause;
-      yield* TestClock.adjust(step);
-      const exit = yield* Fiber.poll(fiber);
-      if (Option.isSome(exit)) {
-        return exit;
-      }
-    }
-    yield* realPause;
-    return yield* Fiber.poll(fiber);
-  });
+// A Namespace wait that fires `started`, then takes `span`.
+const slowWait =
+  (started: Deferred.Deferred<void>, span: Duration.Duration) => () =>
+    Deferred.succeed(started, undefined).pipe(
+      Effect.zipRight(Effect.sleep(span)),
+    );
 
 // Runs one create on a Provider made from options; gives the message it
 // failed with and the API calls, as lines.
@@ -491,26 +460,23 @@ const refusedCreate = Effect.fn("namespaceProviderTest.refusedCreate")(
   },
 );
 
-// Forks a create on a Provider made from options and moves the clock step at
-// a time until it ends or rounds moves are made; gives how it ended, its
-// fiber, and the API calls. With stuck, the clock moves only once stuck
-// fires: the steps before it read real files, which can outlast a 1 s step.
+// Forks a create on a Provider made from options, waits until it is stuck,
+// then moves the clock `by`; gives the create's fiber and the API calls.
+// The clock moves only once stuck fires: the steps before it read real
+// files and run ssh-keygen, which a clock move does not wait for.
 const timedCreate = Effect.fn("namespaceProviderTest.timedCreate")(function* (
   options: ProviderOptions,
   create: Parameters<Provider["create"]>[0],
   clock: {
-    readonly step: Duration.Duration;
-    readonly rounds: number;
-    readonly stuck?: Deferred.Deferred<void>;
+    readonly stuck: Deferred.Deferred<void>;
+    readonly by: Duration.Duration;
   },
 ) {
   const { provider, calls } = yield* makeProvider(options);
   const fiber = yield* Effect.fork(provider.create(create));
-  if (clock.stuck !== undefined) {
-    yield* Deferred.await(clock.stuck);
-  }
-  const exit = yield* driveClock(fiber, clock.step, clock.rounds);
-  return { exit, fiber, calls };
+  yield* Deferred.await(clock.stuck);
+  yield* TestClock.adjust(clock.by);
+  return { fiber, calls };
 });
 
 // A Mac host whose prepare fires stuck at step, then never ends; with
@@ -556,17 +522,15 @@ const listOn = Effect.fn("namespaceProviderTest.listOn")(function* (
   return { listed, calls: yield* callLines(calls) };
 });
 
-// The message of the error a fiber failed with, if it failed.
+// The message of the error a create ended with, if it failed.
 const failureMessage = <A, E extends { readonly message: string }>(
-  exit: Option.Option<Exit.Exit<A, E>>,
+  exit: Exit.Exit<A, E>,
 ) =>
-  Option.getOrUndefined(
-    Option.flatMap(exit, (done) =>
-      Exit.isFailure(done)
-        ? Option.map(Cause.failureOption(done.cause), (error) => error.message)
-        : Option.none(),
-    ),
-  );
+  Exit.isFailure(exit)
+    ? Option.getOrUndefined(
+        Option.map(Cause.failureOption(exit.cause), (error) => error.message),
+      )
+    : undefined;
 
 const destroys = (lines: ReadonlyArray<string>) =>
   lines.filter((line) => line === "destroy us abc123def4567");
@@ -661,21 +625,19 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: an OS file that is a folder, so reading it fails
-        const ran: Array<string> = [];
+        const ran = yield* Ref.make<ReadonlyArray<string>>([]);
         const recordingRun: Link["run"] = (commandLine) =>
-          Effect.suspend(() => {
-            ran.push(commandLine);
-            return listRun(commandLine);
-          });
+          Ref.update(ran, (all) => [...all, commandLine]).pipe(
+            Effect.zipRight(listRun(commandLine)),
+          );
         const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({}),
           run: recordingRun,
           instances: [
             { id: "abc123def4567", labels: { "proofbox.os": "macos" } },
           ],
         });
         const paths = yield* sandboxPaths;
-        mkdirSync(paths.os);
+        yield* nodeFs.makeDirectory(paths.os);
         // When
         const error = yield* Effect.flip(
           provider.get({ name: "abc123def4567", region: "us" }),
@@ -684,7 +646,7 @@ describe("Namespace Provider", () => {
         expect({
           message: error.message,
           calls: yield* callLines(calls),
-          ran,
+          ran: yield* Ref.get(ran),
         }).toEqual({
           message: `Provider namespace failed: could not read the OS file ${paths.os}: EISDIR: illegal operation on a directory, read`,
           calls: [],
@@ -765,16 +727,9 @@ describe("Namespace Provider", () => {
       Effect.gen(function* () {
         // Given: x11vnc prints the settled password; the forward lands on 50124
         const forwards = yield* Ref.make<ReadonlyArray<string>>([]);
+        const host = yield* dockerRun();
         const { provider } = yield* makeProvider({
-          docker: fakeDocker({
-            liveEvents: [
-              {
-                _tag: "Stdout",
-                bytes: new TextEncoder().encode("Pw4xQ9zT"),
-              },
-              { _tag: "Exit", code: 0 },
-            ],
-          }),
+          openLink: liveLink(host.run, X11VNC_STARTS),
           forward: (ref, port) =>
             Ref.update(forwards, (all) => [
               ...all,
@@ -827,8 +782,9 @@ describe("Namespace Provider", () => {
     it.live(name, () =>
       Effect.gen(function* () {
         // Given
+        const host = yield* dockerRun();
         const { provider } = yield* makeProvider({
-          docker: fakeDocker({ liveError }),
+          openLink: liveLink(host.run, Stream.fail(liveError)),
           forward: () => Effect.succeed({ port: 50124, gone: Effect.never }),
         });
         const liveView = provider.liveView;
@@ -846,16 +802,10 @@ describe("Namespace Provider", () => {
 
   it.effect("closing the last Linux Live view stops x11vnc", () =>
     Effect.gen(function* () {
-      // Given: x11vnc prints the settled password; each docker exec is kept
-      const execs: Array<string> = [];
+      // Given: x11vnc prints the settled password; each link command is kept
+      const host = yield* dockerRun();
       const { provider } = yield* makeProvider({
-        docker: fakeDocker({
-          liveEvents: [
-            { _tag: "Stdout", bytes: new TextEncoder().encode("Pw4xQ9zT") },
-            { _tag: "Exit", code: 0 },
-          ],
-          execs,
-        }),
+        openLink: liveLink(host.run, X11VNC_STARTS),
         forward: () => Effect.succeed({ port: 50124, gone: Effect.never }),
       });
       const liveView = provider.liveView;
@@ -866,74 +816,75 @@ describe("Namespace Provider", () => {
           : liveView({ name: "abc123def4567", region: "us" })
       ).pipe(Effect.scoped);
       // Then
-      expect(execs.at(-1)).toContain("pkill -x x11vnc");
+      expect((yield* Ref.get(host.ran)).at(-1)).toContain("pkill -x x11vnc");
     }).pipe(osRuntimeConfig("linux", "us:abc123def4567")),
   );
 
   it.effect("making the container reads it once", () =>
     Effect.gen(function* () {
       // Given
-      const execs: Array<string> = [];
-      const inspects: Array<string> = [];
-      const { provider } = yield* makeProvider({
-        docker: fakeDocker({ execs, inspects }),
-        run: snapshotRun({}),
-      });
+      const host = yield* dockerRun();
+      const { provider } = yield* makeProvider({ run: host.run });
       // When
       yield* provider.create(createOptions());
       // Then
+      const ran = yield* Ref.get(host.ran);
       expect({
-        inspects: inspects.length,
-        deadlineReads: execs.filter(
-          (line) => line === "cat /run/proofbox/deadline",
+        inspects: ran.filter((line) => line.startsWith("'docker' 'inspect' "))
+          .length,
+        deadlineReads: ran.filter((line) =>
+          line.endsWith("'cat' '/run/proofbox/deadline'"),
         ).length,
       }).toEqual({ inspects: 1, deadlineReads: 1 });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect("the Linux token check is one host call", () =>
     Effect.gen(function* () {
       // Given
-      const execs: Array<string> = [];
-      const { provider } = yield* makeProvider({
-        docker: fakeDocker({ execs }),
-        run: snapshotRun({}),
-      });
+      const host = yield* dockerRun();
+      const { provider } = yield* makeProvider({ run: host.run });
       // When
       yield* provider.create(createOptions());
       // Then
       expect(
-        execs.filter(
+        (yield* Ref.get(host.ran)).filter(
           (line) =>
             line.includes("/var/run/nsc/token.json") ||
             line.includes("169.254.169.42"),
         ).length,
       ).toBe(1);
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
-  for (const { name, docker, check } of [
+  for (const { name, code, check } of [
     {
       name: "create refuses and deletes the host when the token file is visible",
-      docker: { tokenFile: 1 },
+      code: 3,
       check: "the token file",
     },
     {
       name: "create refuses and deletes the host when the token service answers",
-      docker: { tokenFile: 0, tokenService: 1 },
+      code: 4,
       check: "the token service",
     },
   ]) {
     it.effect(name, () =>
       Effect.gen(function* () {
         // When: a create whose token check exits non-zero
-        const refused = yield* refusedCreate({ docker: fakeDocker(docker) });
+        const host = yield* dockerRun({
+          exec: (commandLine, usual) =>
+            commandLine.includes("/var/run/nsc/token.json")
+              ? Effect.succeed(exited(code))
+              : usual,
+        });
+        const refused = yield* refusedCreate({ run: host.run });
         // Then
         expect(refused.message).toBe(
           `Sandbox ns:us:abc123def4567 can reach the Namespace workload token (${check}); deleted the host and refused the Sandbox`,
         );
         expect(refused.calls).toContain("destroy us abc123def4567");
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
     );
   }
 
@@ -942,22 +893,19 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: the registry has the Snapshot and its Base
-        const images: Array<string> = [];
-        const pulls: Array<string> = [];
-        const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({ images, pulls }),
-          run: snapshotRun({}),
-        });
+        const host = yield* dockerRun();
+        const { provider, calls } = yield* makeProvider({ run: host.run });
         // When
         const info = yield* provider.create(
           createOptions({ snapshot: "22d0cf15eb8e" }),
         );
         // Then
+        const ran = yield* Ref.get(host.ran);
         expect({
-          image: images[0],
+          image: lastArgs(ran, "run")[0],
           snapshot: info.snapshot,
           expiry: yield* expiries(calls),
-          pulls,
+          pulls: lastArgs(ran, "pull"),
         }).toEqual({
           image: "nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e",
           snapshot: "22d0cf15eb8e",
@@ -967,112 +915,123 @@ describe("Namespace Provider", () => {
           ],
           pulls: ["nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e"],
         });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
-  it.effect("create from an unknown Fingerprint runs the Base image", () => {
-    const warnings: Array<string> = [];
-    return Effect.gen(function* () {
+  it.effect("create from an unknown Fingerprint runs the Base image", () =>
+    Effect.gen(function* () {
       // Given: the registry has no such Snapshot
-      const images: Array<string> = [];
-      const { provider, calls } = yield* makeProvider({
-        docker: fakeDocker({
-          images,
-          pull: () => Effect.succeed("missing" as const),
-        }),
-        run: snapshotRun({}),
+      const host = yield* dockerRun({
+        pull: () =>
+          Effect.succeed(
+            exited(1, "Error response from daemon: manifest unknown\n"),
+          ),
       });
+      const { provider, calls } = yield* makeProvider({ run: host.run });
       // When
       const info = yield* provider.create(
         createOptions({ snapshot: "22d0cf15eb8e" }),
       );
       // Then
       expect({
-        baseImage: BASE_IMAGE.test(images[0] ?? ""),
+        baseImage: BASE_IMAGE.test(
+          lastArgs(yield* Ref.get(host.ran), "run")[0] ?? "",
+        ),
         snapshot: info.snapshot,
         expiry: yield* expiries(calls),
-        warnings,
+        stderr: yield* stderrText,
       }).toEqual({
         baseImage: true,
         snapshot: undefined,
         expiry: BASE_EXPIRY,
-        warnings: [],
+        stderr:
+          "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
       });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
-  });
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
+  );
 
   it.effect("a create that builds the Base keeps every Base digest 336h", () =>
     Effect.gen(function* () {
       // Given: no Base on the host or in the registry, so create builds it
-      const pushed: Array<string> = [];
+      const host = yield* dockerRun({
+        image: () =>
+          Effect.succeed(
+            exited(1, "Error response from daemon: No such image\n"),
+          ),
+        pull: () =>
+          Effect.succeed(
+            exited(1, "Error response from daemon: manifest unknown\n"),
+          ),
+      });
       const { provider, calls } = yield* makeProvider({
-        docker: fakeDocker({
-          exists: false,
-          pull: () => Effect.succeed("missing" as const),
-          pushed,
-        }),
+        openLink: liveLink(
+          host.run,
+          Stream.fromIterable<ExecEvent>([{ _tag: "Exit", code: 0 }]),
+        ),
       });
       // When
       yield* provider.create(createOptions());
       // Then
       expect({
-        pushed: pushed.map((tag) => BASE_IMAGE.test(tag)),
+        pushed: lastArgs(yield* Ref.get(host.ran), "push").map((tag) =>
+          BASE_IMAGE.test(tag),
+        ),
         expiry: yield* expiries(calls),
       }).toEqual({ pushed: [true], expiry: BASE_EXPIRY });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect("a create that pulls the Base keeps every Base digest 336h", () =>
     Effect.gen(function* () {
       // Given: the registry has the Base, the host does not
-      const pulls: Array<string> = [];
-      const pushed: Array<string> = [];
-      const { provider, calls } = yield* makeProvider({
-        docker: fakeDocker({ exists: false, pulls, pushed }),
+      const host = yield* dockerRun({
+        image: () =>
+          Effect.succeed(
+            exited(1, "Error response from daemon: No such image\n"),
+          ),
       });
+      const { provider, calls } = yield* makeProvider({ run: host.run });
       // When
       yield* provider.create(createOptions());
       // Then
+      const ran = yield* Ref.get(host.ran);
       expect({
-        pulled: pulls.map((tag) => BASE_IMAGE.test(tag)),
-        pushed,
+        pulled: lastArgs(ran, "pull").map((tag) => BASE_IMAGE.test(tag)),
+        pushed: lastArgs(ran, "push"),
         expiry: yield* expiries(calls),
       }).toEqual({ pulled: [true], pushed: [], expiry: BASE_EXPIRY });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
     "a create from a Snapshot skips the Base expiry when the registry has no Base",
-    () => {
-      const warnings: Array<string> = [];
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
         // Given: the registry has the Snapshot but not its Base
-        const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({ registryDigests: "missing" }),
-          run: snapshotRun({}),
+        const host = yield* dockerRun({
+          buildx: () => Effect.succeed(exited(1, "ERROR: manifest unknown\n")),
         });
+        const { provider, calls } = yield* makeProvider({ run: host.run });
         // When
         yield* provider.create(createOptions({ snapshot: "22d0cf15eb8e" }));
         // Then
         expect({
           expiry: yield* expiries(calls),
-          warnings,
+          stderr: yield* stderrText,
         }).toEqual({
           expiry: ["ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336"],
-          warnings: [],
+          stderr:
+            "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
-    },
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
     "a failed Base expiry call warns and the Sandbox still starts",
-    () => {
-      const warnings: Array<string> = [];
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
         // Given: a token that cannot update registry images
         const { provider } = yield* makeProvider({
-          docker: fakeDocker({}),
           answers: {
             ensureImageExpiry: () =>
               Effect.fail(
@@ -1087,24 +1046,20 @@ describe("Namespace Provider", () => {
         // When
         const info = yield* provider.create(createOptions());
         // Then
-        expect({ name: info.name, warnings }).toEqual({
+        expect({ name: info.name, stderr: yield* stderrText }).toEqual({
           name: "abc123def4567",
-          warnings: [
-            "could not set the Base image expiry (This Namespace token lacks permission for ContainerRegistryService.UpdateImageLifetime. Use a token that can update registry images.)",
-          ],
+          stderr:
+            "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\nproofbox: could not set the Base image expiry (This Namespace token lacks permission for ContainerRegistryService.UpdateImageLifetime. Use a token that can update registry images.)\n",
         });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
-    },
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
     "a failed expiry call on one Base digest still keeps the other digests",
-    () => {
-      const warnings: Array<string> = [];
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
         // Given: the registry refuses the index once
         const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({}),
           answers: {
             ensureImageExpiry: (image) =>
               image === "proofbox-base-linux@sha256:ba5e"
@@ -1122,75 +1077,66 @@ describe("Namespace Provider", () => {
         // Then
         expect({
           expiry: yield* expiries(calls),
-          warnings,
+          stderr: yield* stderrText,
         }).toEqual({
           expiry: BASE_EXPIRY,
-          warnings: [
-            "could not set the Base image expiry (the Registry did not answer)",
-          ],
+          stderr:
+            "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\nproofbox: could not set the Base image expiry (the Registry did not answer)\n",
         });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
-    },
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
-  it.effect("a failed Snapshot pull warns and runs the Base image", () => {
-    const warnings: Array<string> = [];
-    return Effect.gen(function* () {
+  it.effect("a failed Snapshot pull warns and runs the Base image", () =>
+    Effect.gen(function* () {
       // Given: the registry does not answer
-      const images: Array<string> = [];
-      const { provider } = yield* makeProvider({
-        docker: fakeDocker({
-          images,
-          pull: () =>
-            Effect.fail(
-              new ProviderError({
-                provider: "namespace",
-                reason: "docker pull failed: dial tcp: i/o timeout",
-              }),
-            ),
-        }),
-        run: snapshotRun({}),
+      const host = yield* dockerRun({
+        pull: () => Effect.succeed(exited(1, "dial tcp: i/o timeout\n")),
       });
+      const { provider } = yield* makeProvider({ run: host.run });
       // When
       yield* provider.create(createOptions({ snapshot: "22d0cf15eb8e" }));
       // Then
       expect({
-        warnings,
-        baseImage: BASE_IMAGE.test(images[0] ?? ""),
+        stderr: yield* stderrText,
+        baseImage: BASE_IMAGE.test(
+          lastArgs(yield* Ref.get(host.ran), "run")[0] ?? "",
+        ),
       }).toEqual({
-        warnings: [
-          "could not pull the Snapshot (Provider namespace failed: docker pull failed: dial tcp: i/o timeout); running the Setup script",
-        ],
+        stderr:
+          "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: could not pull the Snapshot (Provider namespace failed: docker pull failed: dial tcp: i/o timeout); running the Setup script\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         baseImage: true,
       });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
-  });
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
+  );
 
   it.effect(
     "a Linux create from a Snapshot starts the Keeper before the pull",
     () =>
       Effect.gen(function* () {
         // Given: a Keeper starter that notes the pulls so far
-        const pulls: Array<string> = [];
-        const { provider } = yield* makeProvider({
-          docker: fakeDocker({ pulls }),
-          run: snapshotRun({}),
-        });
-        let pullsWhenKeeperStarted: number | undefined;
+        const host = yield* dockerRun();
+        const { provider } = yield* makeProvider({ run: host.run });
+        const pulls = Effect.map(
+          Ref.get(host.ran),
+          (ran) => lastArgs(ran, "pull").length,
+        );
+        const pullsWhenKeeperStarted = yield* Ref.make<number | undefined>(
+          undefined,
+        );
         const startKeeper = () =>
-          Effect.sync(() => {
-            pullsWhenKeeperStarted = pulls.length;
-          });
+          Effect.flatMap(pulls, (count) =>
+            Ref.set(pullsWhenKeeperStarted, count),
+          );
         // When
         yield* provider.create(
           createOptions({ snapshot: "22d0cf15eb8e", startKeeper }),
         );
         // Then
         expect({
-          pullsWhenKeeperStarted,
-          pullsAfterCreate: pulls.length,
+          pullsWhenKeeperStarted: yield* Ref.get(pullsWhenKeeperStarted),
+          pullsAfterCreate: yield* pulls,
         }).toEqual({ pullsWhenKeeperStarted: 0, pullsAfterCreate: 1 });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1198,22 +1144,17 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: a 1 s prepare limit, the clock at 0
-        const { provider } = yield* makeProvider({
-          docker: fakeDocker({}),
-          run: snapshotRun({}),
-        });
-        let given: number | undefined;
+        const { provider } = yield* makeProvider();
+        const given = yield* Ref.make<number | undefined>(undefined);
         const startKeeper = (_ref: SandboxRef, giveUpAt: Date) =>
-          Effect.sync(() => {
-            given = giveUpAt.getTime();
-          });
+          Ref.set(given, giveUpAt.getTime());
         // When
         yield* provider.create(
           createOptions({ snapshot: "22d0cf15eb8e", startKeeper }),
         );
         // Then
-        expect(given).toBe(1000);
-      }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+        expect(yield* Ref.get(given)).toBe(1000);
+      }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1225,18 +1166,16 @@ describe("Namespace Provider", () => {
         const snapshotStarted = yield* Deferred.make<void>();
         const baseStarted = yield* Deferred.make<void>();
         const containerMade = yield* Deferred.make<void>();
-        const docker = fakeDocker({});
+        const host = yield* dockerRun({
+          run: (_commandLine, usual) =>
+            Deferred.await(snapshotStarted).pipe(
+              Effect.zipRight(Deferred.await(baseStarted)),
+              Effect.zipRight(Deferred.succeed(containerMade, undefined)),
+              Effect.zipRight(usual),
+            ),
+        });
         const { provider, calls } = yield* makeProvider({
-          docker: {
-            ...docker,
-            run: (args) =>
-              Deferred.await(snapshotStarted).pipe(
-                Effect.zipRight(Deferred.await(baseStarted)),
-                Effect.zipRight(Deferred.succeed(containerMade, undefined)),
-                Effect.zipRight(docker.run(args)),
-              ),
-          },
-          run: snapshotRun({}),
+          run: host.run,
           answers: {
             ensureImageExpiry: (image) =>
               Deferred.succeed(
@@ -1259,18 +1198,15 @@ describe("Namespace Provider", () => {
           snapshot: "22d0cf15eb8e",
           expiries: 4,
         });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
     "a create whose Snapshot expiry fails warns and still makes the Sandbox",
-    () => {
-      const warnings: Array<string> = [];
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
         // Given: a token that cannot update the Snapshot image
         const { provider } = yield* makeProvider({
-          docker: fakeDocker({}),
-          run: snapshotRun({}),
           answers: {
             ensureImageExpiry: (image) =>
               image === "proofbox-snapshot-linux@sha256:ab12"
@@ -1289,14 +1225,12 @@ describe("Namespace Provider", () => {
           createOptions({ snapshot: "22d0cf15eb8e" }),
         );
         // Then
-        expect({ name: info.name, warnings }).toEqual({
+        expect({ name: info.name, stderr: yield* stderrText }).toEqual({
           name: "abc123def4567",
-          warnings: [
-            "could not set the Snapshot expiry (This Namespace token lacks permission for ContainerRegistryService.UpdateImageLifetime. Use a token that can update registry images.)",
-          ],
+          stderr:
+            "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: could not set the Snapshot expiry (This Namespace token lacks permission for ContainerRegistryService.UpdateImageLifetime. Use a token that can update registry images.)\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         });
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers(warnings)));
-    },
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1304,21 +1238,14 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: every command on the link succeeds
-        const { provider } = yield* makeProvider({
-          docker: fakeDocker({}),
-          run: snapshotRun({}),
-        });
+        const { provider } = yield* makeProvider();
         // When
-        yield* provider
-          .create(createOptions({ snapshot: "22d0cf15eb8e" }))
-          .pipe(Effect.provide(Progress.Default));
+        yield* provider.create(createOptions({ snapshot: "22d0cf15eb8e" }));
         // Then
-        const output = yield* CapturedOutput;
-        const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
-        expect(err).toBe(
+        expect(yield* stderrText).toBe(
           "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         );
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1326,27 +1253,25 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // When: Namespace takes 40 s to make the host; the Max life is 30 s
+        const waiting = yield* Deferred.make<void>();
         const timed = yield* timedCreate(
-          {
-            docker: fakeDocker({}),
-            answers: { wait: () => Effect.sleep(Duration.seconds(40)) },
-          },
+          { answers: { wait: slowWait(waiting, Duration.seconds(40)) } },
           createOptions({
             idle: Duration.minutes(10),
             maxLife: Duration.seconds(30),
           }),
-          { step: Duration.seconds(10), rounds: 10 },
+          { stuck: waiting, by: Duration.seconds(40) },
         );
         // Then
         expect({
-          message: failureMessage(timed.exit),
+          message: failureMessage(yield* Fiber.await(timed.fiber)),
           destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Provider namespace failed: making the host took the whole Max life; try a larger --max-life",
           destroys: ["destroy us abc123def4567"],
         });
-      }).pipe(prepConfig(), Effect.provide(liveLayers())),
+      }).pipe(prepConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1354,19 +1279,17 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // When: Namespace takes 5 min to make the host; the create limit is 90s
+        const waiting = yield* Deferred.make<void>();
         const timed = yield* timedCreate(
-          {
-            docker: fakeDocker({}),
-            answers: { wait: () => Effect.sleep(Duration.minutes(5)) },
-          },
+          { answers: { wait: slowWait(waiting, Duration.minutes(5)) } },
           createOptions({ idle: Duration.minutes(10) }),
-          { step: Duration.seconds(10), rounds: 12 },
+          { stuck: waiting, by: Duration.seconds(90) },
         );
         // Then
-        expect(failureMessage(timed.exit)).toBe(
+        expect(failureMessage(yield* Fiber.await(timed.fiber))).toBe(
           "Namespace did not make the host in 1m 30s; deleted any half-made host. Try again",
         );
-      }).pipe(prepConfig(undefined, "90s"), Effect.provide(liveLayers())),
+      }).pipe(prepConfig(undefined, "90s"), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1375,22 +1298,23 @@ describe("Namespace Provider", () => {
       Effect.gen(function* () {
         // Given: a Docker pull that never ends; the prep limit is 1s
         const stuck = yield* Deferred.make<void>();
+        const host = yield* dockerRun(stalledPull(stuck));
         // When
         const timed = yield* timedCreate(
-          { docker: stalledPull(stuck), run: snapshotRun({}) },
+          { run: host.run },
           createOptions({ snapshot: "22d0cf15eb8e" }),
-          { step: Duration.seconds(1), rounds: 40, stuck },
+          { stuck, by: Duration.seconds(1) },
         );
         // Then
         expect({
-          message: failureMessage(timed.exit),
+          message: failureMessage(yield* Fiber.await(timed.fiber)),
           destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Namespace did not prepare the host in 1s (stuck at: pulling the Snapshot); deleted the host. Try again",
           destroys: ["destroy us abc123def4567"],
         });
-      }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+      }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1401,23 +1325,20 @@ describe("Namespace Provider", () => {
         const stuck = yield* Deferred.make<void>();
         // When
         const timed = yield* timedCreate(
-          {
-            docker: fakeDocker({}),
-            macos: stuckMacHost(stuck, "installing the Tool bundle"),
-          },
+          { macos: stuckMacHost(stuck, "installing the Tool bundle") },
           createOptions({ os: "macos", idle: Duration.minutes(10) }),
-          { step: Duration.seconds(1), rounds: 40, stuck },
+          { stuck, by: Duration.seconds(1) },
         );
         // Then
         expect({
-          message: failureMessage(timed.exit),
+          message: failureMessage(yield* Fiber.await(timed.fiber)),
           destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Namespace did not prepare the host in 1s (stuck at: installing the Tool bundle); deleted the host. Try again",
           destroys: ["destroy us abc123def4567"],
         });
-      }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+      }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1430,23 +1351,20 @@ describe("Namespace Provider", () => {
         const stuck = yield* Deferred.make<void>();
         // When
         const timed = yield* timedCreate(
-          {
-            docker: fakeDocker({}),
-            macos: stuckMacHost(stuck, "creating docker Sandbox", true),
-          },
+          { macos: stuckMacHost(stuck, "creating docker Sandbox", true) },
           createOptions({ os: "macos", idle: Duration.minutes(10) }),
-          { step: Duration.seconds(1), rounds: 40, stuck },
+          { stuck, by: Duration.seconds(1) },
         );
         // Then
         expect({
-          message: failureMessage(timed.exit),
+          message: failureMessage(yield* Fiber.await(timed.fiber)),
           destroys: destroys(yield* callLines(timed.calls)),
         }).toEqual({
           message:
             "Namespace did not prepare the host in 1s (stuck at: creating docker Sandbox); deleted the host. Try again",
           destroys: ["destroy us abc123def4567"],
         });
-      }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+      }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1454,118 +1372,118 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: a stalled `docker pull`, and a first delete that never ends
-        const destroyed = yield* Ref.make(0);
-        const { provider, calls } = yield* makeProvider({
-          docker: stalledPull(),
-          run: snapshotRun({}),
-          answers: {
-            destroy: () =>
-              Ref.updateAndGet(destroyed, (n) => n + 1).pipe(
-                Effect.flatMap((n) => (n === 1 ? Effect.never : Effect.void)),
-              ),
+        const stuck = yield* Deferred.make<void>();
+        const deleting = yield* Deferred.make<void>();
+        const host = yield* dockerRun(stalledPull(stuck));
+        const timed = yield* timedCreate(
+          {
+            run: host.run,
+            answers: {
+              destroy: () =>
+                Deferred.succeed(deleting, undefined).pipe(
+                  Effect.flatMap((first) =>
+                    first ? Effect.never : Effect.void,
+                  ),
+                ),
+            },
           },
-        });
-        const fiber = yield* Effect.fork(
-          provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
+          createOptions({ snapshot: "22d0cf15eb8e" }),
+          { stuck, by: Duration.seconds(1) },
         );
-        for (let round = 0; round < 40; round++) {
-          yield* realPause;
-          yield* TestClock.adjust("1 second");
-          if (destroys(yield* callLines(calls)).length > 0) {
-            break;
-          }
-        }
+        yield* Deferred.await(deleting);
         // When: Ctrl-C while that first delete runs
-        yield* Fiber.interrupt(fiber);
+        yield* Fiber.interrupt(timed.fiber);
         // Then: cleanup sends the delete again
-        expect(destroys(yield* callLines(calls))).toEqual([
+        expect(destroys(yield* callLines(timed.calls))).toEqual([
           "destroy us abc123def4567",
           "destroy us abc123def4567",
         ]);
-      }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+      }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
   it.effect("a create stopped by the prep limit extends the host no more", () =>
     Effect.gen(function* () {
       // Given: a Docker pull that never ends; the prep limit is 1s
+      const stuck = yield* Deferred.make<void>();
+      const host = yield* dockerRun(stalledPull(stuck));
       const timed = yield* timedCreate(
-        { docker: stalledPull(), run: snapshotRun({}) },
+        { run: host.run },
         createOptions({ snapshot: "22d0cf15eb8e" }),
-        { step: Duration.seconds(1), rounds: 40 },
+        { stuck, by: Duration.seconds(1) },
       );
+      const ended = yield* Fiber.await(timed.fiber);
       const atEnd = extendCalls(yield* callLines(timed.calls));
       // When
-      yield* TestClock.adjust("2 minutes");
-      yield* realPause;
+      yield* TestClock.adjust(Duration.minutes(2));
       // Then
       expect({
-        ended: Option.isSome(timed.exit),
+        ended: Exit.isFailure(ended),
         extends: extendCalls(yield* callLines(timed.calls)),
       }).toEqual({ ended: true, extends: atEnd });
-    }).pipe(prepConfig("1s"), Effect.provide(liveLayers())),
+    }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
   it.effect("with no prep setting a stalled create stops at 15 minutes", () =>
     Effect.gen(function* () {
       // When: a Docker pull that never ends; no prep setting
-      const at14 = yield* timedCreate(
-        { docker: stalledPull(), run: snapshotRun({}) },
+      const stuck = yield* Deferred.make<void>();
+      const host = yield* dockerRun(stalledPull(stuck));
+      const timed = yield* timedCreate(
+        { run: host.run },
         createOptions({ snapshot: "22d0cf15eb8e" }),
-        { step: Duration.seconds(15), rounds: 56 },
+        { stuck, by: Duration.minutes(14) },
       );
-      const at15 = yield* driveClock(at14.fiber, "15 seconds", 5);
+      const at14 = yield* Fiber.poll(timed.fiber);
+      yield* TestClock.adjust(Duration.minutes(1));
+      const at15 = yield* Fiber.await(timed.fiber);
       // Then
       expect({
-        at14: Option.isSome(at14.exit),
+        at14: Option.isSome(at14),
         at15: failureMessage(at15),
       }).toEqual({
         at14: false,
         at15: "Namespace did not prepare the host in 15m (stuck at: pulling the Snapshot); deleted the host. Try again",
       });
-    }).pipe(prepConfig(), Effect.provide(liveLayers())),
+    }).pipe(prepConfig(), Effect.provide(capturedProgress)),
   );
 
-  it.effect(
-    "a prep timeout whose delete fails says the host may be left",
-    () => {
-      const warnings: Array<string> = [];
-      return Effect.gen(function* () {
-        // Given: a stalled `docker pull`, and every delete fails as unreachable
-        const stuck = yield* Deferred.make<void>();
-        // When
-        const timed = yield* timedCreate(
-          {
-            docker: stalledPull(stuck),
-            run: snapshotRun({}),
-            answers: {
-              destroy: () =>
-                Effect.fail(
-                  new ProviderUnavailableError({
-                    provider: "namespace",
-                    reason:
-                      "Could not reach Namespace. Check your network and try again.",
-                  }),
-                ),
-            },
+  it.effect("a prep timeout whose delete fails says the host may be left", () =>
+    Effect.gen(function* () {
+      // Given: a stalled `docker pull`, and every delete fails as unreachable
+      const stuck = yield* Deferred.make<void>();
+      const host = yield* dockerRun(stalledPull(stuck));
+      // When
+      const timed = yield* timedCreate(
+        {
+          run: host.run,
+          answers: {
+            destroy: () =>
+              Effect.fail(
+                new ProviderUnavailableError({
+                  provider: "namespace",
+                  reason:
+                    "Could not reach Namespace. Check your network and try again.",
+                }),
+              ),
           },
-          createOptions({ snapshot: "22d0cf15eb8e" }),
-          { step: Duration.seconds(1), rounds: 40, stuck },
-        );
-        // Then
-        expect({
-          warnings,
-          message: failureMessage(timed.exit),
-          destroys: destroys(yield* callLines(timed.calls)),
-        }).toEqual({
-          warnings: [
-            "could not delete the host this create started; it may be left. Run: proofbox list",
-          ],
-          message:
-            "Namespace did not prepare the host in 1s (stuck at: pulling the Snapshot). Try again",
-          destroys: ["destroy us abc123def4567"],
-        });
-      }).pipe(prepConfig("1s"), Effect.provide(liveLayers(warnings)));
-    },
+        },
+        createOptions({ snapshot: "22d0cf15eb8e" }),
+        { stuck, by: Duration.seconds(1) },
+      );
+      // Then
+      const message = failureMessage(yield* Fiber.await(timed.fiber));
+      expect({
+        stderr: yield* stderrText,
+        message,
+        destroys: destroys(yield* callLines(timed.calls)),
+      }).toEqual({
+        stderr:
+          "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: could not delete the host this create started; it may be left. Run: proofbox list\n",
+        message:
+          "Namespace did not prepare the host in 1s (stuck at: pulling the Snapshot). Try again",
+        destroys: ["destroy us abc123def4567"],
+      });
+    }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1573,15 +1491,13 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: every command on the link succeeds
-        const ran: Array<string> = [];
-        const { provider, calls } = yield* makeProvider({
-          run: snapshotRun({}, ran),
-        });
+        const host = yield* dockerRun();
+        const { provider, calls } = yield* makeProvider({ run: host.run });
         // When
         yield* saveSnapshot(provider);
         // Then
         expect({
-          pushed: ran.filter(
+          pushed: (yield* Ref.get(host.ran)).filter(
             (line) =>
               line.startsWith("'docker' 'commit'") ||
               line.startsWith("'docker' 'push'"),
@@ -1594,17 +1510,18 @@ describe("Namespace Provider", () => {
           ],
           expiry: ["ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336"],
         });
-      }).pipe(runtimeConfig("us:abc123def4567"), Effect.provide(liveLayers())),
+      }).pipe(
+        runtimeConfig("us:abc123def4567"),
+        Effect.provide(capturedProgress),
+      ),
   );
 
   it.effect(
     "a save whose Snapshot expiry call fails warns and still saves",
-    () => {
-      const warnings: Array<string> = [];
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
         // Given: the registry does not answer the Snapshot's expiry call
         const { provider } = yield* makeProvider({
-          run: snapshotRun({}),
           answers: {
             ensureImageExpiry: (image) =>
               image === "proofbox-snapshot-linux@sha256:ab12"
@@ -1620,28 +1537,25 @@ describe("Namespace Provider", () => {
         // When
         yield* saveSnapshot(provider);
         // Then
-        expect(warnings).toEqual([
-          "could not set the Snapshot expiry (the Registry did not answer)",
-        ]);
+        expect(yield* stderrText).toBe(
+          "proofbox: could not set the Snapshot expiry (the Registry did not answer)\n",
+        );
       }).pipe(
         runtimeConfig("us:abc123def4567"),
-        Effect.provide(liveLayers(warnings)),
-      );
-    },
+        Effect.provide(capturedProgress),
+      ),
   );
 
   it.effect("a failed push fails save with the docker error", () =>
     Effect.gen(function* () {
       // Given: the registry refuses the push
-      const { provider, calls } = yield* makeProvider({
-        run: snapshotRun({
-          push: {
-            exitCode: 1,
-            stdout: "",
-            stderr: "denied: requested access to the resource is denied\n",
-          },
-        }),
+      const host = yield* dockerRun({
+        push: () =>
+          Effect.succeed(
+            exited(1, "denied: requested access to the resource is denied\n"),
+          ),
       });
+      const { provider, calls } = yield* makeProvider({ run: host.run });
       // When
       const error = yield* Effect.flip(saveSnapshot(provider));
       // Then
@@ -1653,32 +1567,31 @@ describe("Namespace Provider", () => {
           "Provider namespace failed: docker push failed: denied: requested access to the resource is denied",
         expiry: [],
       });
-    }).pipe(runtimeConfig("us:abc123def4567"), Effect.provide(liveLayers())),
+    }).pipe(
+      runtimeConfig("us:abc123def4567"),
+      Effect.provide(capturedProgress),
+    ),
   );
 
   it.effect("a failed commit fails save with the docker commit error", () =>
     Effect.gen(function* () {
       // Given: Docker cannot commit the container
-      const ran: Array<string> = [];
-      const { provider, calls } = yield* makeProvider({
-        run: snapshotRun(
-          {
-            commit: {
-              exitCode: 1,
-              stdout: "",
-              stderr:
-                "Error response from daemon: No such container: proofbox-abc123\n",
-            },
-          },
-          ran,
-        ),
+      const host = yield* dockerRun({
+        commit: () =>
+          Effect.succeed(
+            exited(
+              1,
+              "Error response from daemon: No such container: proofbox-abc123\n",
+            ),
+          ),
       });
+      const { provider, calls } = yield* makeProvider({ run: host.run });
       // When
       const error = yield* Effect.flip(saveSnapshot(provider));
       // Then
       expect({
         message: error.message,
-        pushed: ran.filter((line) => line.startsWith("'docker' 'push'")),
+        pushed: lastArgs(yield* Ref.get(host.ran), "push"),
         expiry: yield* expiries(calls),
       }).toEqual({
         message:
@@ -1686,15 +1599,16 @@ describe("Namespace Provider", () => {
         pushed: [],
         expiry: [],
       });
-    }).pipe(runtimeConfig("us:abc123def4567"), Effect.provide(liveLayers())),
+    }).pipe(
+      runtimeConfig("us:abc123def4567"),
+      Effect.provide(capturedProgress),
+    ),
   );
 
   it.effect("create in the login's region returns a region id", () =>
     Effect.gen(function* () {
       // Given: a login whose token carries no region
-      const { provider, calls } = yield* makeProvider({
-        docker: fakeDocker({}),
-      });
+      const { provider, calls } = yield* makeProvider();
       // When
       const info = yield* provider.create(createOptions());
       // Then
@@ -1706,60 +1620,54 @@ describe("Namespace Provider", () => {
         "create us",
         "wait us abc123def4567",
       ]);
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect("create marks a Linux host once its Sandbox is made", () =>
     Effect.gen(function* () {
       // Given: a link that keeps every command it runs
-      const ran: Array<string> = [];
-      const { provider } = yield* makeProvider({
-        docker: fakeDocker({}),
-        run: (commandLine) => {
-          ran.push(commandLine);
-          return tenantRun(commandLine);
-        },
-      });
+      const host = yield* dockerRun();
+      const { provider } = yield* makeProvider({ run: host.run });
       // When
       yield* provider.create(createOptions());
       // Then: the last command on the host is the mark
-      expect(ran.at(-1)).toBe('touch "$HOME/.proofbox-made"');
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      expect((yield* Ref.get(host.ran)).at(-1)).toBe(
+        'touch "$HOME/.proofbox-made"',
+      );
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
-  it.effect(
+  it.scoped(
     "Linux create installs sshd over the gateway, then makes the Sandbox over sshd as root",
-    () => {
-      const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
         // Given: links that keep their route and every line they run
-        const route = routedLinks(tenantRun);
-        const { provider } = yield* makeProvider({
-          docker: fakeDocker({}),
-          openLink: route.openLink,
-        });
+        const runtime = yield* scopedTempDir("proofbox-runtime-");
+        const host = yield* dockerRun();
+        const route = yield* routedLinks(host.run);
+        const { provider } = yield* makeProvider({ openLink: route.openLink });
         // When
-        yield* provider.create(createOptions());
+        yield* provider.create(createOptions()).pipe(withRuntime(runtime));
         // Then
-        const pub = readFileSync(
+        const pub = (yield* nodeFs.readFileString(
           join(runtime, "ns-us:abc123def4567.key.pub"),
-          "utf8",
-        ).trim();
+        )).trim();
         const pin = join(runtime, "ns-us:abc123def4567.sshd-known-hosts");
+        const routed = yield* Ref.get(route.routed);
         expect({
-          links: route.links,
-          install: route.routed[0],
-          startOn: route.routed[1]?.[0],
-          authorizes: route.routed[1]?.[1].includes(
+          links: yield* Ref.get(route.links),
+          install: routed[0],
+          startOn: routed[1]?.[0],
+          authorizes: routed[1]?.[1].includes(
             `printf '%s\\n' '${pub}' >> ~/.ssh/authorized_keys`,
           ),
-          starts: route.routed[1]?.[1].includes(
+          starts: routed[1]?.[1].includes(
             '/usr/sbin/sshd -o ListenAddress=127.0.0.1:22 -o PidFile=/run/proofbox-sshd.pid -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o "SetEnv=PATH=$PATH"',
           ),
-          later: [...new Set(route.routed.slice(2).map(([to]) => to))],
-          last: route.routed.at(-1)?.[1],
-          pin: readFileSync(pin, "utf8"),
-          mode: statSync(pin).mode & 0o777,
+          later: [...new Set(routed.slice(2).map(([to]) => to))],
+          last: routed.at(-1)?.[1],
+          pin: yield* nodeFs.readFileString(pin),
+          mode: (yield* nodeFs.stat(pin)).mode & 0o777,
         }).toEqual({
           links: ["cli gateway", "cli sshd root"],
           install: ["gateway", "apk add -q openssh-server"],
@@ -1771,8 +1679,7 @@ describe("Namespace Provider", () => {
           pin: "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSshdHostKey\n",
           mode: 0o600,
         });
-      }).pipe(withRuntime(runtime), Effect.provide(liveLayers()));
-    },
+      }).pipe(Effect.provide(capturedProgress)),
   );
 
   for (const { step, run, sshdDown, links } of [
@@ -1806,23 +1713,20 @@ describe("Namespace Provider", () => {
       () =>
         Effect.gen(function* () {
           // Given: one sshd step that fails
-          const route = routedLinks(run, sshdDown);
+          const route = yield* routedLinks(run, sshdDown);
           // When
-          const refused = yield* refusedCreate({
-            docker: fakeDocker({}),
-            openLink: route.openLink,
-          });
+          const refused = yield* refusedCreate({ openLink: route.openLink });
           // Then
           expect({
             message: refused.message,
             destroyed: refused.calls.includes("destroy us abc123def4567"),
-            links: route.links,
+            links: yield* Ref.get(route.links),
           }).toEqual({
             message: `Sandbox ns:us:abc123def4567 failed the sshd step (sshd cannot be ${step}); deleted the Sandbox`,
             destroyed: true,
             links,
           });
-        }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+        }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
     );
   }
 
@@ -1831,11 +1735,8 @@ describe("Namespace Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given: a Linux Sandbox this machine never pinned an sshd key for
-        const route = routedLinks(tenantRun);
-        const { provider } = yield* makeProvider({
-          docker: fakeDocker({}),
-          openLink: route.openLink,
-        });
+        const route = yield* routedLinks(tenantRun);
+        const { provider } = yield* makeProvider({ openLink: route.openLink });
         // When
         const error = yield* Effect.flip(
           provider.get({ name: "abc123def4567", region: "us" }),
@@ -1844,23 +1745,20 @@ describe("Namespace Provider", () => {
         expect({
           tag: error._tag,
           message: error.message,
-          links: route.links,
+          links: yield* Ref.get(route.links),
         }).toEqual({
           tag: "ProviderUnavailableError",
           message:
             "Sandbox ns:us:abc123def4567 was made by an older proofbox, or on another machine, so this machine cannot reach its sshd. Delete it and create a new one. Run: proofbox delete ns:us:abc123def4567",
           links: [],
         });
-      }).pipe(osRuntimeConfig("linux"), Effect.provide(liveLayers())),
+      }).pipe(osRuntimeConfig("linux"), Effect.provide(capturedProgress)),
   );
 
   it.effect("create goes to the region of an eu login", () =>
     Effect.gen(function* () {
       // Given: a login in eu
-      const { provider, calls } = yield* makeProvider({
-        docker: fakeDocker({}),
-        region: "eu",
-      });
+      const { provider, calls } = yield* makeProvider({ region: "eu" });
       // When
       const info = yield* provider.create(createOptions());
       // Then
@@ -1872,7 +1770,7 @@ describe("Namespace Provider", () => {
         "create eu",
         "wait eu abc123def4567",
       ]);
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -1881,7 +1779,6 @@ describe("Namespace Provider", () => {
       Effect.gen(function* () {
         // Given: a us Sandbox in eu's login
         const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({}),
           region: "eu",
           instances: [
             { id: "abc123def4567", labels: { "proofbox.os": "linux" } },
@@ -1899,64 +1796,67 @@ describe("Namespace Provider", () => {
           "list us",
           "destroy us abc123def4567",
         ]);
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
-  it.effect("delete removes every local file of the host", () => {
-    const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-    for (const suffix of [
-      ".key",
-      ".key.pub",
-      ".max-life",
-      ".deadline",
-      ".os",
-      ".ctl",
-      ".sock",
-      ".sshkey",
-      ".sshtarget",
-      ".known-hosts",
-      ".sshd-known-hosts",
-    ]) {
-      writeFileSync(join(runtime, `ns-us:abc123def4567${suffix}`), "");
-    }
-    return Effect.gen(function* () {
+  it.scoped("delete removes every local file of the host", () =>
+    Effect.gen(function* () {
       // Given: every local file a host can have
+      const runtime = yield* scopedTempDir("proofbox-runtime-");
+      for (const suffix of [
+        ".key",
+        ".key.pub",
+        ".max-life",
+        ".deadline",
+        ".os",
+        ".ctl",
+        ".sock",
+        ".sshkey",
+        ".sshtarget",
+        ".known-hosts",
+        ".sshd-known-hosts",
+      ]) {
+        yield* nodeFs.writeFileString(
+          join(runtime, `ns-us:abc123def4567${suffix}`),
+          "",
+        );
+      }
       const { provider } = yield* makeProvider({
-        docker: fakeDocker({}),
         instances: [
           { id: "abc123def4567", labels: { "proofbox.os": "linux" } },
         ],
       });
       // When: deleted twice, so the second finds the files gone
-      yield* provider.delete({ name: "abc123def4567", region: "us" });
-      yield* provider.delete({ name: "abc123def4567", region: "us" });
+      const ref = { name: "abc123def4567", region: "us" };
+      yield* provider.delete(ref).pipe(withRuntime(runtime));
+      yield* provider.delete(ref).pipe(withRuntime(runtime));
       // Then
       expect(
-        readdirSync(runtime).filter((name) =>
+        (yield* nodeFs.readDirectory(runtime)).filter((name) =>
           name.startsWith("ns-us:abc123def4567"),
         ),
       ).toEqual([]);
-    }).pipe(withRuntime(runtime), Effect.provide(liveLayers()));
-  });
+    }).pipe(Effect.provide(capturedProgress)),
+  );
 
-  it.effect(
+  it.scoped(
     "a create that fails after the host is stored leaves no local file of the host",
-    () => {
-      const runtime = mkdtempSync(join(tmpdir(), "proofbox-runtime-"));
-      return Effect.gen(function* () {
+    () =>
+      Effect.gen(function* () {
         // Given: an sshd that does not answer, after the host files are written
-        const route = routedLinks(tenantRun, true);
+        const runtime = yield* scopedTempDir("proofbox-runtime-");
+        const route = yield* routedLinks(tenantRun, true);
         // When
-        yield* refusedCreate({
-          docker: fakeDocker({}),
-          openLink: route.openLink,
-        });
+        yield* refusedCreate({ openLink: route.openLink }).pipe(
+          withRuntime(runtime),
+        );
         // Then
         expect(
-          readdirSync(runtime).filter((name) => name.startsWith("ns-")),
+          (yield* nodeFs.readDirectory(runtime)).filter((name) =>
+            name.startsWith("ns-"),
+          ),
         ).toEqual([]);
-      }).pipe(withRuntime(runtime), Effect.provide(liveLayers()));
-    },
+      }).pipe(Effect.provide(capturedProgress)),
   );
 
   // Live clock: the retry's 5 s pace has to actually elapse.
@@ -1968,7 +1868,6 @@ describe("Namespace Provider", () => {
         // first create can still land on a full-looking account
         const creates = yield* Ref.make(0);
         const { provider, calls } = yield* makeProvider({
-          docker: fakeDocker({}),
           answers: {
             create: () =>
               Ref.updateAndGet(creates, (n) => n + 1).pipe(
@@ -1998,7 +1897,7 @@ describe("Namespace Provider", () => {
           "create us",
           "wait us abc123def4567",
         ]);
-      }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+      }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect(
@@ -2040,7 +1939,7 @@ describe("Namespace Provider", () => {
         ]);
       }).pipe(
         runtimeConfig("us:abc123def4567", "eu:eu0000000000a"),
-        Effect.provide(liveLayers()),
+        Effect.provide(capturedProgress),
       ),
   );
 
@@ -2084,7 +1983,10 @@ describe("Namespace Provider", () => {
               "Could not reach Namespace. Check your network and try again.",
           },
         ]);
-      }).pipe(runtimeConfig("us:abc123def4567"), Effect.provide(liveLayers())),
+      }).pipe(
+        runtimeConfig("us:abc123def4567"),
+        Effect.provide(capturedProgress),
+      ),
   );
 
   it.effect("list with every region down fails with the Namespace error", () =>
@@ -2092,7 +1994,6 @@ describe("Namespace Provider", () => {
       // When: neither region answers
       const error = yield* Effect.flip(
         listOn({
-          docker: fakeDocker({}),
           run: listRun,
           answers: {
             list: () =>
@@ -2114,14 +2015,13 @@ describe("Namespace Provider", () => {
         tag: "ProviderUnavailableError",
         message: "Could not reach Namespace. Check your network and try again.",
       });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect("list with no Namespace login lists nothing", () =>
     Effect.gen(function* () {
       // When: the login itself is missing
       const { listed, calls } = yield* listOn({
-        docker: fakeDocker({}),
         run: listRun,
         answers: {
           list: () =>
@@ -2131,7 +2031,7 @@ describe("Namespace Provider", () => {
       // Then: no call but the list itself, which the login refused
       expect(listed).toEqual({ infos: [], unreached: [], unfinished: [] });
       expect(calls.every((line) => line.startsWith("list "))).toBe(true);
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect("list names a Linux host with no container as unfinished", () =>
@@ -2158,7 +2058,10 @@ describe("Namespace Provider", () => {
           },
         ],
       });
-    }).pipe(runtimeConfig("us:lin000000000a"), Effect.provide(liveLayers())),
+    }).pipe(
+      runtimeConfig("us:lin000000000a"),
+      Effect.provide(capturedProgress),
+    ),
   );
 
   it.effect("list drops a Linux host whose container stopped", () =>
@@ -2176,7 +2079,7 @@ describe("Namespace Provider", () => {
         infos: [],
         unfinished: [],
       });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 
   it.effect("get on a Linux Sandbox gives its region and its Snapshot", () =>
@@ -2213,7 +2116,10 @@ describe("Namespace Provider", () => {
         region: "us",
         snapshot: "5ea1f00d",
       });
-    }).pipe(runtimeConfig("us:abc123def4567"), Effect.provide(liveLayers())),
+    }).pipe(
+      runtimeConfig("us:abc123def4567"),
+      Effect.provide(capturedProgress),
+    ),
   );
 
   it.effect("list drops a Linux host whose Sandbox expired", () =>
@@ -2238,7 +2144,7 @@ describe("Namespace Provider", () => {
         infos: [],
         unfinished: [],
       });
-    }).pipe(runtimeConfig(), Effect.provide(liveLayers())),
+    }).pipe(runtimeConfig(), Effect.provide(capturedProgress)),
   );
 });
 
@@ -2257,12 +2163,13 @@ const stderrEvent = (text: string): ExecEvent => ({
   bytes: new TextEncoder().encode(text),
 });
 
-// A Linux Namespace Sandbox (idle 15m) with its Keeper in this process.
-// The link and its Docker count each call; `execStream` answers a command
-// with the checks' start mark, a trailer, and exit 0, unless the test
-// gives its own answer, which can read the API calls so far. Each API call
-// lands in `calls`, an `extend` with its seconds, and each detached spawn
-// in `spawned`. Each `extend` is also offered to `extended`, and each link
+// A Linux Namespace Sandbox (idle 15m) with its Keeper in this process,
+// on the real Docker client over a link that keeps each `run` line in
+// `runs` and counts each `stream` in `streams`. A stream answers a command
+// with the checks' start mark, a trailer, and exit 0, unless the test gives
+// its own answer, which can read the API calls so far. Each API call lands
+// in `calls`, an `extend` with its seconds, and each detached spawn in
+// `spawned`. Each `extend` is also offered to `extended`, and each link
 // command line to `ran`, for a test that waits for one.
 const warmNamespace = (
   answer: (
@@ -2276,9 +2183,9 @@ const warmNamespace = (
     ]),
 ) =>
   Effect.gen(function* () {
-    const counts = { run: 0, stream: 0, execStream: 0, execText: 0 };
-    const runs: Array<string> = [];
-    const spawned: Array<string> = [];
+    const runs = yield* Ref.make<ReadonlyArray<string>>([]);
+    const streams = yield* Ref.make(0);
+    const spawned = yield* Ref.make<ReadonlyArray<string>>([]);
     const extended = yield* Queue.unbounded<number>();
     const ran = yield* Queue.unbounded<string>();
     const { api, calls } = yield* fakeNamespaceApi({
@@ -2288,48 +2195,34 @@ const warmNamespace = (
           Queue.offer(extended, seconds),
       },
     });
-    const dockerFor = (link: Link): DockerClient<SandboxGoneError> => {
-      const real = makeDockerClient(nodeExecutor, linkDockerHost(link));
-      return {
-        ...real,
-        execStream: () => {
-          counts.execStream += 1;
-          return answer(calls, extended);
-        },
-        execText: (container, user, argv) => {
-          counts.execText += 1;
-          return real.execText(container, user, argv);
-        },
-      };
-    };
     const openLink = () =>
       Effect.succeed<Link>({
         ssh: [],
-        stream: () => {
-          counts.stream += 1;
-          return Stream.empty;
-        },
-        run: (commandLine) => {
-          counts.run += 1;
-          runs.push(commandLine);
-          Queue.unsafeOffer(ran, commandLine);
-          if (commandLine.includes("/run/proofbox/deadline")) {
-            return Effect.succeed(done("900\n"));
-          }
-          return commandLine.includes("'docker' 'inspect'")
-            ? Effect.succeed(
-                done(
-                  `${JSON.stringify({
-                    "proofbox.name": "abc123",
-                    "proofbox.os": "linux",
-                    "proofbox.created-at": "1970-01-01T00:00:00Z",
-                    "proofbox.idle-seconds": "900",
-                    "proofbox.max-life-at": "2099-01-01T00:00:00Z",
-                  })}|true\n`,
-                ),
-              )
-            : Effect.succeed(done());
-        },
+        stream: () =>
+          Stream.unwrap(
+            Ref.update(streams, (n) => n + 1).pipe(
+              Effect.as(answer(calls, extended)),
+            ),
+          ),
+        run: (commandLine) =>
+          Ref.update(runs, (all) => [...all, commandLine]).pipe(
+            Effect.zipRight(Queue.offer(ran, commandLine)),
+            Effect.as(
+              commandLine.includes("/run/proofbox/deadline")
+                ? done("900\n")
+                : commandLine.includes("'docker' 'inspect'")
+                  ? done(
+                      `${JSON.stringify({
+                        "proofbox.name": "abc123",
+                        "proofbox.os": "linux",
+                        "proofbox.created-at": "1970-01-01T00:00:00Z",
+                        "proofbox.idle-seconds": "900",
+                        "proofbox.max-life-at": "2099-01-01T00:00:00Z",
+                      })}|true\n`,
+                    )
+                  : done(),
+            ),
+          ),
       });
     const provider = makeNamespaceProvider({
       executor: nodeExecutor,
@@ -2342,29 +2235,25 @@ const warmNamespace = (
       openLink,
       forward: () => Effect.die("unused"),
       spawnDetached: (_provider, rel, args) =>
-        Effect.sync(() => {
-          spawned.push(`${rel} ${args.join(" ")}`);
-        }),
+        Ref.update(spawned, (all) => [...all, `${rel} ${args.join(" ")}`]),
       hosts: {
         linux: makeLinuxHost({
           api,
           fs: nodeFs,
-          dockerFor,
+          dockerFor: (link) =>
+            makeDockerClient(nodeExecutor, linkDockerHost(link)),
         }),
         macos: unusedHost("macos"),
       },
     });
     // The Max-life cap the host push reads, as create writes it.
     const paths = yield* sandboxPaths;
-    writeFileSync(paths.maxLife, "4102444800\n");
+    yield* nodeFs.writeFileString(paths.maxLife, "4102444800\n");
     const layers = yield* startKeeper(NS_ID, provider);
-    counts.run = 0;
-    counts.stream = 0;
-    counts.execStream = 0;
-    counts.execText = 0;
-    runs.length = 0;
+    yield* Ref.set(runs, []);
+    yield* Ref.set(streams, 0);
     yield* Queue.takeAll(ran);
-    return { counts, runs, spawned, calls, extended, ran, layers };
+    return { runs, streams, spawned, calls, extended, ran, layers };
   });
 
 describe("Namespace Provider through the Keeper", () => {
@@ -2381,13 +2270,11 @@ describe("Namespace Provider through the Keeper", () => {
       expect(code).toBe(0);
       // The count is the behavior: one remote call per warm command is the
       // decision of docs/adr/0015-keeper-does-command-checks.md.
-      expect(ns.counts).toEqual({
-        run: 0,
-        stream: 0,
-        execStream: 1,
-        execText: 0,
-      });
-      expect(ns.spawned).toEqual([]);
+      expect({
+        run: (yield* Ref.get(ns.runs)).length,
+        stream: yield* Ref.get(ns.streams),
+      }).toEqual({ run: 0, stream: 1 });
+      expect(yield* Ref.get(ns.spawned)).toEqual([]);
       yield* Queue.take(ns.extended);
       expect(yield* callLines(ns.calls)).toContain(
         "extend us abc123def4567 900",
@@ -2431,41 +2318,41 @@ describe("Namespace Provider through the Keeper", () => {
     () =>
       Effect.gen(function* () {
         // Given: a link, a wait, and a container read that each log
-        const log: Array<string> = [];
-        const docker = fakeDocker({});
-        const { provider } = yield* makeProvider({
-          docker: {
-            ...docker,
-            inspect: () =>
-              Effect.sync(() => {
-                log.push("inspect");
-                return Option.some({
-                  labels: {
+        const log = yield* Ref.make<ReadonlyArray<string>>([]);
+        const note = (step: string) => Ref.update(log, (all) => [...all, step]);
+        const host = yield* dockerRun({
+          inspect: () =>
+            note("inspect").pipe(
+              Effect.as(
+                done(
+                  `${JSON.stringify({
                     "proofbox.name": "abc123",
                     "proofbox.os": "linux",
                     "proofbox.created-at": "1970-01-01T00:00:00Z",
                     "proofbox.idle-seconds": "900",
                     "proofbox.max-life-at": "2099-01-01T00:00:00Z",
-                  },
-                  running: true,
-                });
-              }),
-          },
+                  })}|true\n`,
+                ),
+              ),
+            ),
+        });
+        const { provider } = yield* makeProvider({
           openLink: () =>
-            Effect.sync((): Link => {
-              log.push("open");
-              return { ssh: [], stream: () => Stream.empty, run: tenantRun };
-            }),
+            note("open").pipe(
+              Effect.as<Link>({
+                ssh: [],
+                stream: () => Stream.empty,
+                run: host.run,
+              }),
+            ),
         });
-        const ready = Effect.sync(() => {
-          log.push("ready");
-        });
+        const ready = note("ready");
         // When
         yield* provider
           .connect({ name: "abc123def4567", region: "us" }, ready)
           .pipe(Effect.provide(NodeContext.layer));
         // Then
-        expect(log).toEqual(["open", "ready", "inspect"]);
+        expect(yield* Ref.get(log)).toEqual(["open", "ready", "inspect"]);
       }).pipe(runtimeConfig("us:abc123def4567")),
   );
 
@@ -2474,7 +2361,7 @@ describe("Namespace Provider through the Keeper", () => {
       // Given
       const ns = yield* warmNamespace();
       yield* execInSandbox(NS_ID, ["true"]).pipe(Effect.provide(ns.layers));
-      const before = ns.runs.length;
+      const before = (yield* Ref.get(ns.runs)).length;
       yield* Queue.takeAll(ns.ran);
       // When
       yield* TestClock.adjust("2 seconds");
@@ -2482,8 +2369,10 @@ describe("Namespace Provider through the Keeper", () => {
         Effect.repeat({ until: (line) => line.includes("'docker' 'inspect'") }),
       );
       // Then
-      expect(ns.spawned).toEqual([]);
-      expect(ns.runs.slice(before).join("\n")).toContain("'docker' 'inspect'");
+      expect(yield* Ref.get(ns.spawned)).toEqual([]);
+      expect((yield* Ref.get(ns.runs)).slice(before).join("\n")).toContain(
+        "'docker' 'inspect'",
+      );
     }).pipe(runtimeConfig("us:abc123def4567")),
   );
 
