@@ -16,7 +16,7 @@ import {
   Duration,
   Effect,
   Fiber,
-  Layer,
+  Ref,
   TestClock,
 } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
@@ -840,45 +840,48 @@ describe("create", () => {
 });
 
 describe("create hints", () => {
-  // A fake Provider that counts its `get` calls, the call the end-time hint
-  // makes; its own temp root and runtime dir, gone with the test's scope,
-  // and no FORCE_COLOR.
-  const countedLayers = Effect.gen(function* () {
-    const root = yield* scopedTempDir("proofbox-fake-");
-    const runtime = yield* scopedTempDir(
-      "proofbox-runtime-",
-      process.platform === "darwin" ? "/tmp" : tmpdir(),
-    );
-    const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
-    const calls = { get: 0 };
-    const counted: Provider = {
-      ...fake,
-      get: (ref) =>
-        Effect.suspend(() => {
-          calls.get += 1;
-          return fake.get(ref);
-        }),
-    };
-    const layers = Layer.mergeAll(
-      Layer.setConfigProvider(
-        ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
-      ),
-      testLayers(counted, { progress: Progress.Default }),
-    );
-    return { calls, layers };
-  });
+  // Runs the effect on a fake Provider that counts its `get` calls, the
+  // call the end-time hint makes, in `calls`; its own temp root and runtime
+  // dir, gone with the effect, and no FORCE_COLOR.
+  const onCountedFake =
+    (calls: Ref.Ref<number>) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        const root = yield* scopedTempDir("proofbox-fake-");
+        const runtime = yield* scopedTempDir(
+          "proofbox-runtime-",
+          process.platform === "darwin" ? "/tmp" : tmpdir(),
+        );
+        const fake = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
+        const counted: Provider = {
+          ...fake,
+          get: (ref) =>
+            Ref.update(calls, (count) => count + 1).pipe(
+              Effect.zipRight(fake.get(ref)),
+            ),
+        };
+        return yield* effect.pipe(
+          Effect.withConfigProvider(
+            ConfigProvider.fromMap(
+              new Map([["PROOFBOX_RUNTIME_DIR", runtime]]),
+            ),
+          ),
+          Effect.provide(testLayers(counted, { progress: Progress.Default })),
+        );
+      }).pipe(Effect.scoped);
 
   effectIt.scoped(
     "without a terminal create asks the Provider nothing for its hints",
     () =>
-      // Given: a fake Provider that counts its get calls; no terminal
-      Effect.flatMap(countedLayers, ({ calls, layers }) =>
-        Effect.gen(function* () {
-          // When
-          yield* createSandbox({ os: "linux", provider: "fake" });
-          // Then
-          expect(calls.get).toBe(0);
-        }).pipe(Effect.provide(layers)),
-      ),
+      Effect.gen(function* () {
+        // Given: a fake Provider that counts its get calls; no terminal
+        const calls = yield* Ref.make(0);
+        // When
+        yield* createSandbox({ os: "linux", provider: "fake" }).pipe(
+          onCountedFake(calls),
+        );
+        // Then
+        expect(yield* Ref.get(calls)).toBe(0);
+      }),
   );
 });

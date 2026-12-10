@@ -627,9 +627,7 @@ describe("upload", () => {
         const error = yield* Effect.gen(function* () {
           yield* createSandbox({ os: "linux", provider: "fake" });
           const output = yield* CapturedOutput;
-          const id = Chunk.toReadonlyArray(yield* Ref.get(output.out))
-            .join("")
-            .trim();
+          const id = Chunk.join(yield* Ref.get(output.out), "").trim();
           const { folder, files } = yield* grownFolder;
           // When
           return yield* Effect.flip(
@@ -674,9 +672,7 @@ describe("upload", () => {
         const error = yield* Effect.gen(function* () {
           yield* createSandbox({ os: "linux", provider: "fake" });
           const output = yield* CapturedOutput;
-          const id = Chunk.toReadonlyArray(yield* Ref.get(output.out))
-            .join("")
-            .trim();
+          const id = Chunk.join(yield* Ref.get(output.out), "").trim();
           const folder = makeGitFolder({ committed: { "a.txt": "a\n" } });
           const files = yield* readWorkFolder(folder, 1_000_000);
           // When

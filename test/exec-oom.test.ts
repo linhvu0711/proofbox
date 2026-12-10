@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { it } from "@effect/vitest";
-import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
+import { Chunk, ConfigProvider, Effect, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { CliOutput } from "../src/cli-output.ts";
 import { createSandbox } from "../src/commands/create.ts";
@@ -20,9 +20,10 @@ import { CapturedOutput } from "./support/output.ts";
 
 // A fake Sandbox of the given OS and size. A command raises its memory-kill
 // count with `echo 1 > ../memory-kills`, from the Sandbox's home folder.
-// Its folders go when the layer's scope closes.
-const layers = (os: "linux" | "macos" = "macos") =>
-  Layer.unwrapScoped(
+// Runs the effect on it; its folders go when the effect ends.
+const onFake =
+  (os: "linux" | "macos" = "macos") =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
       const root = yield* scopedTempDir("proofbox-fake-");
       const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
@@ -55,26 +56,25 @@ const layers = (os: "linux" | "macos" = "macos") =>
         "proofbox-runtime-",
         process.platform === "darwin" ? "/tmp" : tmpdir(),
       );
-      return Layer.mergeAll(
-        Layer.setConfigProvider(
+      return yield* effect.pipe(
+        Effect.withConfigProvider(
           ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
         ),
-        testLayers(provider),
+        Effect.provide(testLayers(provider)),
       );
-    }),
-  );
+    }).pipe(Effect.scoped);
 
 const created = Effect.gen(function* () {
   yield* createSandbox({ os: "linux", provider: "fake" });
   const output = yield* CapturedOutput;
   const out = yield* Ref.get(output.out);
   yield* Ref.set(output.out, Chunk.empty());
-  return Chunk.toReadonlyArray(out).join("").trim();
+  return Chunk.join(out, "").trim();
 });
 
 const stderr = Effect.gen(function* () {
   const output = yield* CapturedOutput;
-  return Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+  return Chunk.join(yield* Ref.get(output.err), "");
 });
 
 describe("exec out of memory", () => {
@@ -112,7 +112,7 @@ describe("exec out of memory", () => {
         const output = yield* CliOutput;
         expect(yield* output.exitCode).toBe(0);
         expect(yield* stderr).not.toContain("ran out of memory");
-      }).pipe(Effect.provide(layers())),
+      }).pipe(onFake()),
   );
 
   it.effect(
@@ -134,7 +134,7 @@ describe("exec out of memory", () => {
         expect(yield* stderr).toContain(
           "Sandbox ran out of memory (4x7). Try --size 6x14.",
         );
-      }).pipe(Effect.provide(layers())),
+      }).pipe(onFake()),
   );
 
   it.effect(
@@ -151,6 +151,6 @@ describe("exec out of memory", () => {
         expect(yield* stderr).toContain(
           "Sandbox ran out of memory (4x8). Try --size 8x16.",
         );
-      }).pipe(Effect.provide(layers("linux"))),
+      }).pipe(onFake("linux")),
   );
 });

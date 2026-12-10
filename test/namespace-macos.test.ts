@@ -121,7 +121,7 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
             stdout:
               typeof stdout === "string"
                 ? stdout
-                : Buffer.from(stdout).toString("utf8"),
+                : new TextDecoder().decode(stdout),
             stderr,
           };
         }),
@@ -513,7 +513,7 @@ describe("Namespace macOS Provider", () => {
   it.scoped("macOS create asks for idle plus 60 s and arms the Max life", () =>
     Effect.gen(function* () {
       // Given
-      yield* TestClock.setTime(0);
+      yield* TestClock.setTime(Duration.toMillis(Duration.zero));
       // When
       const mac = yield* createdMac();
       // Then
@@ -534,7 +534,7 @@ describe("Namespace macOS Provider", () => {
         Effect.gen(function* () {
           // Given
           const mac = yield* makeMac();
-          yield* TestClock.setTime(0);
+          yield* TestClock.setTime(Duration.toMillis(Duration.zero));
           // When
           yield* mac.provider.extend(
             { name: "abc123def4567", region: "us" },
@@ -717,7 +717,7 @@ describe("Namespace macOS Provider", () => {
       yield* createdMac().pipe(Effect.provide(Progress.Default));
       // Then
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       expect(err).toContain("proofbox: checking the login password\n");
     }).pipe(withRuntime()),
   );
@@ -1125,7 +1125,7 @@ describe("Namespace macOS Provider", () => {
           "Provider namespace failed: granting Apple Events failed on the Mac: Error: unable to open database file",
         );
         const output = yield* CapturedOutput;
-        const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+        const err = Chunk.join(yield* Ref.get(output.err), "");
         expect(err).toBe(
           "proofbox: starting sshd\nproofbox: installing the Tool bundle\nproofbox: checking the Namespace token is out of reach\nproofbox: setting up screen access\n",
         );
@@ -1138,7 +1138,7 @@ describe("Namespace macOS Provider", () => {
     () =>
       Effect.gen(function* () {
         // Given
-        yield* TestClock.setTime(0);
+        yield* TestClock.setTime(Duration.toMillis(Duration.zero));
         // When: the Tool bundle check takes 10 minutes, past idle plus 60 s
         const mac = yield* createdMac({
           during: (line) =>

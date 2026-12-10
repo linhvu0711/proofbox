@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, ConfigProvider, Effect, Layer, Ref } from "effect";
+import { Chunk, ConfigProvider, Effect, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
@@ -13,10 +13,11 @@ import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
-// A fake Provider whose delete adds one to `deletes` each time it runs.
-// Its folders go when the layer's scope closes.
-const layers = (deletes: Ref.Ref<number>) =>
-  Layer.unwrapScoped(
+// Runs the effect on a fake Provider whose delete adds one to `deletes`
+// each time it runs. Its folders go when the effect ends.
+const onCountedFake =
+  (deletes: Ref.Ref<number>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
       const base = makeFakeProvider({
         fs: nodeFs,
@@ -35,14 +36,13 @@ const layers = (deletes: Ref.Ref<number>) =>
         "proofbox-runtime-",
         process.platform === "darwin" ? "/tmp" : tmpdir(),
       );
-      return Layer.mergeAll(
-        Layer.setConfigProvider(
+      return yield* effect.pipe(
+        Effect.withConfigProvider(
           ConfigProvider.fromMap(new Map([["PROOFBOX_RUNTIME_DIR", runtime]])),
         ),
-        testLayers(provider),
+        Effect.provide(testLayers(provider)),
       );
-    }),
-  );
+    }).pipe(Effect.scoped);
 
 describe("Setup script", () => {
   afterEach(cleanupEnvs);
@@ -74,9 +74,9 @@ describe("Setup script", () => {
           const output = yield* CapturedOutput;
           return {
             error: { tag: error._tag, code: "code" in error ? error.code : -1 },
-            stderr: Chunk.toReadonlyArray(yield* Ref.get(output.err)).join(""),
+            stderr: Chunk.join(yield* Ref.get(output.err), ""),
           };
-        }).pipe(Effect.provide(layers(deletes)));
+        }).pipe(onCountedFake(deletes));
         // Then
         expect({ ...result, deletes: yield* Ref.get(deletes) }).toEqual({
           error: { tag: "SetupScriptFailedError", code: 3 },
@@ -111,8 +111,8 @@ describe("Setup script", () => {
             setup: script,
           }).pipe(Effect.flip);
           const output = yield* CapturedOutput;
-          return Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
-        }).pipe(Effect.provide(layers(deletes)));
+          return Chunk.join(yield* Ref.get(output.err), "");
+        }).pipe(onCountedFake(deletes));
         // Then
         expect(stderr).toBe(`b${"a".repeat(65_535)}\n`);
       }).pipe(Effect.provide(NodeContext.layer)),

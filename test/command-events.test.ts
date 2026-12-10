@@ -1,7 +1,7 @@
 import { Command, CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, Effect, Option, Stream } from "effect";
+import { Chunk, Duration, Effect, Option, Stream } from "effect";
 import { describe, expect } from "vitest";
 import { captureCommand, commandEvents } from "../src/command-events.ts";
 
@@ -22,7 +22,7 @@ describe("command events", () => {
       ).pipe(
         Stream.runCollect,
         Effect.timeoutFail({
-          duration: "5 seconds",
+          duration: Duration.seconds(5),
           onTimeout: () => "no end of input within 5 s",
         }),
       );

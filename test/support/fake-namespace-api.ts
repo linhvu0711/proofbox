@@ -249,7 +249,7 @@ export const startFakeNamespace = (
       const match = PATH.exec(req.url ?? "");
       let text = "";
       req.on("data", (chunk: Buffer) => {
-        text += chunk.toString("utf8");
+        text += new TextDecoder().decode(chunk);
       });
       req.on("end", () => {
         const call: FakeNamespaceCall = {

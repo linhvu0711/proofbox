@@ -2369,7 +2369,7 @@ describe("Namespace Provider through the Keeper", () => {
       const before = (yield* Ref.get(ns.runs)).length;
       yield* Queue.takeAll(ns.ran);
       // When
-      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust(Duration.seconds(2));
       yield* Queue.take(ns.ran).pipe(
         Effect.repeat({ until: (line) => line.includes("'docker' 'inspect'") }),
       );

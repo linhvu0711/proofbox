@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { it } from "@effect/vitest";
-import { Effect, Fiber, Ref, Stream } from "effect";
+import { Duration, Effect, Fiber, Ref, Stream } from "effect";
 import { describe, expect } from "vitest";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import type { InstanceListed } from "../src/namespace/namespace-api.ts";
@@ -227,7 +227,7 @@ describe("ssh link", () => {
         // When
         const result = yield* link.run("x").pipe(
           Effect.timeoutFail({
-            duration: "5 seconds",
+            duration: Duration.seconds(5),
             onTimeout: () => "no end of input within 5 s",
           }),
         );

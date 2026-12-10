@@ -2,7 +2,14 @@ import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { ConfigProvider, Effect, Option, Redacted, TestClock } from "effect";
+import {
+  ConfigProvider,
+  Duration,
+  Effect,
+  Option,
+  Redacted,
+  TestClock,
+} from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { makeNamespaceApi } from "../src/namespace/namespace-api.ts";
 import { makeNamespaceLogin } from "../src/namespace/namespace-login.ts";
@@ -172,7 +179,7 @@ describe("Namespace login", () => {
       const first = yield* makeNamespaceLogin(nodeFs).pipe(
         config(home, runtime, ns),
       );
-      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust(Duration.minutes(2));
       const second = yield* makeNamespaceLogin(nodeFs).pipe(
         config(home, runtime, ns),
       );

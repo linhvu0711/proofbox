@@ -108,7 +108,7 @@ const macSandbox = (answer: Answer) =>
 const captured = (which: "out" | "err") =>
   Effect.gen(function* () {
     const output = yield* CapturedOutput;
-    return Chunk.toReadonlyArray(yield* Ref.get(output[which])).join("");
+    return Chunk.join(yield* Ref.get(output[which]), "");
   });
 
 const stdout = (bytes: Uint8Array): ExecEvent => ({ _tag: "Stdout", bytes });
@@ -131,9 +131,9 @@ describe("Helper call time limits", () => {
             Effect.flip(takeScreenshot(sandbox.id, out)),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("121 seconds");
+          yield* TestClock.adjust(Duration.seconds(121));
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("130 seconds");
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -156,9 +156,9 @@ describe("Helper call time limits", () => {
             Effect.flip(takeScreenshot(sandbox.id, out)),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("121 seconds");
+          yield* TestClock.adjust(Duration.seconds(121));
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("130 seconds");
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -181,10 +181,10 @@ describe("Helper call time limits", () => {
               Effect.flip(takeScreenshot(sandbox.id, out)),
             );
             yield* Queue.take(sandbox.called);
-            yield* TestClock.adjust("121 seconds");
+            yield* TestClock.adjust(Duration.seconds(121));
             yield* Queue.take(sandbox.called);
             const beforeSecondEnds = yield* captured("err");
-            yield* TestClock.adjust("130 seconds");
+            yield* TestClock.adjust(Duration.seconds(130));
             const error = yield* Fiber.join(fiber);
             return {
               beforeSecondEnds,
@@ -214,7 +214,7 @@ describe("Helper call time limits", () => {
         const sandbox = yield* macSandbox(() =>
           Stream.concat(
             Stream.fromEffect(
-              Effect.as(Effect.sleep("43 seconds"), stdout(PNG_HEAD)),
+              Effect.as(Effect.sleep(Duration.seconds(43)), stdout(PNG_HEAD)),
             ),
             Stream.make(exit(0)),
           ),
@@ -225,7 +225,7 @@ describe("Helper call time limits", () => {
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(takeScreenshot(sandbox.id, out));
             yield* Queue.take(sandbox.called);
-            yield* TestClock.adjust("44 seconds");
+            yield* TestClock.adjust(Duration.seconds(44));
             yield* Fiber.join(fiber);
             return yield* captured("err");
           }),
@@ -307,8 +307,8 @@ describe("Helper call time limits", () => {
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(Effect.flip(run(sandbox.id)));
             yield* Queue.take(sandbox.called);
-            yield* TestClock.adjust("121 seconds");
-            yield* TestClock.adjust("200 seconds");
+            yield* TestClock.adjust(Duration.seconds(121));
+            yield* TestClock.adjust(Duration.seconds(200));
             return yield* Fiber.join(fiber);
           }),
         );
@@ -380,7 +380,7 @@ describe("Helper call time limits", () => {
             ),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("122 seconds");
+          yield* TestClock.adjust(Duration.seconds(122));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -415,7 +415,7 @@ describe("Helper call time limits", () => {
             ),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("146 seconds");
+          yield* TestClock.adjust(Duration.seconds(146));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -446,7 +446,7 @@ describe("Helper call time limits", () => {
             ),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("126 seconds");
+          yield* TestClock.adjust(Duration.seconds(126));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -481,7 +481,7 @@ describe("Helper call time limits", () => {
               ),
             );
             yield* Queue.take(sandbox.called);
-            yield* TestClock.adjust("141 seconds");
+            yield* TestClock.adjust(Duration.seconds(141));
             return yield* Fiber.join(fiber);
           }),
         );
@@ -513,7 +513,7 @@ describe("Helper call time limits", () => {
               ),
             );
             yield* Queue.take(sandbox.called);
-            yield* TestClock.adjust("128 seconds");
+            yield* TestClock.adjust(Duration.seconds(128));
             return yield* Fiber.join(fiber);
           }),
         );
@@ -530,7 +530,9 @@ describe("Helper call time limits", () => {
     Effect.gen(function* () {
       // Given: six letters at 25 s each
       const sandbox = yield* macSandbox(() =>
-        Stream.fromEffect(Effect.as(Effect.sleep("150 seconds"), exit(0))),
+        Stream.fromEffect(
+          Effect.as(Effect.sleep(Duration.seconds(150)), exit(0)),
+        ),
       );
       // When
       const err = yield* sandbox.provide(
@@ -545,7 +547,7 @@ describe("Helper call time limits", () => {
             }),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("151 seconds");
+          yield* TestClock.adjust(Duration.seconds(151));
           yield* Fiber.join(fiber);
           return yield* captured("err");
         }),
@@ -572,7 +574,10 @@ describe("Helper call time limits", () => {
           Stream.concat(
             Stream.make(1, 2, 3, 4, 5).pipe(
               Stream.mapEffect(() =>
-                Effect.as(Effect.sleep("100 seconds"), stdout(PNG_HEAD)),
+                Effect.as(
+                  Effect.sleep(Duration.seconds(100)),
+                  stdout(PNG_HEAD),
+                ),
               ),
             ),
             Stream.make(exit(0)),
@@ -591,7 +596,7 @@ describe("Helper call time limits", () => {
                 `${dest}.part`,
                 (text) => (text?.length ?? 0) >= (k - 1) * PNG_HEAD.length,
               );
-              yield* TestClock.adjust("100 seconds");
+              yield* TestClock.adjust(Duration.seconds(100));
             }
             yield* Fiber.join(fiber);
             return yield* captured("err");
@@ -612,9 +617,9 @@ describe("Helper call time limits", () => {
             Effect.flip(fetchVideo(sandbox.id, dest)),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("121 seconds");
+          yield* TestClock.adjust(Duration.seconds(121));
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("130 seconds");
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );
@@ -641,7 +646,7 @@ describe("Helper call time limits", () => {
         Stream.concat(
           Stream.make(stdout(PNG_HEAD)),
           Stream.repeatEffect(
-            Effect.as(Effect.sleep("50 seconds"), {
+            Effect.as(Effect.sleep(Duration.seconds(50)), {
               _tag: "Stderr" as const,
               bytes: new TextEncoder().encode("still here\n"),
             }),
@@ -656,9 +661,9 @@ describe("Helper call time limits", () => {
             Effect.flip(fetchVideo(sandbox.id, dest)),
           );
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("121 seconds");
+          yield* TestClock.adjust(Duration.seconds(121));
           yield* Queue.take(sandbox.called);
-          yield* TestClock.adjust("130 seconds");
+          yield* TestClock.adjust(Duration.seconds(130));
           return yield* Fiber.join(fiber);
         }),
       );

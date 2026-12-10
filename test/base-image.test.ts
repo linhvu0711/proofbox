@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, Effect, Fiber, Layer, Ref, TestClock } from "effect";
+import { Chunk, Duration, Effect, Fiber, Layer, Ref, TestClock } from "effect";
 import { describe, expect } from "vitest";
 import { baseImageVersion, ensureBaseImage } from "../src/docker/base-image.ts";
 import type { DockerClient, DockerError } from "../src/docker/docker-client.ts";
@@ -78,18 +78,18 @@ describe("Base image", () => {
     Effect.gen(function* () {
       // Given: no cached image and a build that takes 40 seconds
       const fiber = yield* Effect.fork(
-        ensureBaseImage(stubClient(false, Effect.sleep("40 seconds")), {
+        ensureBaseImage(stubClient(false, Effect.sleep(Duration.seconds(40))), {
           dir: "/unused",
           tag: "proofbox-base-linux:test",
           buildArgs: {},
         }),
       );
       // When
-      yield* TestClock.adjust("40 seconds");
+      yield* TestClock.adjust(Duration.seconds(40));
       yield* Fiber.join(fiber);
       // Then
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       expect(err).toBe(
         "proofbox: building the Base image\nproofbox: still building the Base image (15 s)\nproofbox: still building the Base image (30 s)\n",
       );
@@ -109,7 +109,7 @@ describe("Base image", () => {
       const client: DockerClient = {
         ...stubClient(false, Effect.void),
         pull: () =>
-          Effect.sleep("20 seconds").pipe(Effect.as("pulled" as const)),
+          Effect.sleep(Duration.seconds(20)).pipe(Effect.as("pulled" as const)),
       };
       const fiber = yield* Effect.fork(
         ensureBaseImage(
@@ -119,11 +119,11 @@ describe("Base image", () => {
         ),
       );
       // When
-      yield* TestClock.adjust("20 seconds");
+      yield* TestClock.adjust(Duration.seconds(20));
       yield* Fiber.join(fiber);
       // Then
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       expect(err).toBe(
         "proofbox: pulling the Base image\nproofbox: still pulling the Base image (15 s)\n",
       );
@@ -140,13 +140,11 @@ describe("Base image", () => {
   it.effect("a failed Base image pull from the registry warns and builds", () =>
     Effect.gen(function* () {
       // Given: no cached image, and a registry pull that fails
-      const builds: Array<string> = [];
+      const builds = yield* Ref.make(0);
       const client: DockerClient = {
         ...stubClient(
           false,
-          Effect.sync(() => {
-            builds.push("proofbox-base-linux:test");
-          }),
+          Ref.update(builds, (count) => count + 1),
         ),
         pull: () =>
           Effect.fail(
@@ -164,8 +162,8 @@ describe("Base image", () => {
       );
       // Then
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
-      expect({ err, builds: builds.length }).toEqual({
+      const err = Chunk.join(yield* Ref.get(output.err), "");
+      expect({ err, builds: yield* Ref.get(builds) }).toEqual({
         err: "proofbox: pulling the Base image\nproofbox: could not pull the Base image (Provider namespace failed: docker pull failed: dial tcp: i/o timeout); building it\nproofbox: building the Base image\n",
         builds: 1,
       });
@@ -191,7 +189,7 @@ describe("Base image", () => {
       });
       // Then: nothing printed
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       expect(err).toBe("");
     }).pipe(
       Effect.provide(

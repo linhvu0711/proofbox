@@ -21,7 +21,7 @@ describe("Size limit", () => {
         raw: "/run/proofbox/recordings/1/raw.mkv",
       });
       const output = yield* CapturedOutput;
-      const err = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+      const err = Chunk.join(yield* Ref.get(output.err), "");
       // Then
       expect(bytes).toBe(9_100_000);
       expect(crfs).toEqual([23, 28]);

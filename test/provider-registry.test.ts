@@ -166,11 +166,12 @@ describe("Provider registry", () => {
         // Given
         const providers = yield* Providers;
         // When
-        const pairs: Array<[string, string]> = [];
-        for (const entry of providers.values()) {
-          const provider = yield* entry.load;
-          pairs.push([entry.idPrefix, provider.idPrefix]);
-        }
+        const pairs = yield* Effect.forEach(providers.values(), (entry) =>
+          Effect.map(entry.load, (provider) => [
+            entry.idPrefix,
+            provider.idPrefix,
+          ]),
+        );
         // Then
         expect(pairs).toEqual([
           ["docker", "docker"],

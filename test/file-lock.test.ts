@@ -15,7 +15,7 @@ describe("file-lock", () => {
       const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
       const options = {
         dir: lock,
-        wait: "1 second",
+        wait: Duration.seconds(1),
         busy: () => "busy",
         failed: () => "failed",
       } as const;
@@ -36,7 +36,7 @@ describe("file-lock", () => {
       const lock = join(yield* scopedTempDir("proofbox-lock-"), "x.lock");
       const options = {
         dir: lock,
-        wait: "1 second",
+        wait: Duration.seconds(1),
         busy: () => "busy",
         failed: () => "failed",
       } as const;
@@ -127,7 +127,7 @@ describe("file-lock", () => {
       // When
       const ran = yield* withFileLock({
         dir: lock,
-        wait: "1 second",
+        wait: Duration.seconds(1),
         busy: () => "busy",
         failed: () => "failed",
       })(Effect.succeed("ran"));

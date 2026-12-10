@@ -133,7 +133,9 @@ const stoppingMac = (
                 }),
               ).pipe(
                 Effect.andThen(() => {
-                  more.scripts?.push(Buffer.concat(chunks).toString("utf8"));
+                  more.scripts?.push(
+                    new TextDecoder().decode(Buffer.concat(chunks)),
+                  );
                 }),
               ),
           Stream.make(
@@ -908,7 +910,7 @@ describe("Recording and the Proof video", () => {
             const output = yield* CapturedOutput;
             const stdout = yield* Ref.get(output.out);
             expect({
-              stdout: Chunk.toReadonlyArray(stdout).join(""),
+              stdout: Chunk.join(stdout, ""),
               shot: hints.at(-1),
             }).toEqual({
               stdout: `${out}\n${shot}\n`,
@@ -990,7 +992,7 @@ describe("Recording and the Proof video", () => {
               Effect.flip(stopRecording({ id, out: join(dir, "proof.mp4") })),
             );
             yield* Deferred.await(probing);
-            yield* TestClock.adjust("421 seconds");
+            yield* TestClock.adjust(Duration.seconds(421));
             const error = yield* Fiber.join(fiber);
             // Then
             expect(
@@ -1024,7 +1026,7 @@ describe("Recording and the Proof video", () => {
             root,
             Stream.concat(
               Stream.fromEffect(
-                Effect.as(Effect.sleep("400 seconds"), {
+                Effect.as(Effect.sleep(Duration.seconds(400)), {
                   _tag: "Stdout" as const,
                   bytes: new TextEncoder().encode(
                     "Duration: 00:05:00.00\nlavfi.freezedetect.freeze_start: 0\n",
@@ -1049,7 +1051,7 @@ describe("Recording and the Proof video", () => {
               Effect.flip(stopRecording({ id, out: join(dir, "proof.mp4") })),
             );
             yield* Deferred.await(probing);
-            yield* TestClock.adjust("401 seconds");
+            yield* TestClock.adjust(Duration.seconds(401));
             const error = yield* Fiber.join(fiber);
             // Then
             expect(error).toBeInstanceOf(NothingChangedError);
@@ -1129,7 +1131,7 @@ describe("record stop counts the Action log as change", () => {
   const stdoutOf = Effect.gen(function* () {
     const output = yield* CapturedOutput;
     const stdout = yield* Ref.get(output.out);
-    return Chunk.toReadonlyArray(stdout).join("");
+    return Chunk.join(stdout, "");
   });
 
   effectIt.scoped(

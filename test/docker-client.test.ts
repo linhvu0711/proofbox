@@ -95,7 +95,7 @@ describe("Docker client over a Namespace link", () => {
                 ? { _tag: event._tag, code: event.code }
                 : {
                     _tag: event._tag,
-                    text: Buffer.from(event.bytes).toString("utf8"),
+                    text: new TextDecoder().decode(event.bytes),
                   },
             ),
           }).toEqual({

@@ -236,12 +236,12 @@ const coldSandbox = (
 
 const capturedOut = Effect.gen(function* () {
   const output = yield* CapturedOutput;
-  return Chunk.toReadonlyArray(yield* Ref.get(output.out)).join("");
+  return Chunk.join(yield* Ref.get(output.out), "");
 });
 
 const capturedErr = Effect.gen(function* () {
   const output = yield* CapturedOutput;
-  return Chunk.toReadonlyArray(yield* Ref.get(output.err)).join("");
+  return Chunk.join(yield* Ref.get(output.err), "");
 });
 
 // A Keeper socket for fake Sandbox `name` that drops each connection
@@ -277,7 +277,7 @@ const closingKeeper = (name: string, reply?: string) =>
         const server = createServer((client) => {
           let pending = "";
           client.on("data", (chunk) => {
-            pending += chunk.toString("utf8");
+            pending += new TextDecoder().decode(chunk);
             if (!pending.includes("\n")) {
               return;
             }
@@ -329,7 +329,7 @@ const stalledDesktopCall = Effect.fn("keeperTest.stalledDesktopCall")(
     stdin?: Stream.Stream<Uint8Array>,
   ) {
     const keeper = yield* warmKeeper(env, { desktop: true });
-    yield* TestClock.adjust("10 minutes");
+    yield* TestClock.adjust(Duration.minutes(10));
     const caller = yield* Effect.fork(
       runHelper(
         keeper.id,
@@ -447,7 +447,7 @@ describe("Keeper", () => {
         const keeper = yield* Effect.fork(
           fakeKeeper(fake, info.name, new Date(1000)).pipe(runtimeConfig(env)),
         );
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust(Duration.seconds(1));
         const error = yield* Fiber.join(keeper).pipe(Effect.flip);
         // Then
         expect(error).toMatchObject({
@@ -580,7 +580,7 @@ describe("Keeper", () => {
         // lands, so it counts the lines and waits for the close.
         let lines = 0;
         socket.on("data", (data) => {
-          lines += data.toString("utf8").split("\n").length - 1;
+          lines += new TextDecoder().decode(data).split("\n").length - 1;
         });
         const closed = Effect.async<void>((resume) => {
           socket.once("close", () => resume(Effect.void));
@@ -969,7 +969,7 @@ describe("Keeper", () => {
         const keeper = yield* warmKeeper(env);
         const before = keeper.watched.get;
         // When
-        yield* TestClock.adjust("2 seconds");
+        yield* TestClock.adjust(Duration.seconds(2));
         yield* Queue.take(keeper.watchReads);
         // Then
         expect([before, keeper.watched.get]).toEqual([0, 1]);
@@ -990,9 +990,9 @@ describe("Keeper", () => {
         }).pipe(Effect.provide(NodeContext.layer));
         // When: the failed read, then the next one, which only a Keeper
         // that kept watching makes
-        yield* TestClock.adjust("2 seconds");
+        yield* TestClock.adjust(Duration.seconds(2));
         yield* Queue.take(keeper.watchReads);
-        yield* TestClock.adjust("2 seconds");
+        yield* TestClock.adjust(Duration.seconds(2));
         yield* Queue.take(keeper.watchReads);
         // Then: the Keeper still answers (checked first, as a client with no
         // Keeper would wait to start one), and it runs the next exec
@@ -1444,7 +1444,7 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given: a desktop Sandbox whose helper is `echo`
         const keeper = yield* warmKeeper(env, { desktop: true });
-        yield* TestClock.adjust("10 minutes");
+        yield* TestClock.adjust(Duration.minutes(10));
         // When
         const result = yield* runHelper(
           keeper.id,
@@ -1456,7 +1456,7 @@ describe("Keeper", () => {
           },
         ).pipe(Effect.provide(keeper.layers));
         // Then
-        expect(result.stdout.toString("utf8")).toBe("clicked\n");
+        expect(new TextDecoder().decode(result.stdout)).toBe("clicked\n");
         expect(keeper.calls).toEqual({ get: 0, extend: 0 });
       }).pipe(runtimeConfig(env));
     },
@@ -1469,7 +1469,7 @@ describe("Keeper", () => {
       return Effect.gen(function* () {
         // Given: a command that runs for a minute through a warm Keeper
         const keeper = yield* warmKeeper(env);
-        yield* TestClock.adjust("10 minutes");
+        yield* TestClock.adjust(Duration.minutes(10));
         const caller = yield* Effect.fork(
           Effect.scoped(
             Effect.flatMap(KeeperClient, (client) =>
@@ -1483,7 +1483,7 @@ describe("Keeper", () => {
         // When: the Caller leaves, as Ctrl-C does
         yield* Fiber.interrupt(caller);
         yield* Deferred.await(keeper.napEnded);
-        yield* TestClock.adjust("14 minutes");
+        yield* TestClock.adjust(Duration.minutes(14));
         // Then
         expect({
           extends: keeper.watched.extend,
@@ -1499,7 +1499,7 @@ describe("Keeper", () => {
       // Given: a helper call that runs for a minute through a warm Keeper
       const { keeper, caller } = yield* stalledDesktopCall(env, "click");
       // When: its time limit passes
-      yield* TestClock.adjust("121 seconds");
+      yield* TestClock.adjust(Duration.seconds(121));
       yield* Fiber.join(caller);
       yield* Deferred.await(keeper.napEnded);
       // Then
@@ -1518,7 +1518,7 @@ describe("Keeper", () => {
           Stream.make(new TextEncoder().encode("script\n")),
         );
         // When: its time limit passes
-        yield* TestClock.adjust("121 seconds");
+        yield* TestClock.adjust(Duration.seconds(121));
         yield* Fiber.join(caller);
         const log = join(env.runtime, `fake-${keeper.name}.log`);
         yield* untilFile(log, (text) => text?.includes("exec sleep") === true);
@@ -1624,7 +1624,7 @@ describe("Keeper", () => {
     return Effect.gen(function* () {
       // Given
       const keeper = yield* warmKeeper(env);
-      yield* TestClock.adjust("10 minutes");
+      yield* TestClock.adjust(Duration.minutes(10));
       // When
       yield* execInSandbox(keeper.id, ["echo", "hi"]).pipe(
         Effect.provide(keeper.layers),
@@ -1665,7 +1665,7 @@ describe("Keeper", () => {
                     ? Stream.drain(
                         Stream.fromEffect(
                           Deferred.succeed(paused, undefined).pipe(
-                            Effect.zipRight(Effect.sleep("5 seconds")),
+                            Effect.zipRight(Effect.sleep(Duration.seconds(5))),
                           ),
                         ),
                       )
@@ -1681,7 +1681,7 @@ describe("Keeper", () => {
         execInSandbox(id, ["sh"]).pipe(Effect.provide(layers)),
       );
       yield* Deferred.await(paused);
-      yield* TestClock.adjust("5 seconds");
+      yield* TestClock.adjust(Duration.seconds(5));
       yield* Fiber.join(caller);
       return yield* (yield* FileSystem.FileSystem).readFileString(
         join(env.runtime, `fake-${info.name}.log`),

@@ -1883,9 +1883,7 @@ describe("auth", () => {
           yield* Fiber.join(fiber);
           // Then
           const output = yield* CapturedOutput;
-          const stderr = Chunk.toReadonlyArray(yield* Ref.get(output.err)).join(
-            "",
-          );
+          const stderr = Chunk.join(yield* Ref.get(output.err), "");
           expect(stderr).toBe("Logged out of fake.\n");
           expect(readSaved(home)).toEqual(JSON.parse(EVE));
         }).pipe(
@@ -2360,11 +2358,11 @@ describe("auth", () => {
           }),
         );
         yield* Deferred.await(waiting);
-        yield* TestClock.adjust("9 minutes");
+        yield* TestClock.adjust(Duration.minutes(9));
         // Then
         const running = yield* Fiber.poll(fiber);
         expect(Option.isNone(running)).toBe(true);
-        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust(Duration.minutes(1));
         const error = yield* Fiber.join(fiber).pipe(Effect.flip);
         expect(error.message).toBe(
           "The browser login did not finish in 10m. Run: proofbox auth login slow",
