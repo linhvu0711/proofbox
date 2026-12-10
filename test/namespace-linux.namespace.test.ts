@@ -94,12 +94,14 @@ describe("Namespace Linux Provider over sshd", () => {
     // Given: the host from beforeAll
     // When: Ctrl-C once a 600 s command says it started
     let sent = 0;
+    let stderr = "";
     await runCli(
       env,
       ["exec", id, "--", "sh", "-c", "echo started >&2; exec sleep 600"],
       {
         onStderr: (chunk, interrupt) => {
-          if (chunk.includes("started") && sent === 0) {
+          stderr += chunk;
+          if (stderr.includes("started") && sent === 0) {
             sent = performance.now();
             interrupt();
           }
