@@ -76,18 +76,29 @@ const commits =
 const readLog = (log: string) =>
   existsSync(log) ? readFileSync(log, "utf8") : undefined;
 
+// `proofbox update` with the fake pnpm first on PATH and the fake GitHub
+// API, plus `extra` env.
+const runUpdate = (
+  pnpm: { readonly binDir: string },
+  github: { readonly url: string },
+  args: ReadonlyArray<string> = [],
+  extra: Readonly<Record<string, string>> = {},
+) =>
+  runCli(makeEnv(), ["update", ...args], {
+    set: {
+      PATH: `${pnpm.binDir}:${process.env.PATH}`,
+      PROOFBOX_GITHUB_API_URL: github.url,
+      ...extra,
+    },
+  });
+
 describe("update", () => {
   it("update installs the newest commit on main with pnpm", async () => {
     // Given: GitHub's main is d527832, and pnpm succeeds
     const github = await fakeGithub(commits({ main: MAIN }));
     const pnpm = fakePnpm();
     // When
-    await runCli(makeEnv(), ["update"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    await runUpdate(pnpm, github);
     // Then
     expect({ pnpm: readLog(pnpm.log), calls: github.calls }).toEqual({
       pnpm: `add -g --allow-build=proofbox@https://codeload.github.com/linhvu0711/proofbox/tar.gz/${MAIN} github:linhvu0711/proofbox#${MAIN}\n`,
@@ -105,12 +116,7 @@ describe("update", () => {
     const github = await fakeGithub(commits({ main: MAIN }));
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    const result = await runUpdate(pnpm, github);
     // Then
     expect({
       exitCode: result.exitCode,
@@ -129,12 +135,7 @@ describe("update", () => {
     const github = await fakeGithub(commits({ "1eafb64": OLD }));
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update", "--commit", "1eafb64"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    const result = await runUpdate(pnpm, github, ["--commit", "1eafb64"]);
     // Then
     expect({
       exitCode: result.exitCode,
@@ -152,12 +153,7 @@ describe("update", () => {
     const github = await fakeGithub(commits({ main: MAIN }));
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update", "--commit", "main"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    const result = await runUpdate(pnpm, github, ["--commit", "main"]);
     // Then
     expect({
       exitCode: result.exitCode,
@@ -177,12 +173,7 @@ describe("update", () => {
     const github = await fakeGithub(commits({ main: MAIN }));
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update", "--commit", "0000000"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    const result = await runUpdate(pnpm, github, ["--commit", "0000000"]);
     // Then
     expect({
       exitCode: result.exitCode,
@@ -203,12 +194,7 @@ describe("update", () => {
     await github.close();
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    const result = await runUpdate(pnpm, github);
     // Then
     expect({
       exitCode: result.exitCode,
@@ -231,12 +217,7 @@ describe("update", () => {
     }));
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    const result = await runUpdate(pnpm, github);
     // Then
     expect({
       exitCode: result.exitCode,
@@ -273,13 +254,7 @@ describe("update", () => {
     const github = await fakeGithub(commits({ main: MAIN }));
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-        FAKE_PNPM_EXIT: "1",
-      },
-    });
+    const result = await runUpdate(pnpm, github, [], { FAKE_PNPM_EXIT: "1" });
     // Then
     expect({
       exitCode: result.exitCode,
@@ -295,12 +270,7 @@ describe("update", () => {
     const github = await fakeGithub(commits({ main: MAIN }));
     const pnpm = fakePnpm();
     // When
-    const result = await runCli(makeEnv(), ["update"], {
-      set: {
-        PATH: `${pnpm.binDir}:${process.env.PATH}`,
-        PROOFBOX_GITHUB_API_URL: github.url,
-      },
-    });
+    const result = await runUpdate(pnpm, github);
     // Then
     expect(result.stderr.endsWith("Progress: done\nDone in 1s\n")).toBe(true);
   });
