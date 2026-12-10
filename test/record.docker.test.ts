@@ -517,14 +517,10 @@ describe("Recording and the Proof video", () => {
   });
 
   it("record stop names a Wait mark before the first Step mark", async () => {
-    // Given
+    // Given: a Wait mark, then the first Step mark with nothing between.
+    // Step 0 keeps no Still part when Step marks follow, so nothing can
+    // take the Wait mark.
     const { env, id, dir } = await recordingSandbox();
-    await rightClickCentre(env, id);
-    await untilMenu(env, id, "open");
-    // Real time: the Still part before the click ends 1 s after the
-    // menu's motion starts (src/proof/edit-plan.ts:250), so a Wait mark
-    // sent sooner takes it.
-    await wait(1000);
     const marked = await runCli(env, [
       "mark",
       id,
@@ -532,11 +528,7 @@ describe("Recording and the Proof video", () => {
       "--wait",
     ]);
     expect(marked.exitCode, marked.stderr).toBe(0);
-    await runCli(env, ["key", id, "Escape", "--pace", "fast"]);
-    // When Step marks follow, step 0 keeps no tail Still part, so the
-    // still after the click cannot take the Wait mark.
     await runCli(env, ["mark", id, "step 1: done"]);
-    await untilMenu(env, id, "closed");
     // When
     const result = await recordStop(env, id, join(dir, "proof.mp4"));
     // Then
