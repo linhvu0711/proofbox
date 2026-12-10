@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -8,11 +7,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CommandExecutor } from "@effect/platform";
+import { Command, CommandExecutor } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it as effectIt } from "@effect/vitest";
 import { Effect, Option, Schema } from "effect";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { captureCommand } from "../src/command-events.ts";
 import { createSandbox } from "../src/commands/create.ts";
 import {
   BASE_IMAGE_DIR,
@@ -66,22 +66,6 @@ const containerExists = async (name: string): Promise<boolean> =>
   docker(["ps", "-a", "--format", "{{.Names}}"]).then((out) =>
     out.split("\n").includes(name),
   );
-
-const buildImage = (tag: string, dockerfile: string): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const child = execFile(
-      "docker",
-      ["build", "-t", tag, "-"],
-      (error, _stdout, stderr) => {
-        if (error === null) {
-          resolve();
-        } else {
-          reject(new Error(stderr.trim()));
-        }
-      },
-    );
-    child.stdin?.end(dockerfile);
-  });
 
 describe("Docker Provider", () => {
   const containers: string[] = [];
@@ -286,38 +270,45 @@ describe("Docker Provider", () => {
         // Given: the Base image with a tampered Tool bundle file
         const executor = yield* CommandExecutor.CommandExecutor;
         const version = yield* baseImageVersion(BASE_IMAGE_DIR, TOOL_BUNDLE);
-        yield* Effect.promise(() =>
-          buildImage(
-            tamperedTag,
-            `FROM ${baseImageTag(version)}\nRUN echo tampered >> /opt/proofbox/tools/ffmpeg\n`,
-          ),
-        );
-        // When
-        const error = yield* Effect.flip(
-          createSandbox({ os: "linux", provider: "docker" }).pipe(
-            Effect.provide(
-              testLayers(
-                makeDockerProvider({
-                  client: makeDockerClient(executor, localDockerHost(executor)),
-                  fs: nodeFs,
-                  imageTag: tamperedTag,
-                }),
-              ),
+        const built = yield* captureCommand(
+          Command.make("docker", "build", "-t", tamperedTag, "-").pipe(
+            Command.feed(
+              `FROM ${baseImageTag(version)}\nRUN echo tampered >> /opt/proofbox/tools/ffmpeg\n`,
             ),
           ),
         );
+        expect(built.exitCode, built.stderr).toBe(0);
+        // When
+        const error = yield* createSandbox({
+          os: "linux",
+          provider: "docker",
+        }).pipe(
+          Effect.provide(
+            testLayers(
+              makeDockerProvider({
+                client: makeDockerClient(executor, localDockerHost(executor)),
+                fs: nodeFs,
+                imageTag: tamperedTag,
+              }),
+            ),
+          ),
+          Effect.flip,
+          Effect.filterOrFail(
+            (failed): failed is ToolBundleHashError =>
+              failed instanceof ToolBundleHashError,
+            (other) => other,
+          ),
+        );
         // Then
-        expect(error._tag).toBe("ToolBundleHashError");
-        if (!(error instanceof ToolBundleHashError)) {
-          throw new Error(`unexpected error ${error._tag}`);
-        }
         expect(error.file).toBe("/opt/proofbox/tools/ffmpeg");
         expect(error.sandboxId).toMatch(/^docker:[a-z0-9]{6}$/);
         const container = containerOf(error.sandboxId);
         containers.push(container);
-        expect(yield* Effect.promise(() => containerExists(container))).toBe(
-          false,
+        const listed = yield* captureCommand(
+          Command.make("docker", "ps", "-a", "--format", "{{.Names}}"),
         );
+        expect(listed.exitCode, listed.stderr).toBe(0);
+        expect(listed.stdout.split("\n")).not.toContain(container);
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 
