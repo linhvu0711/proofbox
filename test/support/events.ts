@@ -33,7 +33,7 @@ const sendFile = (env: CliEnv, id: string, name: string) =>
     readFileSync(join(import.meta.dirname, name), "utf8"),
   ]);
 
-export const readEvents = async (
+const readEvents = async (
   env: CliEnv,
   id: string,
 ): Promise<ReadonlyArray<PageEvent>> => {
@@ -49,6 +49,16 @@ export const readEvents = async (
     .split("\n")
     .filter((line) => line !== "")
     .map((line) => Schema.decodeUnknownSync(Schema.parseJson(PageEvent))(line));
+};
+
+// Marks the events log now; the function it gives reads only the events
+// after the mark.
+export const markEvents = async (
+  env: CliEnv,
+  id: string,
+): Promise<() => Promise<ReadonlyArray<PageEvent>>> => {
+  const seen = (await readEvents(env, id)).length;
+  return async () => (await readEvents(env, id)).slice(seen);
 };
 
 // The modifiers the Mac thinks are held, as held-modifiers.swift prints
