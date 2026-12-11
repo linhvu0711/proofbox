@@ -7,6 +7,8 @@ import { describe, expect } from "vitest";
 import {
   CHECKS_START,
   type ChecksShell,
+  checksTrailer,
+  pushFailedTrailer,
   runCommand,
 } from "../src/command-checks.ts";
 import { commandEvents } from "../src/command-events.ts";
@@ -16,7 +18,6 @@ import {
   type ExecEvent,
   SandboxInfo,
 } from "../src/provider.ts";
-import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
 import { scopedTempDir } from "./support/cli.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -356,8 +357,8 @@ describe("command run", () => {
         const sandbox = yield* scriptedSandbox(
           Stream.make(
             err(CHECKS_START),
-            err(trailer.slice(0, 6)),
-            err(trailer.slice(6)),
+            err(trailer.slice(0, 5)),
+            err(trailer.slice(5)),
             exit(1),
           ),
         );

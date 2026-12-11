@@ -15,7 +15,11 @@ import {
   TestClock,
 } from "effect";
 import { afterEach, describe, expect } from "vitest";
-import { CHECKS_START, runCommand } from "../src/command-checks.ts";
+import {
+  CHECKS_START,
+  checksTrailer,
+  runCommand,
+} from "../src/command-checks.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import { macKillCount, makeMacHost } from "../src/namespace/mac-host.ts";
@@ -30,9 +34,9 @@ import type {
 } from "../src/namespace/ssh-link.ts";
 import { Progress } from "../src/progress.ts";
 import type { ExecEvent } from "../src/provider.ts";
+import { shellJoin } from "../src/shell.ts";
 import type { Size } from "../src/size.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
-import { checksTrailer } from "./support/checks.ts";
 import { cleanupEnvs, scopedTempDir } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
 import {
@@ -1188,7 +1192,7 @@ describe("Namespace macOS Provider", () => {
         const mac = yield* makeMac({
           answer: (line) =>
             madeMacState(line) ??
-            (line.includes("proofbox-start")
+            (line.endsWith(` ${shellJoin(["sw_vers", "-productVersion"])}`)
               ? {
                   events: [
                     text(CHECKS_START),

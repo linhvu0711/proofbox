@@ -95,10 +95,22 @@ const checksArgv = (
   ];
 };
 
+// The Caller's argv out of a checksArgv call: the inverse of checksArgv, for
+// a fake that answers by the Caller's command.
+export const callerArgv = (argv: ReadonlyArray<string>) => argv.slice(6);
+
 // What Docker prints when the container is not there; `splitChecks` matches it.
 const GONE = /no such container|no such object|is not running/i;
 const TRAILER_HEAD = "\n\x1fproofbox-checks ";
 const FAIL_HEAD = "\n\x1fproofbox-fail ";
+
+// The trailer the checks script ends a command's stderr with: the memory
+// kill counts before and after the command.
+export const checksTrailer = (before: number, after: number) =>
+  `${TRAILER_HEAD}${before} ${after}\n`;
+
+// The trailer the checks script ends with when a Deadline push failed.
+export const pushFailedTrailer = (detail: string) => `${FAIL_HEAD}${detail}\n`;
 // Longer than any trailer, so a tail past this can never start one.
 const TRAILER_MAX = FAIL_HEAD.length + FAIL_DETAIL_MAX + 1;
 

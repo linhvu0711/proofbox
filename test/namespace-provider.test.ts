@@ -20,7 +20,11 @@ import {
 } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { CliOutput } from "../src/cli-output.ts";
-import { CHECKS_START } from "../src/command-checks.ts";
+import {
+  CHECKS_START,
+  checksTrailer,
+  pushFailedTrailer,
+} from "../src/command-checks.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
 import { makeDockerClient } from "../src/docker/docker-client.ts";
 import {
@@ -54,7 +58,6 @@ import type {
   SandboxRef,
 } from "../src/provider.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
-import { checksTrailer, pushFailedTrailer } from "./support/checks.ts";
 import { cleanupEnvs, scopedTempDir } from "./support/cli.ts";
 import { nodeExecutor } from "./support/executor.ts";
 import { runOnFakeNamespace } from "./support/fake-namespace-api.ts";
