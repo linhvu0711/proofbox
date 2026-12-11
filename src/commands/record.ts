@@ -9,33 +9,15 @@ import {
 import { formatMb } from "../format-bytes.ts";
 import type { HelperLimit } from "../helper.ts";
 import { Progress } from "../progress.ts";
-import {
-  captionFile,
-  rawRecording,
-  readActionLog,
-} from "../proof/action-log.ts";
-import {
-  nothingChanged,
-  parseProbe,
-  planEdit,
-  withoutSpans,
-} from "../proof/edit-plan.ts";
-import { renderEdit } from "../proof/render-edit.ts";
+import { captionFile, rawRecording } from "../proof/action-log.ts";
+import { editProof, shortCheck } from "../proof/proof-edit.ts";
 import { encodeUnderLimit, PROOF_SIZE_DEFAULT } from "../proof/size-limit.ts";
-import type { Os } from "../provider.ts";
 import {
   ACTION_LOG_PATHS,
   fetchRecording,
   runRecording,
   saveBlockedScreen,
 } from "../recording-helper.ts";
-
-const CAPTION_FONTS: Readonly<Record<Os, string>> = {
-  linux: "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-  macos: "/System/Library/Fonts/Supplemental/Arial.ttf",
-};
-
-const PROOF_WIDTH = 1440;
 
 // The Act calls `record stop` makes, from the stop to the build, change
 // something, so they are never tried again (ADR 0019). Its Download
@@ -170,28 +152,16 @@ export const stopRecording = Effect.fn("record.stopRecording")(
         { _tag: "Probe", dir: info.dir },
         { outcome: "no Proof video was made", limit: buildLimit },
       );
-      const probe = parseProbe(probed.stdout.toString("utf8"));
-      let check = probe;
-      if (probe.freezes.length === 0 && probe.duration < 3) {
-        const again = yield* runRecording(
-          options.id,
-          {
-            _tag: "Probe",
-            dir: info.dir,
-            still: Math.max(probe.duration / 4, 0.1),
-          },
-          { outcome: "no Proof video was made", limit: buildLimit },
-        );
-        check = parseProbe(again.stdout.toString("utf8"));
-      }
-      // The 3 s check finds no Still part in a Recording under 3 s, so a
-      // still one would give its Wait mark no part to name (#292).
-      const [first, ...rest] = check.freezes;
-      const allStill =
-        first !== undefined &&
-        rest.length === 0 &&
-        first[0] === 0 &&
-        first[1] === undefined;
+      const probe = probed.stdout.toString("utf8");
+      const still = shortCheck(probe);
+      const again =
+        still === undefined
+          ? undefined
+          : yield* runRecording(
+              options.id,
+              { _tag: "Probe", dir: info.dir, still },
+              { outcome: "no Proof video was made", limit: buildLimit },
+            );
       const actionLog = yield* runRecording(
         options.id,
         { _tag: "Fetch", path: ACTION_LOG_PATHS[stopped.os] },
@@ -200,60 +170,24 @@ export const stopRecording = Effect.fn("record.stopRecording")(
           limit: { _tag: "Download", name: "Action log" },
         },
       );
-      const events = yield* readActionLog(actionLog.stdout.toString("utf8"), {
-        start: info.start,
-        stop: info.stop,
-        duration: probe.duration,
+      const edit = yield* editProof({
+        probe,
+        shortCheck: again?.stdout.toString("utf8"),
+        actionLog: actionLog.stdout.toString("utf8"),
+        recording: info,
+        os: stopped.os,
       });
-      // A Step mark or Wait mark says the still screen is the point (ADR 0006).
-      if (
-        !events.acted &&
-        events.marks.length === 0 &&
-        events.waits.length === 0 &&
-        nothingChanged(check)
-      ) {
+      if (edit._tag === "NothingChanged") {
         return yield* new NothingChangedError({
           id: options.id,
           raw: rawRecording(info.dir),
         });
       }
-      const plan = planEdit({
-        duration: probe.duration,
-        freezes: withoutSpans(
-          allStill ? check.freezes : probe.freezes,
-          events.spans,
-        ),
-        marks: events.marks,
-        clicks: events.clicks,
-        actions: events.actions,
-        waits: events.waits,
-      });
       const progress = yield* Progress;
-      for (const wait of plan.unusedWaits) {
-        yield* progress.warn(
-          wait.step === 0
-            ? `Wait mark "${wait.reason}" found no free Still part before the first Step mark`
-            : `Wait mark "${wait.reason}" found no free Still part in step ${wait.step}`,
-        );
+      for (const warning of edit.warnings) {
+        yield* progress.warn(warning);
       }
-      const script = renderEdit(
-        plan,
-        info.width === PROOF_WIDTH
-          ? {
-              width: info.width,
-              height: info.height,
-              dir: info.dir,
-              font: CAPTION_FONTS[stopped.os],
-            }
-          : {
-              width: PROOF_WIDTH,
-              height:
-                Math.round((info.height * PROOF_WIDTH) / info.width / 2) * 2,
-              dir: info.dir,
-              font: CAPTION_FONTS[stopped.os],
-              screen: { width: info.width, height: info.height },
-            },
-      );
+      const { script } = edit;
       const encode = Effect.fn("record.encode")(function* (crf: number) {
         const built = yield* runRecording(
           options.id,

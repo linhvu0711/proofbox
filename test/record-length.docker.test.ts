@@ -21,7 +21,7 @@ describe("Proof video length", () => {
   const { recordingSandbox } = dockerSandboxes(containers);
 
   // Needs up to 7 min: a 3-minute Recording, then a build whose limit grows
-  // by the Recording length (src/commands/record.ts:208-210).
+  // by the Recording length (src/commands/record.ts, buildLimit).
   it("a 3-minute Recording with long pauses comes out under 30 s", {
     timeout: 420_000,
   }, async () => {
@@ -128,7 +128,7 @@ describe("Proof video length", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     // Real time: a Recording over 3 s where nothing changes
-    // (src/commands/record.ts:224).
+    // (src/proof/proof-edit.ts, shortCheck).
     await wait(6000);
     // When
     const result = await recordStop(env, id, join(dir, "still.mp4"));
@@ -145,7 +145,7 @@ describe("Proof video length", () => {
     // Given
     const { env, id, dir } = await recordingSandbox();
     // Real time: a Recording of about 2 s, under the 3 s check
-    // (src/commands/record.ts:224).
+    // (src/proof/proof-edit.ts, shortCheck).
     await wait(2000);
     // When
     const result = await recordStop(env, id, join(dir, "still.mp4"));
