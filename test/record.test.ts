@@ -16,18 +16,14 @@ import {
   TestClock,
 } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { clickAt } from "../src/commands/click.ts";
-import { dragFrom } from "../src/commands/drag.ts";
-import { pressKey } from "../src/commands/key.ts";
 import { setMark } from "../src/commands/mark.ts";
 import { stopRecording } from "../src/commands/record.ts";
-import { scrollAt } from "../src/commands/scroll.ts";
-import { typeText } from "../src/commands/type.ts";
 import {
   CaptureBlockedError,
   NothingChangedError,
   ProviderError,
 } from "../src/errors.ts";
+import { runPixelAction } from "../src/pixel.ts";
 import { Progress } from "../src/progress.ts";
 import type { ExecEvent, ExecOptions, Provider } from "../src/provider.ts";
 import {
@@ -301,14 +297,11 @@ describe("Recording and the Proof video", () => {
           Effect.gen(function* () {
             // Given: the stub Mac above
             // When
-            yield* clickAt({
+            yield* runPixelAction(
               id,
-              x: 640,
-              y: 360,
-              button: "left",
-              pace: "fast",
-              mark: "step 3: Click Save",
-            });
+              { _tag: "Click", x: 640, y: 360, button: "left" },
+              { pace: "fast", mark: "step 3: Click Save" },
+            );
             // Then
             expect(
               calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
@@ -342,14 +335,11 @@ describe("Recording and the Proof video", () => {
             // Given: the stub Mac above
             // When
             const error = yield* Effect.flip(
-              clickAt({
+              runPixelAction(
                 id,
-                x: 640,
-                y: 360,
-                button: "left",
-                pace: "fast",
-                mark: "",
-              }),
+                { _tag: "Click", x: 640, y: 360, button: "left" },
+                { pace: "fast", mark: "" },
+              ),
             );
             // Then
             expect({
@@ -378,14 +368,11 @@ describe("Recording and the Proof video", () => {
             // Given: the stub Mac above
             // When
             const error = yield* Effect.flip(
-              clickAt({
+              runPixelAction(
                 id,
-                x: 640,
-                y: 360,
-                button: "left",
-                pace: "fast",
-                mark: "step 1\nSave",
-              }),
+                { _tag: "Click", x: 640, y: 360, button: "left" },
+                { pace: "fast", mark: "step 1\nSave" },
+              ),
             );
             // Then
             expect({
@@ -414,14 +401,11 @@ describe("Recording and the Proof video", () => {
           Effect.gen(function* () {
             // Given: the stub Mac above
             // When
-            yield* clickAt({
+            yield* runPixelAction(
               id,
-              x: 640,
-              y: 360,
-              button: "left",
-              pace: "fast",
-              mark: "a".repeat(61),
-            });
+              { _tag: "Click", x: 640, y: 360, button: "left" },
+              { pace: "fast", mark: "a".repeat(61) },
+            );
             // Then
             expect({
               calls: calls.filter((argv) =>
@@ -462,18 +446,28 @@ describe("Recording and the Proof video", () => {
         (id) =>
           Effect.gen(function* () {
             // Given: the stub Mac above
-            const common = { id, pace: "fast", mark: "step 1" } as const;
+            const common = { pace: "fast", mark: "step 1" } as const;
             // When
-            yield* typeText({ ...common, text: "hi" });
-            yield* pressKey({ ...common, keys: "Return" });
-            yield* scrollAt({
-              ...common,
-              x: 640,
-              y: 360,
-              direction: "down",
-              steps: 3,
-            });
-            yield* dragFrom({ ...common, x1: 100, y1: 100, x2: 300, y2: 300 });
+            yield* runPixelAction(
+              id,
+              { _tag: "Type", text: "hi" },
+              { ...common },
+            );
+            yield* runPixelAction(
+              id,
+              { _tag: "Key", keys: "Return" },
+              { ...common },
+            );
+            yield* runPixelAction(
+              id,
+              { _tag: "Scroll", x: 640, y: 360, direction: "down", steps: 3 },
+              { ...common },
+            );
+            yield* runPixelAction(
+              id,
+              { _tag: "Drag", x1: 100, y1: 100, x2: 300, y2: 300 },
+              { ...common },
+            );
             // Then
             expect(
               calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
@@ -552,14 +546,11 @@ describe("Recording and the Proof video", () => {
             // Given: a stub Mac whose record act fails with exit 1
             // When
             const error = yield* Effect.flip(
-              clickAt({
+              runPixelAction(
                 id,
-                x: 640,
-                y: 360,
-                button: "left",
-                pace: "fast",
-                mark: "step 1",
-              }),
+                { _tag: "Click", x: 640, y: 360, button: "left" },
+                { pace: "fast", mark: "step 1" },
+              ),
             );
             // Then
             expect(error.message).toBe(
