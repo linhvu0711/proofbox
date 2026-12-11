@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  labelText,
   nothingChanged,
   parseProbe,
   planEdit,
@@ -568,10 +567,15 @@ describe("edit-plan", () => {
   });
 
   it("the label reads seconds, then minutes", () => {
-    // Given
-    const numbers = [54, 110, 120];
+    // Given: a Still part inside a step of 54 s, 110 s, and 120 s
+    const inputs = [54, 110, 120].map((n) =>
+      stillStep({ duration: n + 15, freezes: [[5, 5 + n]] }),
+    );
     // When
-    const labels = numbers.map(labelText);
+    const labels = inputs.map((input) => {
+      const clip = planEdit(input).clips[1];
+      return clip?.kind === "still" ? clip.label : undefined;
+    });
     // Then
     expect(labels).toEqual([
       "» 54 s later",

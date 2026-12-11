@@ -134,7 +134,7 @@ export const nothingChanged = (probe: ProbeResult): boolean => {
 // Action log time runs about 0.47 s ahead of the video.
 const CALLER_WINDOW = 1;
 
-export const labelText = (seconds: number): string => {
+const labelText = (seconds: number): string => {
   const n = Math.round(seconds);
   if (n < 60) {
     return `» ${n} s later`;
