@@ -57,7 +57,7 @@
   "test/ssh-link.test.ts": 1335,
   "test/start-lock.test.ts": 22,
   "test/sync-repos.test.ts": 168,
-  "test/test-shard.test.ts": 7,
+  "test/times-list.test.ts": 7,
   "test/update.test.ts": 11979,
   "test/upload.test.ts": 110929,
   "test/work-files.test.ts": 125
