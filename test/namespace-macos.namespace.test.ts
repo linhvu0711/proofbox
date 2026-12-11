@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ActionLogLine } from "../src/pixel.ts";
+import { ActionLogLine } from "../src/recording-helper.ts";
 import {
   type CliEnv,
   cleanupEnvs,

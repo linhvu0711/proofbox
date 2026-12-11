@@ -530,6 +530,46 @@ describe("Recording and the Proof video", () => {
   );
 
   effectIt.scoped(
+    "a Pixel action that fails in the Recording helper says so",
+    () =>
+      onMac(
+        (root) =>
+          fakeMac(root, (argv) =>
+            argv[0] === "/opt/proofbox/record" && argv[1] === "act"
+              ? Stream.make(
+                  {
+                    _tag: "Stderr" as const,
+                    bytes: new TextEncoder().encode(
+                      "xdotool: cannot open display\n",
+                    ),
+                  },
+                  { _tag: "Exit" as const, code: 1 },
+                )
+              : Stream.make({ _tag: "Exit" as const, code: 0 }),
+          ),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: a stub Mac whose record act fails with exit 1
+            // When
+            const error = yield* Effect.flip(
+              clickAt({
+                id,
+                x: 640,
+                y: 360,
+                button: "left",
+                pace: "fast",
+                mark: "step 1",
+              }),
+            );
+            // Then
+            expect(error.message).toBe(
+              "Provider fake failed: Recording helper failed: xdotool: cannot open display",
+            );
+          }),
+      ),
+  );
+
+  effectIt.scoped(
     "mark cuts a label over 60 characters to 60 and warns",
     () => {
       const calls: string[][] = [];

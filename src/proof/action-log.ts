@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { Effect, Schema } from "effect";
-import { ActionLogLine } from "../pixel.ts";
+import { ActionLogLine } from "../recording-helper.ts";
 
 type ActionKind = (typeof ActionLogLine.Type)["kind"];
 

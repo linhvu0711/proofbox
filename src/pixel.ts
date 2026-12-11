@@ -1,60 +1,20 @@
 import { FileSystem } from "@effect/platform";
-import { Duration, Effect, Schema } from "effect";
+import { Duration, Effect } from "effect";
 import { PACE_SPAN, parseSpan } from "./deadline.ts";
+import { OutFileError, ProviderError, platformReason } from "./errors.ts";
 import {
-  NoRecordingError,
-  OutFileError,
-  OutsideScreenError,
-  ProviderError,
-  platformReason,
-} from "./errors.ts";
-import { type HelperLimit, type HelperTable, runHelper } from "./helper.ts";
-import type { Os } from "./provider.ts";
+  type HelperLimit,
+  type HelperTable,
+  outsideScreen,
+  runHelper,
+} from "./helper.ts";
+import { runRecording } from "./recording-helper.ts";
 import { checkMarkLabel, reportMark } from "./step-mark.ts";
 
 const PIXEL_HELPER: HelperTable = {
   feature: "desktop",
   paths: { linux: "/opt/proofbox/pixel", macos: "/opt/proofbox/pixel" },
 };
-
-export const RECORD_HELPER: HelperTable = {
-  feature: "recording",
-  paths: { linux: "/opt/proofbox/record", macos: "/opt/proofbox/record" },
-};
-
-export const ACTION_LOG_PATHS: Readonly<Record<Os, string>> = {
-  linux: "/run/proofbox/action-log.jsonl",
-  macos: "/var/lib/proofbox/action-log.jsonl",
-};
-
-const ActionLine = Schema.Struct({
-  t: Schema.Number,
-  kind: Schema.Literal(
-    "screenshot",
-    "click",
-    "type",
-    "typed",
-    "key",
-    "scroll",
-    "drag",
-    "mark",
-  ),
-  x: Schema.Number.pipe(Schema.int()),
-  y: Schema.Number.pipe(Schema.int()),
-  toX: Schema.optional(Schema.Number.pipe(Schema.int())),
-  toY: Schema.optional(Schema.Number.pipe(Schema.int())),
-  step: Schema.optional(Schema.Number.pipe(Schema.int(), Schema.positive())),
-});
-
-const WaitLine = Schema.Struct({
-  t: Schema.Number,
-  kind: Schema.Literal("wait"),
-  x: Schema.Number.pipe(Schema.int()),
-  y: Schema.Number.pipe(Schema.int()),
-  reason: Schema.String,
-});
-
-export const ActionLogLine = Schema.Union(ActionLine, WaitLine);
 
 export const PACE_HUMAN = {
   glideMs: 400,
@@ -139,52 +99,22 @@ export const runPixel = Effect.fn("pixel.runPixel")(function* (
   rawId: string,
   helperArgv: ReadonlyArray<string>,
   options: {
-    readonly screenshot?: string | undefined;
     readonly points?: ReadonlyArray<readonly [number, number]> | undefined;
-    readonly mark?: string | undefined;
     readonly limit: HelperLimit;
   },
 ) {
-  const collected = yield* runHelper(
-    rawId,
-    options.mark === undefined ? PIXEL_HELPER : RECORD_HELPER,
-    options.mark === undefined
-      ? helperArgv
-      : ["act", options.mark, ...helperArgv],
-    { outcome: "no action was taken", limit: options.limit },
-  );
-  if (options.mark !== undefined && collected.code === 5) {
-    return yield* new NoRecordingError({ id: rawId });
-  }
+  const collected = yield* runHelper(rawId, PIXEL_HELPER, helperArgv, {
+    outcome: "no action was taken",
+    limit: options.limit,
+  });
   if (collected.code === 3) {
-    const [width, height] = collected.stdout
-      .toString("utf8")
-      .trim()
-      .split(" ")
-      .map(Number);
-    const points = options.points ?? [];
-    const [x, y] = points.find(
-      ([px, py]) =>
-        width !== undefined &&
-        height !== undefined &&
-        (px < 0 || py < 0 || px >= width || py >= height),
-    ) ??
-      points[0] ?? [0, 0];
-    return yield* new OutsideScreenError({
-      x,
-      y,
-      width: width ?? 0,
-      height: height ?? 0,
-    });
+    return yield* outsideScreen(collected.stdout, options.points ?? []);
   }
   if (collected.code !== 0) {
     return yield* new ProviderError({
       provider: collected.provider,
       reason: `input helper failed: ${collected.stderr}`,
     });
-  }
-  if (options.screenshot !== undefined) {
-    yield* writeOut(options.screenshot, collected.stdout);
   }
   return collected.stdout;
 });
@@ -216,16 +146,24 @@ export const runAction = Effect.fn("pixel.runAction")(function* (
       : yield* checkMarkLabel(options.mark);
   const pace = yield* resolvePace(options, action.textLength ?? 0);
   const shot = options.screenshot === undefined ? "0" : "1";
-  yield* runPixel(options.id, [action.name, ...action.args(pace, shot)], {
-    screenshot: options.screenshot,
-    points: action.points,
-    mark,
-    limit: {
-      _tag: "Act",
-      name: action.name,
-      extra: Duration.millis(action.extraMs(pace)),
-    },
-  });
+  const argv = [action.name, ...action.args(pace, shot)];
+  const points = action.points ?? [];
+  const limit: HelperLimit = {
+    _tag: "Act",
+    name: action.name,
+    extra: Duration.millis(action.extraMs(pace)),
+  };
+  const stdout =
+    mark === undefined
+      ? yield* runPixel(options.id, argv, { points, limit })
+      : (yield* runRecording(
+          options.id,
+          { _tag: "Act", label: mark, argv, points },
+          { outcome: "no action was taken", limit },
+        )).stdout;
+  if (options.screenshot !== undefined) {
+    yield* writeOut(options.screenshot, stdout);
+  }
   if (options.mark !== undefined && mark !== undefined) {
     yield* reportMark({ label: mark, given: options.mark, wait: false });
   }

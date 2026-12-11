@@ -9,6 +9,7 @@ import {
   MissingCapabilityError,
   NoAnswerError,
   OutFileError,
+  OutsideScreenError,
   ProviderError,
   platformReason,
 } from "./errors.ts";
@@ -28,6 +29,28 @@ export interface HelperTable {
   readonly feature: Feature;
   readonly paths: Partial<Record<Os, string>>;
 }
+
+// Both helpers answer a point outside the screen with exit 3 and the screen
+// size, "W H", on stdout; the error names the first point outside it.
+export const outsideScreen = (
+  stdout: Buffer,
+  points: ReadonlyArray<readonly [number, number]>,
+) => {
+  const [width, height] = stdout.toString("utf8").trim().split(" ").map(Number);
+  const [x, y] = points.find(
+    ([px, py]) =>
+      width !== undefined &&
+      height !== undefined &&
+      (px < 0 || py < 0 || px >= width || py >= height),
+  ) ??
+    points[0] ?? [0, 0];
+  return new OutsideScreenError({
+    x,
+    y,
+    width: width ?? 0,
+    height: height ?? 0,
+  });
+};
 
 const resolveHelper = Effect.fn("helper.resolveHelper")(function* (
   rawId: string,
