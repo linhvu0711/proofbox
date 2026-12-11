@@ -1,7 +1,6 @@
 import { CommandExecutor, FileSystem } from "@effect/platform";
-import { Config, Effect, Layer, Option } from "effect";
+import { Effect, Layer, Option } from "effect";
 import { causeText, ProviderError } from "./errors.ts";
-import { loginFor } from "./login/provider-login.ts";
 import type { Link } from "./namespace/ssh-link.ts";
 import { type ProviderEntry, Providers } from "./provider.ts";
 import { spawnDetached } from "./spawn-detached.ts";
@@ -99,56 +98,17 @@ export const ProvidersLive = Layer.effect(
       ["docker", { name: "docker", idPrefix: "docker", load: docker }],
       ["namespace", { name: "namespace", idPrefix: "ns", load: namespace }],
     ]);
-    const fakeRoot = yield* Config.option(Config.string("PROOFBOX_FAKE_ROOT"));
-    if (Option.isSome(fakeRoot)) {
-      const snapshotsRoot = yield* Config.option(
-        Config.string("PROOFBOX_FAKE_SNAPSHOTS"),
-      );
-      const snapshotFail = yield* Config.option(
-        Config.literal("push", "pull")("PROOFBOX_FAKE_SNAPSHOT_FAIL"),
-      );
-      const unreached = yield* Config.option(
-        Config.string("PROOFBOX_FAKE_UNREACHED"),
-      );
-      const listDown = yield* Config.option(
-        Config.string("PROOFBOX_FAKE_LIST_DOWN"),
-      );
-      const deleteDown = yield* Config.option(
-        Config.string("PROOFBOX_FAKE_DELETE_DOWN"),
-      );
-      const createHold = yield* Config.option(
-        Config.string("PROOFBOX_FAKE_CREATE_HOLD"),
-      );
-      const fake = yield* Effect.cached(
-        importFor("fake", () => import("./fake/fake-provider.ts")).pipe(
-          Effect.map((module) =>
-            module.makeFakeProvider({
-              fs,
-              root: fakeRoot.value,
-              watch: "process",
-              login: loginFor("fake").pipe(
-                Effect.provideService(FileSystem.FileSystem, fs),
-              ),
-              marksLocal: true,
-              unreached: Option.getOrUndefined(unreached),
-              listDown: Option.getOrUndefined(listDown),
-              deleteDown: Option.getOrUndefined(deleteDown),
-              createHold: Option.getOrUndefined(
-                Option.map(createHold, (path) =>
-                  module.holdUntilFile(fs, path),
-                ),
-              ),
-              snapshots: Option.isSome(snapshotsRoot)
-                ? {
-                    root: snapshotsRoot.value,
-                    fail: Option.getOrUndefined(snapshotFail),
-                  }
-                : undefined,
-            }),
-          ),
-        ),
-      );
-      providers.set("fake", { name: "fake", idPrefix: "fake", load: fake });
+    // The fake decides from its own settings whether it is on. The import is
+    // of our own bundled module, so a failure cannot happen.
+    const fake = yield* importFor(
+      "fake",
+      () => import("./fake/fake-entry.ts"),
+    ).pipe(
+      Effect.orDie,
+      Effect.flatMap((module) => module.fakeEntry(fs)),
+    );
+    if (Option.isSome(fake)) {
+      providers.set("fake", fake.value);
     }
     return providers;
   }),
