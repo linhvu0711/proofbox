@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { type CliEnv, runCli } from "./cli.ts";
 
 // Runs the docker CLI. Resolves with its stdout; a failed command rejects
 // with what it printed.
@@ -38,20 +37,3 @@ export const removeContainers = async (names: string[]) => {
 export const removeImage = async (tag: string) => {
   await docker(["image", "rm", "-f", tag]).catch(unlessGone(/no such image/i));
 };
-
-// Seconds since the Sandbox booted, read inside it.
-export const sandboxUptime = async (env: CliEnv, id: string) =>
-  Number(
-    (
-      await runCli(env, [
-        "exec",
-        id,
-        "--",
-        "cut",
-        "-d",
-        " ",
-        "-f1",
-        "/proc/uptime",
-      ])
-    ).stdout,
-  );
