@@ -376,6 +376,13 @@ export const makeNamespaceProvider = (deps: {
         unfinished: [],
       } satisfies ListResult),
     ),
+    Effect.catchTag("HomeNotSetError", () =>
+      Effect.succeed({
+        infos: [],
+        unreached: [],
+        unfinished: [],
+      } satisfies ListResult),
+    ),
   );
 
   const del = Effect.fn("NamespaceProvider.del")(function* (ref: SandboxRef) {

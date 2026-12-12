@@ -13,7 +13,6 @@ import { parseSpan, TOKEN_SPAN } from "../deadline.ts";
 import {
   BadTokenFlagError,
   causeText,
-  LoginExpiredError,
   LoginTimeoutError,
   localFailure,
   NoLoginNeededError,
@@ -21,19 +20,17 @@ import {
   NoRegionsError,
   NoTokenError,
   NoTokenMakingError,
-  NotLoggedInError,
   ProviderError,
   UnknownRegionError,
 } from "../errors.ts";
 import { formatTime } from "../format-time.ts";
 import { type LogoutFailure, logOut } from "../local-sandboxes.ts";
-import {
-  changeLogins,
-  readLogins,
-  type SavedLogin,
-} from "../login/logins-file.ts";
 import { openBrowser } from "../login/open-browser.ts";
-import { envRegion, envToken, envTokenName } from "../login/provider-login.ts";
+import {
+  findLogin,
+  savedBrowserSession,
+  saveLogin,
+} from "../login/provider-login.ts";
 import { Progress } from "../progress.ts";
 import { loadProvider, Providers } from "../provider.ts";
 
@@ -51,14 +48,6 @@ const loginPartFor = Effect.fn("auth.loginPartFor")(function* (name: string) {
 const loginWait = Config.string("PROOFBOX_LOGIN_WAIT").pipe(
   Config.withDefault("10m"),
 );
-
-// A saved login's name in the replaced note: its account, or the
-// token's last four when it has none.
-const nameOf = (login: SavedLogin) =>
-  login.account ??
-  (login.way === "token"
-    ? `token …${Redacted.value(login.token).slice(-4)}`
-    : "the old login");
 
 export const loginToProvider = Effect.fn("auth.loginToProvider")(
   function* (options: {
@@ -95,29 +84,21 @@ export const loginToProvider = Effect.fn("auth.loginToProvider")(
         Redacted.make(token),
         options.region,
       );
-      const before = yield* changeLogins((logins) => ({
-        ...logins,
-        [provider.name]: {
-          way: "token",
-          token: Redacted.make(token),
-          ...(account.account !== undefined
-            ? { account: account.account }
-            : {}),
-          ...(account.expiresAt !== undefined
-            ? { expiresAt: account.expiresAt }
-            : {}),
-          ...(Option.isSome(options.region)
-            ? { region: options.region.value }
-            : {}),
-        },
-      }));
-      const previous = before[provider.name];
+      const previous = yield* saveLogin(provider.name, {
+        way: "token",
+        token: Redacted.make(token),
+        account: account.account,
+        expiresAt: account.expiresAt,
+        region: Option.getOrUndefined(options.region),
+      });
       const who =
         account.account !== undefined
           ? `as ${account.account}`
           : `with token …${token.slice(-4)}`;
-      const replaced =
-        previous === undefined ? "" : ` (replaced ${nameOf(previous)})`;
+      const replaced = Option.match(previous, {
+        onNone: () => "",
+        onSome: (name) => ` (replaced ${name})`,
+      });
       yield* output.err(`Logged in to ${provider.name} ${who}${replaced}.\n`);
       return;
     }
@@ -157,21 +138,17 @@ export const loginToProvider = Effect.fn("auth.loginToProvider")(
           new LoginTimeoutError({ provider: provider.name, wait: waitText }),
       }),
     );
-    const before = yield* changeLogins((logins) => ({
-      ...logins,
-      [provider.name]: {
-        way: "browser",
-        session: done.session,
-        account: done.account,
-        expiresAt: done.expiresAt,
-        ...(Option.isSome(options.region)
-          ? { region: options.region.value }
-          : {}),
-      },
-    }));
-    const previous = before[provider.name];
-    const replaced =
-      previous === undefined ? "" : ` (replaced ${nameOf(previous)})`;
+    const previous = yield* saveLogin(provider.name, {
+      way: "browser",
+      session: done.session,
+      account: done.account,
+      expiresAt: done.expiresAt,
+      region: Option.getOrUndefined(options.region),
+    });
+    const replaced = Option.match(previous, {
+      onNone: () => "",
+      onSome: (name) => ` (replaced ${name})`,
+    });
     yield* output.err(
       `Logged in to ${provider.name} as ${done.account}${replaced}.\n`,
     );
@@ -213,22 +190,10 @@ export const makeRobotToken = Effect.fn("auth.makeRobotToken")(
     if (Duration.greaterThan(span, Duration.days(365))) {
       return yield* new BadTokenFlagError({ flag: "expires" });
     }
-    const logins = yield* readLogins.pipe(
-      Effect.catchTag(
-        "ConfigError",
-        () => new NotLoggedInError({ provider: provider.name }),
-      ),
-    );
-    const saved = logins[provider.name];
-    if (saved === undefined || saved.way !== "browser") {
-      return yield* new NotLoggedInError({ provider: provider.name });
-    }
+    const session = yield* savedBrowserSession(provider.name);
     const now = yield* Clock.currentTimeMillis;
-    if (saved.expiresAt.getTime() <= now) {
-      return yield* new LoginExpiredError({ provider: provider.name });
-    }
     const expiresAt = new Date(now + Duration.toMillis(span));
-    const token = yield* makeToken(saved.session, { name, expiresAt });
+    const token = yield* makeToken(session, { name, expiresAt });
     const output = yield* CliOutput;
     yield* output.out(`${Redacted.value(token)}\n`);
     yield* output.err(
@@ -336,13 +301,11 @@ const okStatus = (
 export const showAuthStatus = Effect.fn("auth.showAuthStatus")(
   function* (options: { readonly json: boolean }) {
     const providers = yield* Providers;
-    const logins = yield* Effect.cached(Effect.either(readLogins));
     const output = yield* CliOutput;
-    const now = yield* Clock.currentTimeMillis;
     // The JSON needs every Provider first; a plain line goes out as soon
     // as its Provider is checked, so a later failure keeps it.
     const items: ReturnType<typeof statusJson>[] = [];
-    let unread: Effect.Effect.Error<typeof readLogins> | undefined;
+    let unread: Effect.Effect.Error<ReturnType<typeof findLogin>> | undefined;
     for (const entry of providers.values()) {
       const provider = yield* entry.load;
       const part = provider.login;
@@ -357,52 +320,46 @@ export const showAuthStatus = Effect.fn("auth.showAuthStatus")(
           regions === undefined
             ? undefined
             : Option.getOrElse(region, () => regions.fallback);
-        const env = yield* envToken(provider.name);
-        if (Option.isSome(env)) {
-          const name = envTokenName(provider.name);
-          const envRegionName = yield* envRegion(provider.name);
-          const region = regionOf(envRegionName);
-          status = yield* part.checkToken(env.value, envRegionName).pipe(
-            Effect.map((account) =>
-              okStatus({ from: "env", env: name }, region, {
-                account: account.account,
-                expiresAt: account.expiresAt,
-                token: env.value,
-              }),
-            ),
-            Effect.catchTag("TokenRejectedError", () =>
-              Effect.succeed<LoginStatus>({
-                login: "rejected",
-                from: "env",
-                env: name,
-              }),
-            ),
-          );
-        } else {
+        const found = yield* Effect.either(findLogin(provider.name));
+        if (Either.isLeft(found)) {
           // A logins file that cannot be read leaves out each line that
           // needs it, and fails the command once every Provider is checked.
-          const read = yield* logins;
-          if (Either.isLeft(read)) {
-            unread = read.left;
-            continue;
-          }
-          const saved = read.right[provider.name];
-          if (saved === undefined) {
-            status = { login: "none" };
-          } else if (
-            saved.expiresAt !== undefined &&
-            saved.expiresAt.getTime() <= now
-          ) {
+          unread = found.left;
+          continue;
+        }
+        if (Option.isNone(found.right)) {
+          status = { login: "none" };
+        } else {
+          const login = found.right.value;
+          if (login.source === "env") {
+            const region = regionOf(login.region);
+            status = yield* part.checkToken(login.token, login.region).pipe(
+              Effect.map((account) =>
+                okStatus({ from: "env", env: login.env }, region, {
+                  account: account.account,
+                  expiresAt: account.expiresAt,
+                  token: login.token,
+                }),
+              ),
+              Effect.catchTag("TokenRejectedError", () =>
+                Effect.succeed<LoginStatus>({
+                  login: "rejected",
+                  from: "env",
+                  env: login.env,
+                }),
+              ),
+            );
+          } else if (login.state === "expired") {
             status = {
               login: "expired",
               from: "saved",
-              expires: saved.expiresAt,
+              expires: login.expiresAt,
             };
           } else {
             status = okStatus(
               { from: "saved" },
-              regionOf(Option.fromNullable(saved.region)),
-              saved,
+              regionOf(login.region),
+              login.saved,
             );
           }
         }

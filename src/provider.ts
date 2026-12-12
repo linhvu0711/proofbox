@@ -12,6 +12,7 @@ import {
 import type { Transport } from "./command-checks.ts";
 import {
   type BadLoginsFileError,
+  type HomeNotSetError,
   type LinkDroppedError,
   type LoginExpiredError,
   type MacPrepareError,
@@ -123,6 +124,7 @@ interface LoginInHand {
 export type ProviderLogin = Effect.Effect<
   LoginInHand,
   | NotLoggedInError
+  | HomeNotSetError
   | LoginExpiredError
   | BadLoginsFileError
   | ProviderUnavailableError
@@ -180,6 +182,7 @@ export type SandboxCallError =
   | BadLoginsFileError
   | LoginExpiredError
   | NotLoggedInError
+  | HomeNotSetError
   | SandboxGoneError
   | ProviderError
   | ProviderLimitError
@@ -250,6 +253,7 @@ export interface Provider {
     | MacPrepareError
     | SshdStepError
     | NotLoggedInError
+    | HomeNotSetError
     | LoginExpiredError
     | BadLoginsFileError
     | TokenRejectedError
@@ -272,6 +276,7 @@ export interface Provider {
         | BadLoginsFileError
         | LoginExpiredError
         | NotLoggedInError
+        | HomeNotSetError
         | SandboxGoneError
         | ProviderError
         | ProviderUnavailableError

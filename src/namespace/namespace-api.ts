@@ -13,6 +13,7 @@ import { Config, Effect, Option, Redacted, Schema } from "effect";
 import {
   type BadLoginsFileError,
   causeText,
+  type HomeNotSetError,
   LoginExpiredError,
   type NotLoggedInError,
   ProviderError,
@@ -47,6 +48,7 @@ const TenantClaims = Schema.Struct({
 
 export type ApiLoginError =
   | NotLoggedInError
+  | HomeNotSetError
   | LoginExpiredError
   | BadLoginsFileError
   | ProviderUnavailableError;
