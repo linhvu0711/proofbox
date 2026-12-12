@@ -10,6 +10,7 @@ import {
   Schedule,
 } from "effect";
 import { causeText, ProviderError, platformReason } from "./errors.ts";
+import { listHosts } from "./host-files.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
 import {
   ownStart,
@@ -42,29 +43,6 @@ const runtimeEntries = Effect.fn("localSandboxes.runtimeEntries")(function* (
     ),
   );
   return { dir, entries };
-});
-
-// The Sandboxes this machine started for one Provider: each has a Max life
-// file in the runtime dir, which the detached host-expiry watches, so these
-// are the Sandboxes that need this machine's login to stop. The file stem
-// is `fileStem`'s `<region>:<name>`, or `<name>` without a region.
-const localSandboxes = Effect.fn("localSandboxes.localSandboxes")(function* (
-  prefix: string,
-) {
-  const { entries } = yield* runtimeEntries(prefix);
-  return entries.flatMap((entry) => {
-    const stem = /^(.+)\.max-life$/.exec(entry)?.[1];
-    if (stem === undefined || !stem.startsWith(`${prefix}-`)) {
-      return [];
-    }
-    const rest = stem.slice(prefix.length + 1);
-    const colon = rest.lastIndexOf(":");
-    return [
-      colon === -1
-        ? { name: rest, region: undefined }
-        : { name: rest.slice(colon + 1), region: rest.slice(0, colon) },
-    ];
-  });
 });
 
 // A create still running leaves a create mark,
@@ -274,7 +252,7 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
     }
     // A runtime dir it cannot read must not keep the login: the failure
     // is named and the login still goes.
-    const scanned = yield* Effect.either(localSandboxes(provider.idPrefix));
+    const scanned = yield* Effect.either(listHosts(provider.idPrefix));
     if (Either.isLeft(scanned)) {
       if (!scanFailed) {
         scanFailed = true;
