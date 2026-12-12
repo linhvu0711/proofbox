@@ -15,11 +15,7 @@ import { Effect, Option, Schema } from "effect";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { captureCommand } from "../src/command-events.ts";
 import { createSandbox } from "../src/commands/create.ts";
-import {
-  BASE_IMAGE_DIR,
-  baseImageTag,
-  baseImageVersion,
-} from "../src/docker/base-image.ts";
+import { baseImage } from "../src/docker/base-image.ts";
 import {
   localDockerHost,
   makeDockerClient,
@@ -27,7 +23,6 @@ import {
 import { makeDockerProvider } from "../src/docker/docker-provider.ts";
 import { ToolBundleHashError } from "../src/errors.ts";
 import { parsePidFile } from "../src/process-owner.ts";
-import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import {
   cleanupEnvs,
   desktopInfo,
@@ -280,11 +275,11 @@ describe("Docker Provider", () => {
       Effect.gen(function* () {
         // Given: the Base image with a tampered Tool bundle file
         const executor = yield* CommandExecutor.CommandExecutor;
-        const version = yield* baseImageVersion(BASE_IMAGE_DIR, TOOL_BUNDLE);
+        const { tag } = yield* baseImage();
         const built = yield* captureCommand(
           Command.make("docker", "build", "-t", tamperedTag, "-").pipe(
             Command.feed(
-              `FROM ${baseImageTag(version)}\nRUN echo tampered >> /opt/proofbox/tools/ffmpeg\n`,
+              `FROM ${tag}\nRUN echo tampered >> /opt/proofbox/tools/ffmpeg\n`,
             ),
           ),
         );

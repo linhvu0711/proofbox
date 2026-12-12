@@ -12,7 +12,7 @@ export const formatSize = (size: Size): string => `${size.cpu}x${size.ramGb}`;
 const SIZE_PATTERN = /^([1-9][0-9]*)x([1-9][0-9]*)$/;
 
 // A size as `--size` takes it, `<cpu>x<ramGb>`.
-const SizeText = Schema.transformOrFail(Schema.String, Size, {
+export const SizeText = Schema.transformOrFail(Schema.String, Size, {
   strict: true,
   decode: (value, _, ast) => {
     const match = SIZE_PATTERN.exec(value);

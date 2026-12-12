@@ -110,6 +110,11 @@ export const parseSpan = Effect.fn("deadline.parseSpan")(function* (
 export const deadlineSeconds = (deadline: Date): number =>
   Math.floor(deadline.getTime() / 1000);
 
+// The seconds a Sandbox's own clock adds to reach `deadline`, rounded up so
+// the write never falls short.
+export const secondsLeft = (deadline: Date, nowMillis: number): number =>
+  Math.ceil((deadline.getTime() - nowMillis) / 1000);
+
 export const deadlineText = (deadline: Date): string =>
   `${deadlineSeconds(deadline)}\n`;
 

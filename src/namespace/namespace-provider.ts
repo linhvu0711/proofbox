@@ -173,18 +173,6 @@ export const makeNamespaceProvider = (deps: {
     return yield* getAs(yield* hostOf(ref), ref);
   });
 
-  const checkWritten = (
-    ref: SandboxRef,
-    written: { readonly exitCode: number; readonly stderr: string },
-  ) =>
-    written.exitCode === 0
-      ? Effect.void
-      : written.stderr.toLowerCase().includes("no such container")
-        ? Effect.fail(gone(ref))
-        : Effect.fail(
-            fail(`could not write the Deadline: ${written.stderr.trim()}`),
-          );
-
   const extend = Effect.fn("NamespaceProvider.extend")(function* (
     ref: SandboxRef,
     deadline: Date,
@@ -199,12 +187,10 @@ export const makeNamespaceProvider = (deps: {
     const host = yield* hostOf(ref);
     // The link open below pushes the host's own lifetime to the Deadline,
     // or 120 s when that is longer, before its bring-up.
-    const written = yield* withCliLink(
-      ref,
-      (link) => host.writeDeadline(link, ref, seconds),
-      { host, push: Duration.seconds(seconds) },
-    );
-    yield* checkWritten(ref, written);
+    yield* withCliLink(ref, (link) => host.writeDeadline(link, ref, seconds), {
+      host,
+      push: Duration.seconds(seconds),
+    });
   });
 
   // Each OS is its own label, so a host is listed with the OS it runs.
@@ -459,7 +445,7 @@ export const makeNamespaceProvider = (deps: {
         deadline: Date,
       ) {
         const seconds = yield* pushHost(deadline);
-        yield* checkWritten(ref, yield* host.writeDeadline(link, ref, seconds));
+        yield* host.writeDeadline(link, ref, seconds);
       }),
       // One call over the link per command: the command run's script
       // pushes the Sandbox's Deadline and counts kills around it (ADR
@@ -468,6 +454,7 @@ export const makeNamespaceProvider = (deps: {
         shell: host.checks,
         call: host.call(link, ref),
         gone: () => gone(ref),
+        isGone: host.isGone,
         fail: (reason: string) => fail(reason),
         pushHost: (deadline: Date) => Effect.asVoid(pushHost(deadline)),
       },

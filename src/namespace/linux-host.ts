@@ -1,4 +1,4 @@
-import { FileSystem } from "@effect/platform";
+import { type CommandExecutor, FileSystem } from "@effect/platform";
 import {
   Data,
   Duration,
@@ -9,17 +9,10 @@ import {
   Stream,
 } from "effect";
 import { collectEvents } from "../command-events.ts";
-import {
-  BASE_IMAGE_DIR,
-  baseImageTag,
-  baseImageVersion,
-} from "../docker/base-image.ts";
-import type { DockerClient } from "../docker/docker-client.ts";
-import {
-  createDockerSandbox,
-  LINUX_CHECKS,
-  readDockerSandbox,
-} from "../docker/docker-provider.ts";
+import { baseImage } from "../docker/base-image.ts";
+import { containerGone, makeDockerClient } from "../docker/docker-client.ts";
+import { createDockerSandbox } from "../docker/docker-provider.ts";
+import { dockerSandbox, LINUX_CHECKS } from "../docker/docker-sandbox.ts";
 import {
   causeText,
   type ProviderError,
@@ -30,7 +23,7 @@ import {
 import { Progress } from "../progress.ts";
 import { SandboxInfo, type SandboxRef } from "../provider.ts";
 import { makeSandboxName } from "../sandbox-id.ts";
-import { LINUX_TOOL_BUNDLE } from "../tool-bundle.ts";
+import { linkDockerHost } from "./link-docker.ts";
 import type { NamespaceApi } from "./namespace-api.ts";
 import {
   brandFor,
@@ -59,8 +52,6 @@ const MADE_MARK = '"$HOME/.proofbox-made"';
 class X11vncNotUpError extends Data.TaggedError("X11vncNotUpError")<{
   readonly reason: string;
 }> {}
-
-const containerOf = (ref: SandboxRef) => `proofbox-${ref.name.slice(0, 6)}`;
 
 // The host holds Docker itself plus the Sandbox container; keep 1 GB of the
 // Namespace size outside the container's limit so the host stays healthy.
@@ -98,18 +89,27 @@ export interface LinuxHost extends NamespaceHost {
 export const makeLinuxHost = (deps: {
   readonly api: NamespaceApi;
   readonly fs: FileSystem.FileSystem;
-  readonly dockerFor: (link: Link) => DockerClient<SandboxGoneError>;
+  readonly executor: CommandExecutor.CommandExecutor;
 }): LinuxHost => {
-  const read = Effect.fn("linuxHost.read")(function* (
-    link: Link,
-    ref: SandboxRef,
-  ) {
-    const found = yield* readDockerSandbox(
-      deps.dockerFor(link),
+  // The Docker on the host the link reaches.
+  const dockerOn = (link: Link) =>
+    makeDockerClient(deps.executor, linkDockerHost(link));
+
+  // The Sandbox's container on the host the link reaches, named by the
+  // first six letters of the host id.
+  const sandboxOn = (link: Link, ref: SandboxRef) =>
+    dockerSandbox(
+      dockerOn(link),
       brandFor(ref),
       ref.name.slice(0, 6),
       ref.region,
     );
+
+  const read = Effect.fn("linuxHost.read")(function* (
+    link: Link,
+    ref: SandboxRef,
+  ) {
+    const found = yield* sandboxOn(link, ref).read;
     if (Option.isNone(found)) {
       // No container and no mark: create never made the Sandbox.
       const marked = yield* link.run(`test -e ${MADE_MARK}`);
@@ -118,22 +118,10 @@ export const makeLinuxHost = (deps: {
     return new SandboxInfo({ ...found.value, name: ref.name });
   });
 
-  // The container's Deadline file, `seconds` from the host's own clock.
-  const writeDeadline = Effect.fn("linuxHost.writeDeadline")(function* (
-    link: Link,
-    ref: SandboxRef,
-    seconds: number,
-  ) {
-    return yield* deps
-      .dockerFor(link)
-      .execText(containerOf(ref), "root", [
-        "sh",
-        "-c",
-        'tmp=/run/proofbox/.deadline.$$; printf "%s\\n" "$(( $(date +%s) + $1 ))" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
-        "sh",
-        String(seconds),
-      ]);
-  });
+  const writeDeadline = Effect.fn("linuxHost.writeDeadline")(
+    (link: Link, ref: SandboxRef, seconds: number) =>
+      sandboxOn(link, ref).writeDeadline(seconds),
+  );
 
   // The VNC password one Live view uses; its finalizer stops x11vnc once
   // the last view closes.
@@ -141,8 +129,8 @@ export const makeLinuxHost = (deps: {
     link: Link,
     ref: SandboxRef,
   ) {
-    const docker = deps.dockerFor(link);
-    const container = containerOf(ref);
+    const docker = dockerOn(link);
+    const sandbox = sandboxOn(link, ref);
     // The marker doubles as this session's slot and as the candidate
     // password; the flock'd script reuses an open session's password when
     // one is set, otherwise stores the candidate it reads from stdin, and
@@ -152,7 +140,7 @@ export const makeLinuxHost = (deps: {
     const session = makeSandboxName(8);
     const startX11vnc = collectEvents(
       docker.execStream(
-        container,
+        sandbox.container,
         [
           "sh",
           "-c",
@@ -193,8 +181,8 @@ export const makeLinuxHost = (deps: {
       ),
     );
     yield* Effect.addFinalizer(() =>
-      docker
-        .execText(container, "app", [
+      sandbox
+        .exec("app", [
           "sh",
           "-c",
           'rm -f "/tmp/proofbox-live/$1"; if [ -z "$(ls -A /tmp/proofbox-live 2>/dev/null | grep -vxF .password | grep -vxF .lock)" ]; then rm -f /tmp/proofbox-live/.password ~/.vnc/passwd; pkill -x x11vnc; fi; true',
@@ -220,8 +208,7 @@ export const makeLinuxHost = (deps: {
   // A Snapshot without an expiry is kept forever; failing to set one only
   // costs registry space, so it warns and goes on.
   const keepSnapshot = (link: Link, tag: string, progress: Progress) =>
-    deps
-      .dockerFor(link)
+    dockerOn(link)
       .repoDigest(tag)
       .pipe(
         Effect.flatMap((digest) =>
@@ -250,8 +237,7 @@ export const makeLinuxHost = (deps: {
   // not hold is skipped. Every digest gets its call even when one fails,
   // so a child never expires before its index.
   const keepBase = (link: Link, tag: string, progress: Progress) =>
-    deps
-      .dockerFor(link)
+    dockerOn(link)
       .registryDigests(tag)
       .pipe(
         Effect.flatMap((digests) =>
@@ -285,7 +271,7 @@ export const makeLinuxHost = (deps: {
   ) {
     const tag = snapshotTag(tenant, fingerprint);
     const pulled = yield* progress
-      .step("pulling the Snapshot", deps.dockerFor(link).pull(tag))
+      .step("pulling the Snapshot", dockerOn(link).pull(tag))
       .pipe(
         Effect.catchAll((error) =>
           progress
@@ -315,11 +301,10 @@ export const makeLinuxHost = (deps: {
       "reading the Namespace tenant",
       readTenant(link),
     );
-    const version = yield* baseImageVersion(
-      BASE_IMAGE_DIR,
-      LINUX_TOOL_BUNDLE,
-    ).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs));
-    const baseTag = `nscr.io/${registry}/${baseImageTag(version)}`;
+    const base = yield* baseImage().pipe(
+      Effect.provideService(FileSystem.FileSystem, deps.fs),
+    );
+    const baseTag = `nscr.io/${registry}/${base.tag}`;
     const snapshotImage =
       req.snapshot === undefined
         ? undefined
@@ -337,23 +322,18 @@ export const makeLinuxHost = (deps: {
         : yield* Effect.forkScoped(keepBase(link, baseTag, progress));
     const info = yield* createDockerSandbox(
       {
-        client: deps.dockerFor(link),
+        client: dockerOn(link),
         fs: deps.fs,
         brand: brandFor(ref),
         imageTag: snapshotImage ?? baseTag,
+        snapshot: snapshotImage === undefined ? undefined : req.snapshot,
         registry: true,
         memoryReserveGb: MEMORY_RESERVE_GB,
         // Publish the VNC port for the Live view; the host has only a
         // private address, and the SSH gateway forwards onto that
         // address, so the publish must cover it — loopback binds are
         // unreachable.
-        runArgs: [
-          "-p",
-          "5900:5900",
-          ...(snapshotImage === undefined
-            ? []
-            : ["--label", `proofbox.snapshot=${req.snapshot}`]),
-        ],
+        runArgs: ["-p", "5900:5900"],
       },
       {
         os: req.os,
@@ -369,14 +349,13 @@ export const makeLinuxHost = (deps: {
       (yield* Effect.forkScoped(keepBase(link, baseTag, progress)));
     // The Base image must hide the host's workload token from user code:
     // neither the token file nor the link-local token service may answer.
-    const docker = deps.dockerFor(link);
-    const container = containerOf(ref);
+    const sandbox = sandboxOn(link, ref);
     yield* progress.step(
       "checking the Namespace token is out of reach",
       Effect.gen(function* () {
         // One call: exit 4 is the token service; any other failure,
         // exit 3 among them, counts as the token file.
-        const checked = yield* docker.execText(container, "app", [
+        const checked = yield* sandbox.exec("app", [
           "sh",
           "-c",
           "test ! -e /var/run/nsc/token.json || exit 3; if curl -s -m 3 -o /dev/null http://169.254.169.42/; then exit 4; fi",
@@ -422,10 +401,10 @@ export const makeLinuxHost = (deps: {
     fingerprint: string,
   ) {
     const progress = yield* Progress;
-    const docker = deps.dockerFor(link);
+    const docker = dockerOn(link);
     const tag = snapshotTag(yield* readTenant(link), fingerprint);
     // The Setup script has ended by now, so nothing is mid-write.
-    yield* docker.commit(containerOf(ref), tag);
+    yield* docker.commit(sandboxOn(link, ref).container, tag);
     yield* docker.push(tag);
     yield* keepSnapshot(link, tag, progress);
   });
@@ -436,12 +415,8 @@ export const makeLinuxHost = (deps: {
     read,
     writeDeadline,
     checks: LINUX_CHECKS,
-    call: (link, ref) => {
-      const docker = deps.dockerFor(link);
-      const container = containerOf(ref);
-      return (argv, options) =>
-        docker.execStream(container, argv, options, "root");
-    },
+    call: (link, ref) => sandboxOn(link, ref).call,
+    isGone: containerGone,
     livePassword,
     offer: {
       sizes: LINUX_SIZES,
@@ -457,7 +432,8 @@ export const makeLinuxHost = (deps: {
     machine: { arch: "amd64", selectors: [] },
     prepare,
     folders: { state: "/var/lib/proofbox", secrets: "/run/proofbox/secrets" },
-    baseVersion: baseImageVersion(BASE_IMAGE_DIR, LINUX_TOOL_BUNDLE).pipe(
+    baseVersion: baseImage().pipe(
+      Effect.map((base) => base.version),
       Effect.provideService(FileSystem.FileSystem, deps.fs),
     ),
     saveSnapshot,

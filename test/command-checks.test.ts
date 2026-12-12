@@ -12,6 +12,7 @@ import {
   runCommand,
 } from "../src/command-checks.ts";
 import { commandEvents } from "../src/command-events.ts";
+import { containerGone } from "../src/docker/docker-client.ts";
 import { ProviderError, SandboxGoneError } from "../src/errors.ts";
 import {
   type Connection,
@@ -105,10 +106,12 @@ const localSandbox = (
   });
 
 // A Sandbox whose transport gives these events, whatever it is asked to
-// run; `extend` records each running push, or fails as given.
+// run; `extend` records each running push, or fails as given, and `isGone`
+// is the transport's own gone check.
 const scriptedSandbox = (
   events: Stream.Stream<ExecEvent>,
   extend?: (deadline: Date) => Effect.Effect<void, ProviderError>,
+  isGone?: (stderr: string) => boolean,
 ) =>
   Effect.gen(function* () {
     const info = infoWith(new Date(10_800_000));
@@ -124,6 +127,7 @@ const scriptedSandbox = (
         shell: { push: ":", kills: "echo 0", run: '"$@"' },
         call: () => events,
         gone: () => gone(),
+        isGone,
         fail: (reason) => fail(reason),
       },
     };
@@ -298,6 +302,8 @@ describe("command run", () => {
             ),
             exit(1),
           ),
+          undefined,
+          containerGone,
         );
         // When
         const error = yield* Stream.runDrain(

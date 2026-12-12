@@ -26,7 +26,6 @@ import {
   pushFailedTrailer,
 } from "../src/command-checks.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
-import { makeDockerClient } from "../src/docker/docker-client.ts";
 import {
   LinkDroppedError,
   NotLoggedInError,
@@ -36,7 +35,6 @@ import {
   TokenPermissionError,
 } from "../src/errors.ts";
 import { hostFiles } from "../src/host-files.ts";
-import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { type LinuxHost, makeLinuxHost } from "../src/namespace/linux-host.ts";
 import type {
   InstanceListed,
@@ -394,8 +392,7 @@ const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
       linux: makeLinuxHost({
         api,
         fs: nodeFs,
-        dockerFor: (link) =>
-          makeDockerClient(nodeExecutor, linkDockerHost(link)),
+        executor: nodeExecutor,
       }),
       macos: options.macos ?? unusedHost("macos"),
     },
@@ -678,8 +675,6 @@ describe("Namespace Provider", () => {
             ReadonlyArray<readonly [string, string, ReadonlyArray<string>]>
           >([]);
           const { api } = yield* fakeNamespaceApi({ answers: hostAnswers });
-          const dockerFor = (sandbox: Link) =>
-            makeDockerClient(nodeExecutor, linkDockerHost(sandbox));
           const openLink = () => Effect.succeed(link);
           const provider = makeNamespaceProvider({
             executor: nodeExecutor,
@@ -694,7 +689,7 @@ describe("Namespace Provider", () => {
                 [provider, rel, args] as const,
               ]),
             hosts: {
-              linux: makeLinuxHost({ api, fs: nodeFs, dockerFor }),
+              linux: makeLinuxHost({ api, fs: nodeFs, executor: nodeExecutor }),
               macos: unusedHost("macos"),
             },
           });
@@ -721,6 +716,45 @@ describe("Namespace Provider", () => {
         }).pipe(runtimeConfig("us:abc123def4567")),
     );
   }
+
+  it.effect.each([
+    {
+      why: "went",
+      stderr:
+        "Error response from daemon: No such container: proofbox-abc123\n",
+    },
+    {
+      why: "stopped",
+      stderr:
+        "Error response from daemon: container 7f3c9a1b2d4e is not running\n",
+    },
+  ])(
+    "extend on a Linux Sandbox whose container $why fails as gone",
+    ({ stderr }) =>
+      Effect.gen(function* () {
+        // Given: the container is gone when the Deadline write runs
+        const { run } = yield* dockerRun({
+          exec: (commandLine, usual) =>
+            commandLine.includes("/run/proofbox/.deadline.")
+              ? Effect.succeed(exited(1, stderr))
+              : usual,
+        });
+        const { provider } = yield* makeProvider({ run });
+        // When
+        const error = yield* Effect.flip(
+          provider.extend(
+            { name: "abc123def4567", region: "us" },
+            new Date("1970-01-01T00:25:00Z"),
+          ),
+        );
+        // Then
+        expect({ _tag: error._tag, message: error.message }).toEqual({
+          _tag: "SandboxGoneError",
+          message:
+            "Sandbox ns:us:abc123def4567 is gone. Make a new one: proofbox create",
+        });
+      }).pipe(runtimeConfig("us:abc123def4567")),
+  );
 
   it.effect(
     "a Linux Live view starts x11vnc in the container and forwards port 5900",
@@ -2321,8 +2355,7 @@ const warmNamespace = (
         linux: makeLinuxHost({
           api,
           fs: nodeFs,
-          dockerFor: (link) =>
-            makeDockerClient(nodeExecutor, linkDockerHost(link)),
+          executor: nodeExecutor,
         }),
         macos: unusedHost("macos"),
       },

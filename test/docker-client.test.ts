@@ -5,14 +5,17 @@ import { it } from "@effect/vitest";
 import { Chunk, Effect, Stream } from "effect";
 import { describe, expect } from "vitest";
 import {
+  ContainerGoneError,
   type DockerClient,
   type DockerExecResult,
   type DockerHost,
   makeDockerClient,
+  NameTakenError,
 } from "../src/docker/docker-client.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { scopedTempDir } from "./support/cli.ts";
+import { nodeExecutor } from "./support/executor.ts";
 import {
   type FakeSsh,
   inSandbox,
@@ -377,5 +380,120 @@ describe("Docker client registry digests", () => {
       // Then
       expect(digests).toBe("missing");
     }).pipe(Effect.provide(NodeContext.layer)),
+  );
+});
+
+describe("Docker client answers", () => {
+  it.effect.each([
+    {
+      why: "went",
+      stderr:
+        "Error response from daemon: No such container: proofbox-abc123\n",
+    },
+    {
+      why: "stopped",
+      stderr:
+        "Error response from daemon: container 7f3c9a1b2d4e is not running\n",
+    },
+  ])(
+    "an exec in a container Docker no longer has fails as gone ($why)",
+    ({ stderr }) =>
+      Effect.gen(function* () {
+        // Given: Docker no longer has the container running
+        const docker = makeDockerClient(
+          nodeExecutor,
+          answeringHost({ exitCode: 1, stdout: "", stderr }),
+        );
+        // When
+        const error = yield* Effect.flip(
+          docker.execText("proofbox-abc123", "root", [
+            "cat",
+            "/run/proofbox/deadline",
+          ]),
+        );
+        // Then
+        expect(error).toEqual(
+          new ContainerGoneError({ container: "proofbox-abc123" }),
+        );
+      }),
+  );
+
+  it.effect("an exec whose command fails hands back its exit code", () =>
+    Effect.gen(function* () {
+      // Given: the container runs, and the command in it fails
+      const docker = makeDockerClient(
+        nodeExecutor,
+        answeringHost({
+          exitCode: 1,
+          stdout: "",
+          stderr: "cat: /run/proofbox/deadline: No such file or directory\n",
+        }),
+      );
+      // When
+      const result = yield* docker.execText("proofbox-abc123", "root", [
+        "cat",
+        "/run/proofbox/deadline",
+      ]);
+      // Then
+      expect(result).toEqual({
+        exitCode: 1,
+        stdout: "",
+        stderr: "cat: /run/proofbox/deadline: No such file or directory\n",
+      });
+    }),
+  );
+
+  it.effect(
+    "a docker run whose container name is taken fails as name taken",
+    () =>
+      Effect.gen(function* () {
+        // Given: another container holds the name
+        const docker = makeDockerClient(
+          nodeExecutor,
+          answeringHost({
+            exitCode: 125,
+            stdout: "",
+            stderr:
+              'docker: Error response from daemon: Conflict. The container name "/proofbox-abc123" is already in use by container "7f3c9a1b2d4e". You have to remove (or rename) that container to be able to reuse that name.\n',
+          }),
+        );
+        // When
+        const error = yield* Effect.flip(
+          docker.run(["--name", "proofbox-abc123", "proofbox-base-linux:test"]),
+        );
+        // Then
+        expect(error).toEqual(
+          new NameTakenError({
+            reason:
+              'docker: Error response from daemon: Conflict. The container name "/proofbox-abc123" is already in use by container "7f3c9a1b2d4e". You have to remove (or rename) that container to be able to reuse that name.',
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "a docker run that fails for another reason fails with the docker error",
+    () =>
+      Effect.gen(function* () {
+        // Given: Docker refuses the image name
+        const docker = makeDockerClient(
+          nodeExecutor,
+          answeringHost({
+            exitCode: 125,
+            stdout: "",
+            stderr: "docker: invalid reference format.\n",
+          }),
+        );
+        // When
+        const error = yield* Effect.flip(
+          docker.run(["--name", "proofbox-abc123", "proofbox-base-linux:test"]),
+        );
+        // Then
+        expect({ _tag: error._tag, message: error.message }).toEqual({
+          _tag: "ProviderError",
+          message:
+            "Provider namespace failed: docker run failed: docker: invalid reference format.",
+        });
+      }),
   );
 });
