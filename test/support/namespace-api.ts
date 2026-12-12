@@ -72,9 +72,14 @@ export const fakeNamespaceApi = Effect.fn("namespaceApi.fakeNamespaceApi")(
         note({ method: "sshConfig", args: [region, instanceId] }).pipe(
           Effect.zipRight(answers.sshConfig?.(region, instanceId) ?? unused),
         ),
-      ensureImageExpiry: (image, hours) =>
-        note({ method: "ensureImageExpiry", args: [image, hours] }).pipe(
-          Effect.zipRight(answers.ensureImageExpiry?.(image, hours) ?? unused),
+      ensureImageExpiry: (repository, digest, hours) =>
+        note({
+          method: "ensureImageExpiry",
+          args: [repository, digest, hours],
+        }).pipe(
+          Effect.zipRight(
+            answers.ensureImageExpiry?.(repository, digest, hours) ?? unused,
+          ),
         ),
       checkToken: (token, region) =>
         note({ method: "checkToken", args: [token, region] }).pipe(

@@ -143,9 +143,9 @@ const exited = (exitCode: number, stderr = ""): RunResult => ({
 });
 
 const BASE_EXPIRY = [
-  "ensureImageExpiry proofbox-base-linux@sha256:ba5e 336",
-  "ensureImageExpiry proofbox-base-linux@sha256:cd34 336",
-  "ensureImageExpiry proofbox-base-linux@sha256:ef56 336",
+  "ensureImageExpiry proofbox-base-linux sha256:ba5e 336",
+  "ensureImageExpiry proofbox-base-linux sha256:cd34 336",
+  "ensureImageExpiry proofbox-base-linux sha256:ef56 336",
 ];
 
 // The host key the sshd step prints, as a Linux host's sshd would.
@@ -914,7 +914,7 @@ describe("Namespace Provider", () => {
           image: "nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e",
           snapshot: "22d0cf15eb8e",
           expiry: [
-            "ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336",
+            "ensureImageExpiry proofbox-snapshot-linux sha256:ab12 336",
             ...BASE_EXPIRY,
           ],
           pulls: ["nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e"],
@@ -1023,7 +1023,7 @@ describe("Namespace Provider", () => {
           expiry: yield* expiries(calls),
           stderr: yield* stderrText,
         }).toEqual({
-          expiry: ["ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336"],
+          expiry: ["ensureImageExpiry proofbox-snapshot-linux sha256:ab12 336"],
           stderr:
             "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         });
@@ -1065,8 +1065,8 @@ describe("Namespace Provider", () => {
         // Given: the registry refuses the index once
         const { provider, calls } = yield* makeProvider({
           answers: {
-            ensureImageExpiry: (image) =>
-              image === "proofbox-base-linux@sha256:ba5e"
+            ensureImageExpiry: (_repository, digest) =>
+              digest === "sha256:ba5e"
                 ? Effect.fail(
                     new ProviderUnavailableError({
                       provider: "namespace",
@@ -1181,11 +1181,9 @@ describe("Namespace Provider", () => {
         const { provider, calls } = yield* makeProvider({
           run: host.run,
           answers: {
-            ensureImageExpiry: (image) =>
+            ensureImageExpiry: (_repository, digest) =>
               Deferred.succeed(
-                image === "proofbox-snapshot-linux@sha256:ab12"
-                  ? snapshotStarted
-                  : baseStarted,
+                digest === "sha256:ab12" ? snapshotStarted : baseStarted,
                 undefined,
               ).pipe(Effect.zipRight(Deferred.await(containerMade))),
           },
@@ -1212,8 +1210,8 @@ describe("Namespace Provider", () => {
         // Given: a token that cannot update the Snapshot image
         const { provider } = yield* makeProvider({
           answers: {
-            ensureImageExpiry: (image) =>
-              image === "proofbox-snapshot-linux@sha256:ab12"
+            ensureImageExpiry: (_repository, digest) =>
+              digest === "sha256:ab12"
                 ? Effect.fail(
                     new TokenPermissionError({
                       provider: "namespace",
@@ -1540,7 +1538,7 @@ describe("Namespace Provider", () => {
             "'docker' 'commit' '--pause=false' 'proofbox-abc123' 'nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e'",
             "'docker' 'push' 'nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e'",
           ],
-          expiry: ["ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336"],
+          expiry: ["ensureImageExpiry proofbox-snapshot-linux sha256:ab12 336"],
         });
       }).pipe(
         runtimeConfig("us:abc123def4567"),
@@ -1555,8 +1553,8 @@ describe("Namespace Provider", () => {
         // Given: the registry does not answer the Snapshot's expiry call
         const { provider } = yield* makeProvider({
           answers: {
-            ensureImageExpiry: (image) =>
-              image === "proofbox-snapshot-linux@sha256:ab12"
+            ensureImageExpiry: (_repository, digest) =>
+              digest === "sha256:ab12"
                 ? Effect.fail(
                     new ProviderUnavailableError({
                       provider: "namespace",

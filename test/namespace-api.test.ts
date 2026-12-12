@@ -59,7 +59,7 @@ describe("Namespace API", () => {
         );
         // When
         yield* makeNamespaceApi({ login })
-          .ensureImageExpiry("proofbox-snapshot-linux@sha256:ab12", 336)
+          .ensureImageExpiry("proofbox-snapshot-linux", "sha256:ab12", 336)
           .pipe(config(ns));
         // Then
         expect(ns.calls).toEqual([
@@ -91,7 +91,7 @@ describe("Namespace API", () => {
         );
         // When
         const error = yield* makeNamespaceApi({ login })
-          .ensureImageExpiry("proofbox-snapshot-linux@sha256:ab12", 336)
+          .ensureImageExpiry("proofbox-snapshot-linux", "sha256:ab12", 336)
           .pipe(config(ns), Effect.flip);
         // Then
         expect(error.message).toBe(
