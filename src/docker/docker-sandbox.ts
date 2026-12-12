@@ -9,7 +9,11 @@ import {
   type ProviderBrand,
   sandboxInfoFromLabels,
 } from "../sandbox-labels.ts";
-import type { DockerClient, DockerError } from "./docker-client.ts";
+import type {
+  DockerClient,
+  DockerError,
+  DockerExecResult,
+} from "./docker-client.ts";
 
 // The checks around a command in a Linux container, run as root: the
 // Deadline file `get` reads, the cgroup's OOM-kill count, and the command
@@ -33,6 +37,12 @@ export interface DockerSandbox<E> {
   readonly writeDeadline: (
     seconds: number,
   ) => Effect.Effect<void, DockerError | SandboxGoneError | E>;
+  // One command in the container, its output whole; a container that went
+  // fails gone.
+  readonly exec: (
+    user: "app" | "root",
+    argv: ReadonlyArray<string>,
+  ) => Effect.Effect<DockerExecResult, DockerError | SandboxGoneError | E>;
   readonly call: (
     argv: ReadonlyArray<string>,
     options?: ExecOptions,
@@ -50,8 +60,14 @@ export const dockerSandbox = <E>(
   const fail = (reason: string) =>
     new ProviderError({ provider: brand.provider, reason });
 
-  // A container that stops or goes between the inspect and the Deadline
-  // read is missing rather than malformed.
+  // No Docker text and no ContainerGoneError leaves this module.
+  const exec = Effect.fn("dockerSandbox.exec")(
+    (user: "app" | "root", argv: ReadonlyArray<string>) =>
+      client
+        .execText(container, user, argv)
+        .pipe(Effect.catchTag("ContainerGoneError", () => Effect.fail(gone))),
+  );
+
   const read = Effect.gen(function* () {
     const found = yield* client.inspect(container);
     if (Option.isNone(found)) {
@@ -66,13 +82,6 @@ export const dockerSandbox = <E>(
     ]);
     const deadline = parseDeadline(deadlineRead.stdout);
     if (deadlineRead.exitCode !== 0 || Option.isNone(deadline)) {
-      const stderr = deadlineRead.stderr.toLowerCase();
-      if (
-        stderr.includes("no such container") ||
-        stderr.includes("is not running")
-      ) {
-        return Option.none<SandboxInfo>();
-      }
       return yield* fail(
         `could not read the Deadline: ${deadlineRead.stderr.trim() || deadlineRead.stdout.trim()}`,
       );
@@ -86,12 +95,18 @@ export const dockerSandbox = <E>(
         region,
       ),
     );
-  });
+  }).pipe(
+    // A container that stops or goes between the inspect and the Deadline
+    // read is missing rather than malformed.
+    Effect.catchTag("ContainerGoneError", () =>
+      Effect.succeed(Option.none<SandboxInfo>()),
+    ),
+  );
 
   const writeDeadline = Effect.fn("dockerSandbox.writeDeadline")(function* (
     seconds: number,
   ) {
-    const written = yield* client.execText(container, "root", [
+    const written = yield* exec("root", [
       "sh",
       "-c",
       'tmp=/run/proofbox/.deadline.$$; printf "%s\\n" "$(( $(date +%s) + $1 ))" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
@@ -99,14 +114,6 @@ export const dockerSandbox = <E>(
       String(seconds),
     ]);
     if (written.exitCode !== 0) {
-      // A container that went is gone, as a read of it says.
-      const stderr = written.stderr.toLowerCase();
-      if (
-        stderr.includes("no such container") ||
-        stderr.includes("is not running")
-      ) {
-        return yield* gone;
-      }
       return yield* fail(
         `could not write the Deadline: ${written.stderr.trim()}`,
       );
@@ -117,6 +124,7 @@ export const dockerSandbox = <E>(
     container,
     read,
     writeDeadline,
+    exec,
     // One root `docker exec` per command: the command run's script pushes,
     // counts, and drops to `app` around it (ADR 0015).
     call: (argv, options) =>

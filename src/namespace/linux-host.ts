@@ -125,7 +125,7 @@ export const makeLinuxHost = (deps: {
     ref: SandboxRef,
   ) {
     const docker = deps.dockerFor(link);
-    const container = sandboxOn(link, ref).container;
+    const sandbox = sandboxOn(link, ref);
     // The marker doubles as this session's slot and as the candidate
     // password; the flock'd script reuses an open session's password when
     // one is set, otherwise stores the candidate it reads from stdin, and
@@ -135,7 +135,7 @@ export const makeLinuxHost = (deps: {
     const session = makeSandboxName(8);
     const startX11vnc = collectEvents(
       docker.execStream(
-        container,
+        sandbox.container,
         [
           "sh",
           "-c",
@@ -176,8 +176,8 @@ export const makeLinuxHost = (deps: {
       ),
     );
     yield* Effect.addFinalizer(() =>
-      docker
-        .execText(container, "app", [
+      sandbox
+        .exec("app", [
           "sh",
           "-c",
           'rm -f "/tmp/proofbox-live/$1"; if [ -z "$(ls -A /tmp/proofbox-live 2>/dev/null | grep -vxF .password | grep -vxF .lock)" ]; then rm -f /tmp/proofbox-live/.password ~/.vnc/passwd; pkill -x x11vnc; fi; true',
@@ -346,14 +346,13 @@ export const makeLinuxHost = (deps: {
       (yield* Effect.forkScoped(keepBase(link, baseTag, progress)));
     // The Base image must hide the host's workload token from user code:
     // neither the token file nor the link-local token service may answer.
-    const docker = deps.dockerFor(link);
-    const container = sandboxOn(link, ref).container;
+    const sandbox = sandboxOn(link, ref);
     yield* progress.step(
       "checking the Namespace token is out of reach",
       Effect.gen(function* () {
         // One call: exit 4 is the token service; any other failure,
         // exit 3 among them, counts as the token file.
-        const checked = yield* docker.execText(container, "app", [
+        const checked = yield* sandbox.exec("app", [
           "sh",
           "-c",
           "test ! -e /var/run/nsc/token.json || exit 3; if curl -s -m 3 -o /dev/null http://169.254.169.42/; then exit 4; fi",

@@ -1,6 +1,6 @@
 import { Command, CommandExecutor } from "@effect/platform";
 import type { PlatformError } from "@effect/platform/Error";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Data, Effect, Option, Schema, Stream } from "effect";
 import {
   captureCommand,
   collectEvents,
@@ -29,6 +29,18 @@ interface DockerInspection {
 }
 
 export type DockerError = ProviderError | ProviderUnavailableError;
+
+// Docker no longer has the container, or it stopped. The Docker Sandbox
+// turns it into SandboxGoneError, so it never reaches the Caller.
+export class ContainerGoneError extends Data.TaggedError("ContainerGoneError")<{
+  readonly container: string;
+}> {}
+
+// Another container holds the name. Create tries another name, or names the
+// clash in its message, so it never reaches the Caller.
+export class NameTakenError extends Data.TaggedError("NameTakenError")<{
+  readonly reason: string;
+}> {}
 
 // Where docker commands run: this machine, or a host over a link. `E` is
 // what the host itself can fail a text call with.
@@ -76,12 +88,12 @@ export interface DockerClient<E = never> {
   }) => Effect.Effect<void, DockerError | E>;
   readonly run: (
     args: ReadonlyArray<string>,
-  ) => Effect.Effect<DockerExecResult, DockerError | E>;
+  ) => Effect.Effect<void, DockerError | NameTakenError | E>;
   readonly execText: (
     container: string,
     user: string,
     argv: ReadonlyArray<string>,
-  ) => Effect.Effect<DockerExecResult, DockerError | E>;
+  ) => Effect.Effect<DockerExecResult, DockerError | ContainerGoneError | E>;
   // `user` is `app` unless a caller drops to it itself.
   readonly execStream: (
     container: string,
@@ -124,6 +136,11 @@ const isMissing = (result: { readonly stderr: string }) => {
   const stderr = result.stderr.toLowerCase();
   return stderr.includes("manifest unknown") || stderr.includes("not found");
 };
+
+const GONE = /no such container|no such object|is not running/i;
+
+// Docker's own words for a container that is not there or has stopped.
+export const containerGone = (stderr: string) => GONE.test(stderr);
 
 // The `docker` on this machine.
 export const localDockerHost = (
@@ -359,14 +376,33 @@ export const makeDockerClient = <E = never>(
     }
   });
 
-  const run = Effect.fn("DockerClient.run")((args: ReadonlyArray<string>) =>
-    capture(["run", "-d", ...args]),
-  );
+  const run = Effect.fn("DockerClient.run")(function* (
+    args: ReadonlyArray<string>,
+  ) {
+    const result = yield* capture(["run", "-d", ...args]);
+    if (result.exitCode === 0) {
+      return;
+    }
+    if (
+      result.stderr.includes("is already in use") ||
+      result.stderr.includes("Conflict")
+    ) {
+      return yield* new NameTakenError({ reason: result.stderr.trim() });
+    }
+    return yield* fail(`docker run failed: ${result.stderr.trim()}`);
+  });
 
-  const execText = Effect.fn("DockerClient.execText")(
-    (container: string, user: string, argv: ReadonlyArray<string>) =>
-      capture(["exec", "-u", user, container, ...argv]),
-  );
+  const execText = Effect.fn("DockerClient.execText")(function* (
+    container: string,
+    user: string,
+    argv: ReadonlyArray<string>,
+  ) {
+    const result = yield* capture(["exec", "-u", user, container, ...argv]);
+    if (result.exitCode !== 0 && containerGone(result.stderr)) {
+      return yield* new ContainerGoneError({ container });
+    }
+    return result;
+  });
 
   const execStream = (
     container: string,

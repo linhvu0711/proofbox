@@ -29,8 +29,12 @@ import {
 } from "../sandbox-labels.ts";
 import type { Size } from "../size.ts";
 import { ensureBaseImage, type ToolBundleFile } from "./base-image.ts";
-import type { DockerClient } from "./docker-client.ts";
-import { dockerSandbox, LINUX_CHECKS } from "./docker-sandbox.ts";
+import { type DockerClient, NameTakenError } from "./docker-client.ts";
+import {
+  type DockerSandbox,
+  dockerSandbox,
+  LINUX_CHECKS,
+} from "./docker-sandbox.ts";
 
 const DOCKER_BRAND: ProviderBrand = {
   provider: "docker",
@@ -56,34 +60,27 @@ const readOrGone = Effect.fn("dockerProvider.readOrGone")(function* <E>(
 
 // Tells the retry in waitForDesktop to check again; never reaches the
 // Caller.
-// Tells the name retry in createWork to try another name; never reaches
-// the Caller.
-class NameClashError extends Data.TaggedError("NameClashError") {}
-
 class DesktopNotUpError extends Data.TaggedError("DesktopNotUpError") {}
 
 const waitForDesktop = Effect.fn("dockerProvider.waitForDesktop")(function* <E>(
-  client: DockerClient<E>,
+  sandbox: DockerSandbox<E>,
   brand: ProviderBrand,
-  container: string,
 ) {
-  yield* client
-    .execText(container, "app", ["xdpyinfo", "-display", ":99"])
-    .pipe(
-      Effect.filterOrFail(
-        (result) => result.exitCode === 0,
-        () => new DesktopNotUpError(),
+  yield* sandbox.exec("app", ["xdpyinfo", "-display", ":99"]).pipe(
+    Effect.filterOrFail(
+      (result) => result.exitCode === 0,
+      () => new DesktopNotUpError(),
+    ),
+    Effect.retry({
+      schedule: Schedule.spaced(Duration.millis(200)).pipe(
+        Schedule.upTo(Duration.seconds(30)),
       ),
-      Effect.retry({
-        schedule: Schedule.spaced(Duration.millis(200)).pipe(
-          Schedule.upTo(Duration.seconds(30)),
-        ),
-        while: (error) => error instanceof DesktopNotUpError,
-      }),
-      Effect.catchTag("DesktopNotUpError", () =>
-        failFor(brand)("desktop did not start in 30 s"),
-      ),
-    );
+      while: (error) => error instanceof DesktopNotUpError,
+    }),
+    Effect.catchTag("DesktopNotUpError", () =>
+      failFor(brand)("desktop did not start in 30 s"),
+    ),
+  );
 });
 
 export interface DockerSandboxOptions<E> {
@@ -144,7 +141,7 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       ...(options.snapshot === undefined ? {} : { snapshot: options.snapshot }),
       ...(size === undefined ? {} : { size }),
     });
-    const result = yield* client.run([
+    yield* client.run([
       "--rm",
       "--init",
       "--name",
@@ -176,38 +173,33 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       ...(options.runArgs ?? []),
       tag,
     ]);
-    if (result.exitCode === 0) {
-      return { name: candidate, sandbox };
-    }
-    if (
-      req.name === undefined &&
-      (result.stderr.includes("is already in use") ||
-        result.stderr.includes("Conflict"))
-    ) {
-      return yield* new NameClashError();
-    }
-    return yield* fail(`docker run failed: ${result.stderr.trim()}`);
+    return { name: candidate, sandbox };
   });
   const { name, sandbox } = yield* tryName.pipe(
     Effect.retry({
-      while: (error) => error instanceof NameClashError,
+      while: (error) => error instanceof NameTakenError,
       times: req.name === undefined ? 4 : 0,
     }),
-    Effect.catchTag("NameClashError", () =>
-      fail("could not make a Sandbox name after 5 tries"),
+    // `E`, the client's own errors, is open here, so catchTag cannot narrow
+    // to NameTakenError.
+    Effect.catchIf(
+      (error): error is NameTakenError => error instanceof NameTakenError,
+      (error) =>
+        fail(
+          req.name === undefined
+            ? "could not make a Sandbox name after 5 tries"
+            : `docker run failed: ${error.reason}`,
+        ),
     ),
   );
   const container = sandbox.container;
   const sandboxId = brand.id(name);
   return yield* Effect.gen(function* () {
-    yield* waitForDesktop(client, brand, container);
+    yield* waitForDesktop(sandbox, brand);
     // The image could have been rebuilt or tampered with since the build;
     // re-check every Tool bundle hash inside the container.
     for (const file of bundle) {
-      const sum = yield* client.execText(container, "root", [
-        "sha256sum",
-        file.path,
-      ]);
+      const sum = yield* sandbox.exec("root", ["sha256sum", file.path]);
       if (
         sum.exitCode !== 0 ||
         sum.stdout.trim().split(/\s+/)[0] !== file.sha256
