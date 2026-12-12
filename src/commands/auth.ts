@@ -13,7 +13,6 @@ import { parseSpan, TOKEN_SPAN } from "../deadline.ts";
 import {
   BadTokenFlagError,
   causeText,
-  LoginExpiredError,
   LoginTimeoutError,
   localFailure,
   NoLoginNeededError,
@@ -21,19 +20,14 @@ import {
   NoRegionsError,
   NoTokenError,
   NoTokenMakingError,
-  NotLoggedInError,
   ProviderError,
   UnknownRegionError,
 } from "../errors.ts";
 import { formatTime } from "../format-time.ts";
 import { type LogoutFailure, logOut } from "../local-sandboxes.ts";
-import {
-  changeLogins,
-  readLogins,
-  type SavedLogin,
-} from "../login/logins-file.ts";
+import { changeLogins, type SavedLogin } from "../login/logins-file.ts";
 import { openBrowser } from "../login/open-browser.ts";
-import { findLogin } from "../login/provider-login.ts";
+import { findLogin, savedBrowserSession } from "../login/provider-login.ts";
 import { Progress } from "../progress.ts";
 import { loadProvider, Providers } from "../provider.ts";
 
@@ -213,17 +207,10 @@ export const makeRobotToken = Effect.fn("auth.makeRobotToken")(
     if (Duration.greaterThan(span, Duration.days(365))) {
       return yield* new BadTokenFlagError({ flag: "expires" });
     }
-    const logins = yield* readLogins;
-    const saved = logins[provider.name];
-    if (saved === undefined || saved.way !== "browser") {
-      return yield* new NotLoggedInError({ provider: provider.name });
-    }
+    const session = yield* savedBrowserSession(provider.name);
     const now = yield* Clock.currentTimeMillis;
-    if (saved.expiresAt.getTime() <= now) {
-      return yield* new LoginExpiredError({ provider: provider.name });
-    }
     const expiresAt = new Date(now + Duration.toMillis(span));
-    const token = yield* makeToken(saved.session, { name, expiresAt });
+    const token = yield* makeToken(session, { name, expiresAt });
     const output = yield* CliOutput;
     yield* output.out(`${Redacted.value(token)}\n`);
     yield* output.err(

@@ -126,3 +126,22 @@ export const loginFor = Effect.fn("providerLogin.loginFor")(function* (
   }
   return { token: saved.token, region: login.region };
 });
+
+// The browser session a command that acts as the person needs, such as
+// `auth token`. The env token never counts, since it cannot make tokens.
+export const savedBrowserSession = Effect.fn(
+  "providerLogin.savedBrowserSession",
+)(function* (provider: string) {
+  const found = yield* savedLoginOnly(findLogin(provider));
+  if (
+    Option.isNone(found) ||
+    found.value.source === "env" ||
+    found.value.saved.way !== "browser"
+  ) {
+    return yield* new NotLoggedInError({ provider });
+  }
+  if (found.value.state === "expired") {
+    return yield* new LoginExpiredError({ provider });
+  }
+  return found.value.saved.session;
+});
