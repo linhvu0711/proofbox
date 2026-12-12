@@ -932,6 +932,58 @@ describe("auth", () => {
     expect(result.exitCode).toBe(0);
   });
 
+  it("create with an env token and no HOME makes the Sandbox", async () => {
+    // Given
+    const env = makeEnv();
+    // When
+    const result = await runCli(
+      env,
+      ["create", "--os", "linux", "--provider", "fake"],
+      { unset: ["HOME"] },
+    );
+    // Then
+    expect(result.stdout).toMatch(/^fake:[a-z0-9]{6}\n$/);
+    expect(result.exitCode).toBe(0);
+  });
+
+  for (const { name, args, stdout } of [
+    {
+      name: "create with no HOME says it cannot read the saved logins",
+      args: ["create", "--os", "linux", "--provider", "fake"],
+      stdout: "",
+    },
+    {
+      name: "auth status with no HOME says it cannot read the saved logins",
+      args: ["auth", "status"],
+      stdout: "docker  no login needed\n",
+    },
+    {
+      name: "auth token with no HOME says it cannot read the saved logins",
+      args: ["auth", "token", "namespace", "--name", "ci", "--expires", "30d"],
+      stdout: "",
+    },
+    {
+      name: "auth logout with no HOME says it cannot read the saved logins",
+      args: ["auth", "logout", "fake"],
+      stdout: "",
+    },
+  ]) {
+    it(name, async () => {
+      // Given
+      const env = makeEnv();
+      // When
+      const result = await runCli(env, args, {
+        unset: ["HOME", "PROOFBOX_FAKE_TOKEN", "PROOFBOX_NAMESPACE_TOKEN"],
+      });
+      // Then
+      expect(result.stderr).toBe(
+        "HOME is not set, so proofbox cannot read the saved logins\n",
+      );
+      expect(result.stdout).toBe(stdout);
+      expect(result.exitCode).toBe(125);
+    });
+  }
+
   it("create with a token the Provider rejects makes no Sandbox", async () => {
     // Given
     const env = makeEnv();

@@ -3,7 +3,12 @@ import { dirname, join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { Config, Duration, Effect, Option, Schema } from "effect";
 import { CliOutput } from "../cli-output.ts";
-import { BadLoginsFileError, LoginsBusyError, notJson } from "../errors.ts";
+import {
+  BadLoginsFileError,
+  HomeNotSetError,
+  LoginsBusyError,
+  notJson,
+} from "../errors.ts";
 import { withFileLock } from "../file-lock.ts";
 import { readOptionalFile } from "../optional-file.ts";
 
@@ -34,8 +39,9 @@ export const LoginsFile = Schema.Record({
 });
 export type LoginsFile = typeof LoginsFile.Type;
 
-const loginsPath = Effect.map(Config.string("HOME"), (home) =>
-  join(home, ".config", "proofbox", "logins.json"),
+const loginsPath = Config.string("HOME").pipe(
+  Effect.catchTag("ConfigError", () => new HomeNotSetError()),
+  Effect.map((home) => join(home, ".config", "proofbox", "logins.json")),
 );
 
 // A missing file means no logins; anything unreadable is a bad one.

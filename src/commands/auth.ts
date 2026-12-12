@@ -213,12 +213,7 @@ export const makeRobotToken = Effect.fn("auth.makeRobotToken")(
     if (Duration.greaterThan(span, Duration.days(365))) {
       return yield* new BadTokenFlagError({ flag: "expires" });
     }
-    const logins = yield* readLogins.pipe(
-      Effect.catchTag(
-        "ConfigError",
-        () => new NotLoggedInError({ provider: provider.name }),
-      ),
-    );
+    const logins = yield* readLogins;
     const saved = logins[provider.name];
     if (saved === undefined || saved.way !== "browser") {
       return yield* new NotLoggedInError({ provider: provider.name });

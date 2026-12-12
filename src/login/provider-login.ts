@@ -40,10 +40,7 @@ export const loginFor = Effect.fn("providerLogin.loginFor")(function* (
     const region = yield* Effect.orDie(envRegion(provider));
     return { token: env.value, region };
   }
-  // HOME missing cannot give a saved login to read.
-  const logins = yield* readLogins.pipe(
-    Effect.catchTag("ConfigError", () => new NotLoggedInError({ provider })),
-  );
+  const logins = yield* readLogins;
   const saved = logins[provider];
   if (saved === undefined) {
     return yield* new NotLoggedInError({ provider });

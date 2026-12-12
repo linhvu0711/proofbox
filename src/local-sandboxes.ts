@@ -166,7 +166,7 @@ export const withCreateMark = Effect.fn("localSandboxes.withCreateMark")(
       }
       return yield* withLoginsLock(markCreate(provider.idPrefix)).pipe(
         Effect.map((path) => Option.some(path)),
-        Effect.catchTag("ConfigError", () =>
+        Effect.catchTag("HomeNotSetError", () =>
           Effect.succeed(Option.none<string>()),
         ),
       );

@@ -287,6 +287,14 @@ export class SetupNeedsWorkError extends Data.TaggedError(
   }
 }
 
+export class HomeNotSetError extends Data.TaggedError("HomeNotSetError")<
+  Record<never, never>
+> {
+  get message() {
+    return "HOME is not set, so proofbox cannot read the saved logins";
+  }
+}
+
 export class SetupScriptMissingError extends Data.TaggedError(
   "SetupScriptMissingError",
 )<{
