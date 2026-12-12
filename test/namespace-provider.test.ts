@@ -659,71 +659,71 @@ describe("Namespace Provider", () => {
       }).pipe(runtimeConfig("us:abc123def4567")),
   );
 
-  it.effect(
-    "extend writes the Deadline and starts nsc extend for the seconds left",
-    () =>
-      Effect.gen(function* () {
-        // Given
-        const commands = yield* Ref.make<ReadonlyArray<string>>([]);
-        const link: Link = {
-          ssh: [],
-          stream: () => Stream.empty,
-          run: (commandLine) =>
-            Ref.update(commands, (all) => [...all, commandLine]).pipe(
-              Effect.as({ exitCode: 0, stdout: "", stderr: "" }),
-            ),
-        };
-        const spawned = yield* Ref.make<
-          ReadonlyArray<readonly [string, string, ReadonlyArray<string>]>
-        >([]);
-        const { api } = yield* fakeNamespaceApi({ answers: hostAnswers });
-        const dockerFor = (sandbox: Link) =>
-          makeDockerClient(nodeExecutor, linkDockerHost(sandbox));
-        const openLink = () => Effect.succeed(link);
-        const provider = makeNamespaceProvider({
-          executor: nodeExecutor,
-          fs: nodeFs,
-          api,
-          login: Effect.die("unused"),
-          openLink,
-          forward: () => Effect.die("unused"),
-          spawnDetached: (provider, rel, args) =>
-            Ref.update(spawned, (all) => [
-              ...all,
-              [provider, rel, args] as const,
-            ]),
-          hosts: {
-            linux: makeLinuxHost({ api, fs: nodeFs, dockerFor }),
-            macos: unusedHost("macos"),
-          },
-        });
-        yield* TestClock.setTime(new Date("1970-01-01T00:10:00Z").getTime());
-        // When
-        yield* provider.extend(
-          { name: "abc123def4567", region: "us" },
-          new Date("1970-01-01T00:25:00Z"),
-        );
-        // Then
-        const seen = yield* Ref.get(commands);
-        expect(seen).toHaveLength(1);
-        expect(seen[0]).toContain(
-          "'docker' 'exec' '-u' 'root' 'proofbox-abc123'",
-        );
-        expect(seen[0]).toContain("900");
-        expect(yield* Ref.get(spawned)).toEqual([
-          [
-            "namespace",
-            "namespace/extend-main",
-            ["us", "abc123def4567", "900"],
-          ],
-          [
-            "namespace",
-            "namespace/extend-main",
-            ["us", "abc123def4567", "120"],
-          ],
-        ]);
-      }).pipe(runtimeConfig("us:abc123def4567")),
-  );
+  for (const [left, deadline, written, pushed] of [
+    ["15 min", "1970-01-01T00:25:00Z", "900", "900"],
+    ["1 min", "1970-01-01T00:11:00Z", "60", "120"],
+  ] as const) {
+    it.effect(
+      `extend writes the Deadline and starts one nsc extend for the seconds left, at least 120 s (${left} left)`,
+      () =>
+        Effect.gen(function* () {
+          // Given
+          const commands = yield* Ref.make<ReadonlyArray<string>>([]);
+          const link: Link = {
+            ssh: [],
+            stream: () => Stream.empty,
+            run: (commandLine) =>
+              Ref.update(commands, (all) => [...all, commandLine]).pipe(
+                Effect.as({ exitCode: 0, stdout: "", stderr: "" }),
+              ),
+          };
+          const spawned = yield* Ref.make<
+            ReadonlyArray<readonly [string, string, ReadonlyArray<string>]>
+          >([]);
+          const { api } = yield* fakeNamespaceApi({ answers: hostAnswers });
+          const dockerFor = (sandbox: Link) =>
+            makeDockerClient(nodeExecutor, linkDockerHost(sandbox));
+          const openLink = () => Effect.succeed(link);
+          const provider = makeNamespaceProvider({
+            executor: nodeExecutor,
+            fs: nodeFs,
+            api,
+            login: Effect.die("unused"),
+            openLink,
+            forward: () => Effect.die("unused"),
+            spawnDetached: (provider, rel, args) =>
+              Ref.update(spawned, (all) => [
+                ...all,
+                [provider, rel, args] as const,
+              ]),
+            hosts: {
+              linux: makeLinuxHost({ api, fs: nodeFs, dockerFor }),
+              macos: unusedHost("macos"),
+            },
+          });
+          yield* TestClock.setTime(new Date("1970-01-01T00:10:00Z").getTime());
+          // When
+          yield* provider.extend(
+            { name: "abc123def4567", region: "us" },
+            new Date(deadline),
+          );
+          // Then
+          const seen = yield* Ref.get(commands);
+          expect(seen).toHaveLength(1);
+          expect(seen[0]).toContain(
+            "'docker' 'exec' '-u' 'root' 'proofbox-abc123'",
+          );
+          expect(seen[0]).toContain(written);
+          expect(yield* Ref.get(spawned)).toEqual([
+            [
+              "namespace",
+              "namespace/extend-main",
+              ["us", "abc123def4567", pushed],
+            ],
+          ]);
+        }).pipe(runtimeConfig("us:abc123def4567")),
+    );
+  }
 
   it.effect(
     "a Linux Live view starts x11vnc in the container and forwards port 5900",

@@ -38,6 +38,7 @@ import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
 import type { Link, LinkOwner, OpenLink, SshForward } from "./ssh-link.ts";
 
 const PRUNE_AGE = Duration.minutes(10);
+const LINK_BUMP = Duration.seconds(120);
 
 export const makeNamespaceProvider = (deps: {
   readonly api: NamespaceApi;
@@ -107,23 +108,28 @@ export const makeNamespaceProvider = (deps: {
   });
 
   // Link bring-up can outlast a short host Deadline, so every open first
-  // bumps the host's own lifetime: detached for a CLI link, a fiber of the
-  // Keeper for its own.
+  // pushes the host's own lifetime by 120 s, or by its caller's push when
+  // that is longer: detached for a CLI link, a fiber of the Keeper for its
+  // own.
   const openLink = Effect.fn("NamespaceProvider.openLink")(function* (
     ref: SandboxRef,
     owner: LinkOwner["by"],
-    knownHost?: NamespaceHost,
+    options: {
+      readonly host?: NamespaceHost;
+      readonly push?: Duration.Duration;
+    } = {},
   ) {
-    const host = knownHost ?? (yield* hostOf(ref));
+    const host = options.host ?? (yield* hostOf(ref));
     const files = yield* filesOf(ref);
     yield* reachSshd(ref, files);
+    const push = Duration.max(options.push ?? LINK_BUMP, LINK_BUMP);
     if (owner === "keeper") {
-      yield* Effect.forkScoped(life.push(ref, Duration.seconds(120)));
+      yield* Effect.forkScoped(life.push(ref, push));
     } else {
       yield* deps.spawnDetached("namespace", "namespace/extend-main", [
         ref.region ?? "",
         ref.name,
-        "120",
+        String(Duration.toSeconds(push)),
       ]);
     }
     const linkOwner: LinkOwner =
@@ -148,17 +154,20 @@ export const makeNamespaceProvider = (deps: {
   const withCliLink = <A, E, R>(
     ref: SandboxRef,
     use: (link: Link) => Effect.Effect<A, E, R>,
-    host?: NamespaceHost,
+    options: {
+      readonly host?: NamespaceHost;
+      readonly push?: Duration.Duration;
+    } = {},
   ): Effect.Effect<A, ApiLoginError | ApiError | E, R> =>
     Effect.scoped(
       Effect.gen(function* () {
-        const link = yield* openLink(ref, "cli", host);
+        const link = yield* openLink(ref, "cli", options);
         return yield* use(link);
       }),
     );
 
   const getAs = (host: NamespaceHost, ref: SandboxRef) =>
-    withCliLink(ref, (link) => host.read(link, ref), host);
+    withCliLink(ref, (link) => host.read(link, ref), { host });
 
   const get = Effect.fn("NamespaceProvider.get")(function* (ref: SandboxRef) {
     return yield* getAs(yield* hostOf(ref), ref);
@@ -187,18 +196,13 @@ export const makeNamespaceProvider = (deps: {
     // record lands before the push so a link that is slow or dead cannot
     // leave the host living past the Sandbox's Deadline.
     yield* life.record(ref, deadline);
-    // The host side first and detached: the API call needs no link, and the
-    // link write below can spend a while in bring-up.
-    yield* deps.spawnDetached("namespace", "namespace/extend-main", [
-      ref.region ?? "",
-      ref.name,
-      String(seconds),
-    ]);
     const host = yield* hostOf(ref);
+    // The link open below pushes the host's own lifetime to the Deadline,
+    // or 120 s when that is longer, before its bring-up.
     const written = yield* withCliLink(
       ref,
       (link) => host.writeDeadline(link, ref, seconds),
-      host,
+      { host, push: Duration.seconds(seconds) },
     );
     yield* checkWritten(ref, written);
   });
@@ -467,7 +471,7 @@ export const makeNamespaceProvider = (deps: {
     ref: SandboxRef,
   ) {
     const host = yield* hostOf(ref);
-    const link = yield* openLink(ref, "cli", host);
+    const link = yield* openLink(ref, "cli", { host });
     // Reading the password changes nothing, so a cut-off read is a plain
     // link-lost error the Caller may try again.
     const password = yield* host.livePassword(link, ref).pipe(
