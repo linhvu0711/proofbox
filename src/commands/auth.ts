@@ -33,7 +33,7 @@ import {
   type SavedLogin,
 } from "../login/logins-file.ts";
 import { openBrowser } from "../login/open-browser.ts";
-import { envRegion, envToken, envTokenName } from "../login/provider-login.ts";
+import { findLogin } from "../login/provider-login.ts";
 import { Progress } from "../progress.ts";
 import { loadProvider, Providers } from "../provider.ts";
 
@@ -331,13 +331,11 @@ const okStatus = (
 export const showAuthStatus = Effect.fn("auth.showAuthStatus")(
   function* (options: { readonly json: boolean }) {
     const providers = yield* Providers;
-    const logins = yield* Effect.cached(Effect.either(readLogins));
     const output = yield* CliOutput;
-    const now = yield* Clock.currentTimeMillis;
     // The JSON needs every Provider first; a plain line goes out as soon
     // as its Provider is checked, so a later failure keeps it.
     const items: ReturnType<typeof statusJson>[] = [];
-    let unread: Effect.Effect.Error<typeof readLogins> | undefined;
+    let unread: Effect.Effect.Error<ReturnType<typeof findLogin>> | undefined;
     for (const entry of providers.values()) {
       const provider = yield* entry.load;
       const part = provider.login;
@@ -352,52 +350,46 @@ export const showAuthStatus = Effect.fn("auth.showAuthStatus")(
           regions === undefined
             ? undefined
             : Option.getOrElse(region, () => regions.fallback);
-        const env = yield* envToken(provider.name);
-        if (Option.isSome(env)) {
-          const name = envTokenName(provider.name);
-          const envRegionName = yield* envRegion(provider.name);
-          const region = regionOf(envRegionName);
-          status = yield* part.checkToken(env.value, envRegionName).pipe(
-            Effect.map((account) =>
-              okStatus({ from: "env", env: name }, region, {
-                account: account.account,
-                expiresAt: account.expiresAt,
-                token: env.value,
-              }),
-            ),
-            Effect.catchTag("TokenRejectedError", () =>
-              Effect.succeed<LoginStatus>({
-                login: "rejected",
-                from: "env",
-                env: name,
-              }),
-            ),
-          );
-        } else {
+        const found = yield* Effect.either(findLogin(provider.name));
+        if (Either.isLeft(found)) {
           // A logins file that cannot be read leaves out each line that
           // needs it, and fails the command once every Provider is checked.
-          const read = yield* logins;
-          if (Either.isLeft(read)) {
-            unread = read.left;
-            continue;
-          }
-          const saved = read.right[provider.name];
-          if (saved === undefined) {
-            status = { login: "none" };
-          } else if (
-            saved.expiresAt !== undefined &&
-            saved.expiresAt.getTime() <= now
-          ) {
+          unread = found.left;
+          continue;
+        }
+        if (Option.isNone(found.right)) {
+          status = { login: "none" };
+        } else {
+          const login = found.right.value;
+          if (login.source === "env") {
+            const region = regionOf(login.region);
+            status = yield* part.checkToken(login.token, login.region).pipe(
+              Effect.map((account) =>
+                okStatus({ from: "env", env: login.env }, region, {
+                  account: account.account,
+                  expiresAt: account.expiresAt,
+                  token: login.token,
+                }),
+              ),
+              Effect.catchTag("TokenRejectedError", () =>
+                Effect.succeed<LoginStatus>({
+                  login: "rejected",
+                  from: "env",
+                  env: login.env,
+                }),
+              ),
+            );
+          } else if (login.state === "expired") {
             status = {
               login: "expired",
               from: "saved",
-              expires: saved.expiresAt,
+              expires: login.expiresAt,
             };
           } else {
             status = okStatus(
               { from: "saved" },
-              regionOf(Option.fromNullable(saved.region)),
-              saved,
+              regionOf(login.region),
+              login.saved,
             );
           }
         }
