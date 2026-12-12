@@ -20,7 +20,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - Read the current time: `Clock.currentTimeMillis`.
 - Write a date as epoch seconds: `deadlineSeconds` from `src/deadline.ts`.
 - Cut text to a length: `Intl.Segmenter`.
-- Read an env file: `parseEnvLines` for a file a user wrote; `envBodyNames`, next to `envBody`, for a file proofbox wrote.
+- Read an env file: `parseEnvLines` from `src/env-file.ts` for a file a user wrote; `envBodyNames`, next to `envBody` there, for a file proofbox wrote.
 - Split a stream into lines: `Stream.splitLines`.
 - Read the exit code from a command's event stream: `collectEvents` in `src/command-events.ts`. Old way: own loops, `Chunk.findLast`, `.at(-1)`.
 - Parse command-line arguments: `@effect/cli` for the proofbox CLI; `process.argv` in the `-main.ts` entries and the `exec` fast path in `src/main.ts`.

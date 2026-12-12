@@ -7,6 +7,7 @@ import {
   parseSpan,
   withDeadlinePush,
 } from "../deadline.ts";
+import { checkEnvClash } from "../env-file.ts";
 import {
   causeText,
   isSystemError,
@@ -14,7 +15,6 @@ import {
   localFailure,
   MissingCapabilityError,
   platformReason,
-  SetupEnvClashError,
   SetupNeedsWorkError,
   SetupScriptMissingError,
   SizeNotOfferedError,
@@ -203,17 +203,14 @@ export const createSandbox = Effect.fn("create.createSandbox")(
       } else if (script !== undefined) {
         yield* runSetupScript(held, script);
       }
-      // A Secret must not hide a Setup env value (ADR 0023). The check runs
-      // before the Snapshot save, so a clash saves no Snapshot.
+      // The clash check runs before the Snapshot save, so a clash saves no
+      // Snapshot.
       if (secrets !== undefined && options.secretsFile !== undefined) {
-        const names = yield* setupEnvNames(held);
-        const clash = secrets.find((secret) => names.includes(secret.name));
-        if (clash !== undefined) {
-          return yield* new SetupEnvClashError({
-            name: clash.name,
-            path: options.secretsFile,
-          });
-        }
+        yield* checkEnvClash({
+          setupEnv: yield* setupEnvNames(held),
+          secrets,
+          secretsPath: options.secretsFile,
+        });
       }
       // The Snapshot is saved before the Secrets go in, so it holds none.
       // The Snapshot save goes through the Provider, not the Keeper, so it

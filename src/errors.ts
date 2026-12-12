@@ -355,6 +355,15 @@ export class SecretsFileUnreadableError extends Data.TaggedError(
   }
 }
 
+// A NAME=value line that does not parse. The caller names the file.
+export class EnvLineError extends Data.TaggedError("EnvLineError")<{
+  readonly line: number;
+}> {
+  get message() {
+    return `Line ${this.line} is not NAME=VALUE.`;
+  }
+}
+
 export class SecretsFileLineError extends Data.TaggedError(
   "SecretsFileLineError",
 )<{

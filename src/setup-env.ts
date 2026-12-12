@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { envBody, envBodyNames, parseEnvLines } from "./env-file.ts";
 import { SetupEnvLineError, UploadFailedError } from "./errors.ts";
 import type { HeldSandbox } from "./held-sandbox.ts";
 import {
@@ -6,7 +7,6 @@ import {
   type SandboxFiles,
   writeSandboxFile,
 } from "./sandbox-file.ts";
-import { envBody, envBodyNames, parseEnvLines } from "./secrets.ts";
 
 // The Setup script gets $PROOFBOX_ENV, an empty file it may add NAME=value
 // lines to, the way GitHub Actions gives a step $GITHUB_ENV.
@@ -35,8 +35,8 @@ export const keepSetupEnv = Effect.fn("setupEnv.keepSetupEnv")(function* (
       code: read.code,
     });
   }
-  const entries = yield* parseEnvLines("$PROOFBOX_ENV", read.text).pipe(
-    Effect.catchTag("SecretsFileLineError", (error) =>
+  const entries = yield* parseEnvLines(read.text).pipe(
+    Effect.catchTag("EnvLineError", (error) =>
       Effect.fail(new SetupEnvLineError({ line: error.line })),
     ),
   );
