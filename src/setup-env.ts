@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { envBody, envBodyNames, parseEnvLines } from "./env-file.ts";
-import { SetupEnvLineError, UploadFailedError } from "./errors.ts";
+import { SetupEnvLineError } from "./errors.ts";
 import type { HeldSandbox } from "./held-sandbox.ts";
 import {
   readSandboxFile,
@@ -27,32 +27,18 @@ export const withProofboxEnv = (
 export const keepSetupEnv = Effect.fn("setupEnv.keepSetupEnv")(function* (
   held: HeldSandbox,
 ) {
-  const read = yield* readSandboxFile(held.id, held.files.setupEnvRaw);
-  if (read.code !== 0) {
-    return yield* new UploadFailedError({
-      id: held.id,
-      command: "sh",
-      code: read.code,
-    });
-  }
-  const entries = yield* parseEnvLines(read.text).pipe(
+  const raw = yield* readSandboxFile(held.id, held.files.setupEnvRaw);
+  const entries = yield* parseEnvLines(raw).pipe(
     Effect.catchTag("EnvLineError", (error) =>
       Effect.fail(new SetupEnvLineError({ line: error.line })),
     ),
   );
-  const written = yield* writeSandboxFile(
+  yield* writeSandboxFile(
     held.id,
     held.files.setupEnv,
     new TextEncoder().encode(envBody(entries)),
     { executable: false },
   );
-  if (written !== 0) {
-    return yield* new UploadFailedError({
-      id: held.id,
-      command: "sh",
-      code: written,
-    });
-  }
 });
 
 // The names in the Setup env the Sandbox holds, from a Setup script that
@@ -60,13 +46,5 @@ export const keepSetupEnv = Effect.fn("setupEnv.keepSetupEnv")(function* (
 export const setupEnvNames = Effect.fn("setupEnv.setupEnvNames")(function* (
   held: HeldSandbox,
 ) {
-  const read = yield* readSandboxFile(held.id, held.files.setupEnv);
-  if (read.code !== 0) {
-    return yield* new UploadFailedError({
-      id: held.id,
-      command: "sh",
-      code: read.code,
-    });
-  }
-  return envBodyNames(read.text);
+  return envBodyNames(yield* readSandboxFile(held.id, held.files.setupEnv));
 });

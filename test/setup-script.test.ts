@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
@@ -7,7 +7,10 @@ import { Chunk, ConfigProvider, Effect, Ref } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { createSandbox } from "../src/commands/create.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
+import { holdSandbox } from "../src/held-sandbox.ts";
 import type { Provider } from "../src/provider.ts";
+import type { SandboxFiles } from "../src/sandbox-file.ts";
+import { runSetupScript } from "../src/setup-script.ts";
 import { cleanupEnvs, makeGitFolder, scopedTempDir } from "./support/cli.ts";
 import { testLayers } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
@@ -115,6 +118,66 @@ describe("Setup script", () => {
         }).pipe(onCountedFake(deletes));
         // Then
         expect(stderr).toBe(`b${"a".repeat(65_535)}\n`);
+      }).pipe(Effect.provide(NodeContext.layer)),
+  );
+
+  // Each row is a Sandbox state that makes one Setup script file fail: a
+  // folder where the file goes, or a Setup script that makes the file
+  // $PROOFBOX_ENV names unreadable. The fake keeps these files on local
+  // disk, and the suite runs with no root.
+  const fileFailures: ReadonlyArray<{
+    readonly file: string;
+    readonly action: "read" | "write";
+    readonly folderAt: keyof SandboxFiles | undefined;
+    readonly script: string;
+  }> = [
+    {
+      file: "setup",
+      action: "write",
+      folderAt: "setupScript",
+      script: "#!/bin/sh\necho ok\n",
+    },
+    {
+      file: "setup-env-raw",
+      action: "read",
+      folderAt: undefined,
+      script: '#!/bin/sh\nchmod 000 "$PROOFBOX_ENV"\n',
+    },
+    {
+      file: "setup-env",
+      action: "write",
+      folderAt: "setupEnv",
+      script: "#!/bin/sh\necho ok\n",
+    },
+  ];
+
+  it.scoped.each(fileFailures)(
+    "a failed Sandbox file read or write in the Setup script step fails with a Sandbox file error ($file)",
+    ({ file, action, folderAt, script }) =>
+      Effect.gen(function* () {
+        // Given: a Sandbox whose state makes one Setup script file fail
+        const error = yield* Effect.gen(function* () {
+          yield* createSandbox({ os: "linux", provider: "fake" });
+          const output = yield* CapturedOutput;
+          const id = Chunk.join(yield* Ref.get(output.out), "").trim();
+          const held = yield* holdSandbox(id);
+          if (folderAt !== undefined) {
+            yield* (yield* FileSystem.FileSystem).makeDirectory(
+              held.files[folderAt],
+              { recursive: true },
+            );
+          }
+          // When
+          return yield* Effect.flip(
+            runSetupScript(held, new TextEncoder().encode(script)),
+          );
+        }).pipe(onCountedFake(yield* Ref.make(0)));
+        // Then
+        expect({
+          tag: error._tag,
+          action: "action" in error ? error.action : "",
+          file: "path" in error ? basename(error.path) : "",
+        }).toEqual({ tag: "SandboxFileError", action, file });
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 });

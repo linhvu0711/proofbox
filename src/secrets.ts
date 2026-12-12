@@ -65,16 +65,17 @@ export const sendSecrets = Effect.fn("secrets.sendSecrets")(function* (
   const body = envBody(secrets);
   yield* progress.step(
     `sending ${secrets.length} ${secrets.length === 1 ? "Secret" : "Secrets"}`,
-    Effect.gen(function* () {
-      const code = yield* writeSandboxFile(
-        held.id,
-        held.files.secrets,
-        new TextEncoder().encode(body),
-        { executable: false },
-      );
-      if (code !== 0) {
-        return yield* new SecretsSendFailedError({ id: held.id, code });
-      }
-    }),
+    writeSandboxFile(
+      held.id,
+      held.files.secrets,
+      new TextEncoder().encode(body),
+      { executable: false },
+    ).pipe(
+      Effect.catchTag("SandboxFileError", (error) =>
+        Effect.fail(
+          new SecretsSendFailedError({ id: held.id, code: error.code }),
+        ),
+      ),
+    ),
   );
 });

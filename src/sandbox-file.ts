@@ -1,5 +1,7 @@
 import { posix } from "node:path";
 import { Effect, Stream } from "effect";
+import { collectEvents } from "./command-events.ts";
+import { SandboxFileError } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
 import type { Os, Provider } from "./provider.ts";
 
@@ -49,21 +51,19 @@ export const writeSandboxFile = Effect.fn("sandboxFile.writeSandboxFile")(
       ],
       { stdin: Stream.make(bytes) },
     );
-    let code = 0;
-    yield* written.pipe(
-      Stream.runForEach((event) =>
-        event._tag === "Exit"
-          ? Effect.sync(() => {
-              code = event.code;
-            })
-          : Effect.void,
-      ),
-    );
-    return code;
+    const { exitCode } = yield* collectEvents(written);
+    if (exitCode !== 0) {
+      return yield* new SandboxFileError({
+        id: rawId,
+        path,
+        action: "write",
+        code: exitCode,
+      });
+    }
   },
 );
 
-// A missing file reads as empty text with code 0.
+// A missing file reads as empty text.
 export const readSandboxFile = Effect.fn("sandboxFile.readSandboxFile")(
   function* (rawId: string, path: string) {
     const keeper = yield* KeeperClient;
@@ -74,27 +74,16 @@ export const readSandboxFile = Effect.fn("sandboxFile.readSandboxFile")(
       "sh",
       path,
     ]);
-    const decoder = new TextDecoder();
-    let text = "";
-    let code = 0;
-    yield* read.pipe(
-      Stream.runForEach((event) => {
-        switch (event._tag) {
-          case "Stdout":
-            return Effect.sync(() => {
-              text += decoder.decode(event.bytes, { stream: true });
-            });
-          case "Stderr":
-            return Effect.void;
-          case "Exit":
-            return Effect.sync(() => {
-              code = event.code;
-            });
-        }
-      }),
-    );
-    text += decoder.decode();
-    return { code, text };
+    const { exitCode, stdout } = yield* collectEvents(read);
+    if (exitCode !== 0) {
+      return yield* new SandboxFileError({
+        id: rawId,
+        path,
+        action: "read",
+        code: exitCode,
+      });
+    }
+    return stdout;
   },
 );
 

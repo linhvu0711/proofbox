@@ -168,6 +168,18 @@ export class UploadFailedError extends Data.TaggedError("UploadFailedError")<{
   }
 }
 
+// A proofbox file in a Sandbox could not be read or written.
+export class SandboxFileError extends Data.TaggedError("SandboxFileError")<{
+  readonly id: string;
+  readonly path: string;
+  readonly action: "read" | "write";
+  readonly code: number;
+}> {
+  get message() {
+    return `Could not ${this.action} ${this.path} in Sandbox ${this.id}: sh exited ${this.code}.`;
+  }
+}
+
 export class SecretsSendFailedError extends Data.TaggedError(
   "SecretsSendFailedError",
 )<{

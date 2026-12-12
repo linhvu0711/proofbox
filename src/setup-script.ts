@@ -1,6 +1,6 @@
 import { Data, Effect, Option, Ref, Stream } from "effect";
 import { CliOutput } from "./cli-output.ts";
-import { SetupScriptFailedError, UploadFailedError } from "./errors.ts";
+import { SetupScriptFailedError } from "./errors.ts";
 import type { HeldSandbox } from "./held-sandbox.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
 import { Progress } from "./progress.ts";
@@ -43,21 +43,9 @@ export const runSetupScript = Effect.fn("setupScript.runSetupScript")(
       .step(
         "running Setup script",
         Effect.gen(function* () {
-          const writeCode = yield* writeSandboxFile(
-            held.id,
-            setupPath,
-            script,
-            {
-              executable: true,
-            },
-          );
-          if (writeCode !== 0) {
-            return yield* new UploadFailedError({
-              id: held.id,
-              command: "sh",
-              code: writeCode,
-            });
-          }
+          yield* writeSandboxFile(held.id, setupPath, script, {
+            executable: true,
+          });
           const ran = yield* keeper.exec(
             held.id,
             withProofboxEnv(files, [setupPath]),
