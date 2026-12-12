@@ -341,19 +341,14 @@ export const makeLinuxHost = (deps: {
         fs: deps.fs,
         brand: brandFor(ref),
         imageTag: snapshotImage ?? baseTag,
+        snapshot: snapshotImage === undefined ? undefined : req.snapshot,
         registry: true,
         memoryReserveGb: MEMORY_RESERVE_GB,
         // Publish the VNC port for the Live view; the host has only a
         // private address, and the SSH gateway forwards onto that
         // address, so the publish must cover it — loopback binds are
         // unreachable.
-        runArgs: [
-          "-p",
-          "5900:5900",
-          ...(snapshotImage === undefined
-            ? []
-            : ["--label", `proofbox.snapshot=${req.snapshot}`]),
-        ],
+        runArgs: ["-p", "5900:5900"],
       },
       {
         os: req.os,

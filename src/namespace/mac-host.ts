@@ -4,7 +4,6 @@ import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 import type { ChecksShell } from "../command-checks.ts";
 import { collectEvents } from "../command-events.ts";
 import { deadlineSeconds, firstDeadline, parseDeadline } from "../deadline.ts";
-import { sandboxInfoFromLabels } from "../docker/docker-provider.ts";
 import { packagePath } from "../entry.ts";
 import {
   jsonReason,
@@ -18,8 +17,9 @@ import { runtimeDir } from "../keeper/paths.ts";
 import { Progress } from "../progress.ts";
 import { SandboxInfo, type SandboxRef } from "../provider.ts";
 import { makeSandboxName } from "../sandbox-id.ts";
+import { encodeLabels, sandboxInfoFromLabels } from "../sandbox-labels.ts";
 import { shellJoin } from "../shell.ts";
-import { formatSize, type Size } from "../size.ts";
+import type { Size } from "../size.ts";
 import { TOOL_BUNDLE } from "../tool-bundle.ts";
 import {
   brandFor,
@@ -78,8 +78,8 @@ const makeMacFolders = Effect.fn("macHost.makeMacFolders")((link: Link) =>
   ),
 );
 
-// The labels and the first Deadline, as the Docker Provider writes them for
-// a container, so `sandboxInfoFromLabels` reads both. Written last: until
+// The labels and the first Deadline. The labels go through the Sandbox
+// labels module, as a container's do, so `sandboxInfoFromLabels` reads both. Written last: until
 // they exist, `get` finds no Sandbox, so no command reaches a Mac that
 // still has its workload token. The Deadline counts from now, as create's
 // keepalive has held the host up through a prepare of any length.
@@ -96,14 +96,16 @@ const writeMacState = Effect.fn("macHost.writeMacState")(function* (
       maxLifeAt: req.maxLifeAt,
     }),
   );
-  const labels = JSON.stringify({
-    "proofbox.name": req.ref.name,
-    "proofbox.os": "macos",
-    "proofbox.created-at": createdAt.toISOString(),
-    "proofbox.idle-seconds": String(Duration.toSeconds(req.idle)),
-    "proofbox.max-life-at": req.maxLifeAt.toISOString(),
-    "proofbox.size": formatSize(req.size),
-  });
+  const labels = JSON.stringify(
+    yield* encodeLabels(brandFor(req.ref), {
+      name: req.ref.name,
+      os: "macos",
+      createdAt,
+      idleSeconds: Duration.toSeconds(req.idle),
+      maxLifeAt: req.maxLifeAt,
+      size: req.size,
+    }),
+  );
   yield* step(
     link,
     "saving the Sandbox state",

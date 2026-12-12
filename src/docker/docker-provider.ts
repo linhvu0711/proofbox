@@ -16,21 +16,26 @@ import {
   parseDeadline,
 } from "../deadline.ts";
 import {
-  causeText,
   ProviderError,
   SandboxGoneError,
   ToolBundleHashError,
 } from "../errors.ts";
 import { Progress } from "../progress.ts";
-import {
-  type ExecOptions,
+import type {
+  ExecOptions,
   Os,
-  type Provider,
+  Provider,
   SandboxInfo,
-  type SandboxRef,
+  SandboxRef,
 } from "../provider.ts";
 import { MadeSandboxName, makeSandboxName } from "../sandbox-id.ts";
-import { formatSize, parseSize, type Size } from "../size.ts";
+import {
+  encodeLabels,
+  labelsOwnedBy,
+  type ProviderBrand,
+  sandboxInfoFromLabels,
+} from "../sandbox-labels.ts";
+import type { Size } from "../size.ts";
 import { LINUX_TOOL_BUNDLE } from "../tool-bundle.ts";
 import {
   BASE_IMAGE_DIR,
@@ -42,25 +47,6 @@ import {
   toolBundleForArch,
 } from "./base-image.ts";
 import type { DockerClient } from "./docker-client.ts";
-
-const Labels = Schema.Struct({
-  "proofbox.name": Schema.String,
-  "proofbox.os": Os,
-  "proofbox.created-at": Schema.Date,
-  "proofbox.idle-seconds": Schema.NumberFromString.pipe(
-    Schema.int(),
-    Schema.positive(),
-  ),
-  "proofbox.max-life-at": Schema.Date,
-  "proofbox.base-version": Schema.optional(Schema.String),
-  "proofbox.snapshot": Schema.optional(Schema.String),
-  "proofbox.size": Schema.optional(Schema.String),
-});
-
-export interface ProviderBrand {
-  readonly provider: string;
-  readonly id: (name: string) => string;
-}
 
 // The checks around a command in a Linux container, run as root: the
 // Deadline file `get` reads, the cgroup's OOM-kill count, and the command
@@ -76,51 +62,6 @@ const DOCKER_BRAND: ProviderBrand = {
   provider: "docker",
   id: (name) => `docker:${name}`,
 };
-
-// Labels and the Deadline file are the whole persisted state; both the
-// local Docker Provider and the Namespace Provider build SandboxInfo the
-// same way from them.
-export const sandboxInfoFromLabels = Effect.fn(
-  "dockerProvider.sandboxInfoFromLabels",
-)(function* (
-  brand: ProviderBrand,
-  name: string,
-  rawLabels: unknown,
-  deadline: Date,
-  region?: string,
-) {
-  const fail = (reason: string) =>
-    new ProviderError({ provider: brand.provider, reason });
-  const gone = new SandboxGoneError({ id: brand.id(name) });
-  const ownedBy = yield* Schema.decodeUnknown(
-    Schema.Struct({ "proofbox.name": Schema.String }),
-  )(rawLabels).pipe(Effect.option);
-  if (Option.isNone(ownedBy) || ownedBy.value["proofbox.name"] !== name) {
-    return yield* gone;
-  }
-  const labels = yield* Schema.decodeUnknown(Labels)(rawLabels).pipe(
-    Effect.mapError((error) => fail(causeText(error))),
-  );
-  const sizeLabel = labels["proofbox.size"];
-  const size =
-    sizeLabel === undefined
-      ? undefined
-      : yield* parseSize(sizeLabel).pipe(
-          Effect.mapError((error) => fail(causeText(error))),
-        );
-  return new SandboxInfo({
-    name,
-    region,
-    os: labels["proofbox.os"],
-    createdAt: labels["proofbox.created-at"],
-    idleSeconds: labels["proofbox.idle-seconds"],
-    deadline,
-    maxLifeAt: labels["proofbox.max-life-at"],
-    base: labels["proofbox.base-version"],
-    snapshot: labels["proofbox.snapshot"],
-    size,
-  });
-});
 
 const containerOf = (name: string) => `proofbox-${name}`;
 
@@ -254,6 +195,8 @@ export interface DockerSandboxOptions<E> {
   readonly fs: FileSystem.FileSystem;
   readonly brand: ProviderBrand;
   readonly imageTag?: string | undefined;
+  // The Fingerprint of the Snapshot `imageTag` holds.
+  readonly snapshot?: string | undefined;
   readonly runArgs?: ReadonlyArray<string>;
   readonly registry?: boolean;
   readonly memoryReserveGb?: number;
@@ -294,6 +237,16 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
   });
   const tryName = Effect.gen(function* () {
     const candidate = req.name ?? makeSandboxName();
+    const labels = yield* encodeLabels(brand, {
+      name: candidate,
+      os: req.os,
+      createdAt,
+      idleSeconds: Duration.toSeconds(req.idle),
+      maxLifeAt,
+      base: version,
+      ...(options.snapshot === undefined ? {} : { snapshot: options.snapshot }),
+      ...(size === undefined ? {} : { size }),
+    });
     const result = yield* client.run([
       "--rm",
       "--init",
@@ -305,18 +258,10 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       "512m",
       "--tmpfs",
       "/run/proofbox/secrets:mode=0700,uid=1000,gid=1000,size=1m",
-      "--label",
-      `proofbox.name=${candidate}`,
-      "--label",
-      `proofbox.os=${req.os}`,
-      "--label",
-      `proofbox.created-at=${createdAt.toISOString()}`,
-      "--label",
-      `proofbox.idle-seconds=${Duration.toSeconds(req.idle)}`,
-      "--label",
-      `proofbox.max-life-at=${maxLifeAt.toISOString()}`,
-      "--label",
-      `proofbox.base-version=${version}`,
+      ...Object.entries(labels).flatMap(([key, value]) => [
+        "--label",
+        `${key}=${value}`,
+      ]),
       ...(size === undefined
         ? []
         : [
@@ -326,8 +271,6 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
             `${size.ramGb - (options.memoryReserveGb ?? 0)}g`,
             "--memory-swap",
             `${size.ramGb - (options.memoryReserveGb ?? 0)}g`,
-            "--label",
-            `proofbox.size=${formatSize(size)}`,
           ]),
       "--env",
       `PROOFBOX_DEADLINE=${deadlineSeconds(first)}`,
@@ -479,10 +422,7 @@ export const makeDockerProvider = (options: {
     if (Option.isNone(found)) {
       return "gone" as const;
     }
-    const ownedBy = yield* Schema.decodeUnknown(
-      Schema.Struct({ "proofbox.name": Schema.String }),
-    )(found.value.labels).pipe(Effect.option);
-    if (Option.isNone(ownedBy) || ownedBy.value["proofbox.name"] !== name) {
+    if (!labelsOwnedBy(found.value.labels, name)) {
       return "gone" as const;
     }
     yield* client.remove(containerOf(name));
