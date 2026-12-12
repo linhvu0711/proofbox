@@ -9,11 +9,7 @@ import {
   Stream,
 } from "effect";
 import { collectEvents } from "../command-events.ts";
-import {
-  BASE_IMAGE_DIR,
-  baseImageTag,
-  baseImageVersion,
-} from "../docker/base-image.ts";
+import { baseImage } from "../docker/base-image.ts";
 import type { DockerClient } from "../docker/docker-client.ts";
 import {
   createDockerSandbox,
@@ -30,7 +26,6 @@ import {
 import { Progress } from "../progress.ts";
 import { SandboxInfo, type SandboxRef } from "../provider.ts";
 import { makeSandboxName } from "../sandbox-id.ts";
-import { LINUX_TOOL_BUNDLE } from "../tool-bundle.ts";
 import type { NamespaceApi } from "./namespace-api.ts";
 import {
   brandFor,
@@ -315,11 +310,10 @@ export const makeLinuxHost = (deps: {
       "reading the Namespace tenant",
       readTenant(link),
     );
-    const version = yield* baseImageVersion(
-      BASE_IMAGE_DIR,
-      LINUX_TOOL_BUNDLE,
-    ).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs));
-    const baseTag = `nscr.io/${registry}/${baseImageTag(version)}`;
+    const base = yield* baseImage().pipe(
+      Effect.provideService(FileSystem.FileSystem, deps.fs),
+    );
+    const baseTag = `nscr.io/${registry}/${base.tag}`;
     const snapshotImage =
       req.snapshot === undefined
         ? undefined
@@ -452,7 +446,8 @@ export const makeLinuxHost = (deps: {
     machine: { arch: "amd64", selectors: [] },
     prepare,
     folders: { state: "/var/lib/proofbox", secrets: "/run/proofbox/secrets" },
-    baseVersion: baseImageVersion(BASE_IMAGE_DIR, LINUX_TOOL_BUNDLE).pipe(
+    baseVersion: baseImage().pipe(
+      Effect.map((base) => base.version),
       Effect.provideService(FileSystem.FileSystem, deps.fs),
     ),
     saveSnapshot,

@@ -36,16 +36,7 @@ import {
   sandboxInfoFromLabels,
 } from "../sandbox-labels.ts";
 import type { Size } from "../size.ts";
-import { LINUX_TOOL_BUNDLE } from "../tool-bundle.ts";
-import {
-  BASE_IMAGE_DIR,
-  baseImageTag,
-  baseImageVersion,
-  ensureBaseImage,
-  type ToolBundleFile,
-  toolBundleArgs,
-  toolBundleForArch,
-} from "./base-image.ts";
+import { ensureBaseImage, type ToolBundleFile } from "./base-image.ts";
 import type { DockerClient } from "./docker-client.ts";
 
 // The checks around a command in a Linux container, run as root: the
@@ -342,29 +333,14 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
 export const createDockerSandbox = Effect.fn(
   "dockerProvider.createDockerSandbox",
 )(function* <E>(options: DockerSandboxOptions<E>, req: DockerSandboxRequest) {
-  const { client } = options;
-  // Prove the daemon answers before anything is made — and before the
-  // progress line prints, so a dead daemon reports only the error.
-  const arch = yield* client.serverArch;
-  const version = yield* baseImageVersion(
-    BASE_IMAGE_DIR,
-    LINUX_TOOL_BUNDLE,
-  ).pipe(Effect.provideService(FileSystem.FileSystem, options.fs));
-  const bundle = yield* toolBundleForArch(arch);
-  const tag = options.imageTag ?? baseImageTag(version);
-  yield* ensureBaseImage(
-    client,
-    {
-      dir: BASE_IMAGE_DIR,
-      tag,
-      buildArgs: { BASE_VERSION: version, ...toolBundleArgs(bundle) },
-    },
-    { registry: options.registry },
-  );
+  const image = yield* ensureBaseImage(options.client, {
+    tag: options.imageTag,
+    registry: options.registry === true,
+  }).pipe(Effect.provideService(FileSystem.FileSystem, options.fs));
   const progress = yield* Progress;
   return yield* progress.step(
     "creating docker Sandbox",
-    createWork(options, req, { version, tag, bundle }),
+    createWork(options, req, image),
   );
 });
 

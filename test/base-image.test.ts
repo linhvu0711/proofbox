@@ -2,15 +2,35 @@ import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Chunk, Duration, Effect, Fiber, Layer, Ref, TestClock } from "effect";
+import {
+  Chunk,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Ref,
+  Stream,
+  TestClock,
+} from "effect";
 import { describe, expect } from "vitest";
-import { baseImageVersion, ensureBaseImage } from "../src/docker/base-image.ts";
-import type { DockerClient, DockerError } from "../src/docker/docker-client.ts";
-import { ProviderError } from "../src/errors.ts";
+import {
+  baseImage,
+  baseImageVersion,
+  ensureBaseImage,
+} from "../src/docker/base-image.ts";
+import {
+  type DockerClient,
+  type DockerError,
+  type DockerHost,
+  makeDockerClient,
+} from "../src/docker/docker-client.ts";
+import { ProviderError, ProviderUnavailableError } from "../src/errors.ts";
 import { Progress } from "../src/progress.ts";
 import { LINUX_TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import { scopedTempDir } from "./support/cli.ts";
 import { unusedDockerClient } from "./support/docker-clients.ts";
+import { nodeExecutor } from "./support/executor.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
 
 const stubClient = (
@@ -18,6 +38,7 @@ const stubClient = (
   build: Effect.Effect<void, DockerError>,
 ): DockerClient => ({
   ...unusedDockerClient,
+  serverArch: Effect.succeed("amd64"),
   imageExists: () => Effect.succeed(imageExists),
   pull: () => Effect.succeed("missing" as const),
   push: () => Effect.void,
@@ -77,13 +98,20 @@ describe("Base image", () => {
   it.effect("a slow Base image build prints progress on stderr", () =>
     Effect.gen(function* () {
       // Given: no cached image and a build that takes 40 seconds
+      const building = yield* Deferred.make<void>();
       const fiber = yield* Effect.fork(
-        ensureBaseImage(stubClient(false, Effect.sleep(Duration.seconds(40))), {
-          dir: "/unused",
-          tag: "proofbox-base-linux:test",
-          buildArgs: {},
-        }),
+        ensureBaseImage(
+          stubClient(
+            false,
+            Deferred.succeed(building, undefined).pipe(
+              Effect.zipRight(Effect.sleep(Duration.seconds(40))),
+            ),
+          ),
+          { tag: "proofbox-base-linux:test", registry: false },
+        ),
       );
+      // The build starts only after the Base image files are read.
+      yield* Deferred.await(building);
       // When
       yield* TestClock.adjust(Duration.seconds(40));
       yield* Fiber.join(fiber);
@@ -96,6 +124,7 @@ describe("Base image", () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
+          NodeContext.layer,
           testOutput,
           Progress.Default.pipe(Layer.provide(testOutput)),
         ),
@@ -106,18 +135,23 @@ describe("Base image", () => {
   it.effect("a slow Base image pull prints progress on stderr", () =>
     Effect.gen(function* () {
       // Given: no cached image and a registry pull that takes 20 seconds
+      const pulling = yield* Deferred.make<void>();
       const client: DockerClient = {
         ...stubClient(false, Effect.void),
         pull: () =>
-          Effect.sleep(Duration.seconds(20)).pipe(Effect.as("pulled" as const)),
+          Deferred.succeed(pulling, undefined).pipe(
+            Effect.zipRight(Effect.sleep(Duration.seconds(20))),
+            Effect.as("pulled" as const),
+          ),
       };
       const fiber = yield* Effect.fork(
-        ensureBaseImage(
-          client,
-          { dir: "/unused", tag: "proofbox-base-linux:test", buildArgs: {} },
-          { registry: true },
-        ),
+        ensureBaseImage(client, {
+          tag: "proofbox-base-linux:test",
+          registry: true,
+        }),
       );
+      // The pull starts only after the Base image files are read.
+      yield* Deferred.await(pulling);
       // When
       yield* TestClock.adjust(Duration.seconds(20));
       yield* Fiber.join(fiber);
@@ -130,6 +164,7 @@ describe("Base image", () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
+          NodeContext.layer,
           testOutput,
           Progress.Default.pipe(Layer.provide(testOutput)),
         ),
@@ -155,11 +190,10 @@ describe("Base image", () => {
           ),
       };
       // When
-      yield* ensureBaseImage(
-        client,
-        { dir: "/unused", tag: "proofbox-base-linux:test", buildArgs: {} },
-        { registry: true },
-      );
+      yield* ensureBaseImage(client, {
+        tag: "proofbox-base-linux:test",
+        registry: true,
+      });
       // Then
       const output = yield* CapturedOutput;
       const err = Chunk.join(yield* Ref.get(output.err), "");
@@ -170,6 +204,7 @@ describe("Base image", () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
+          NodeContext.layer,
           testOutput,
           Progress.Default.pipe(Layer.provide(testOutput)),
         ),
@@ -183,9 +218,8 @@ describe("Base image", () => {
       const client = stubClient(true, Effect.die("should not build"));
       // When
       yield* ensureBaseImage(client, {
-        dir: "/unused",
         tag: "proofbox-base-linux:test",
-        buildArgs: {},
+        registry: false,
       });
       // Then: nothing printed
       const output = yield* CapturedOutput;
@@ -194,10 +228,74 @@ describe("Base image", () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
+          NodeContext.layer,
           testOutput,
           Progress.Default.pipe(Layer.provide(testOutput)),
         ),
       ),
     ),
+  );
+
+  it.scopedLive(
+    "a Base image with no tag builds the tag baseImage gives, from the Linux Tool bundle",
+    () =>
+      Effect.gen(function* () {
+        // Given: an amd64 Docker with no Base image, whose builds read their
+        // whole input and keep their argv
+        const builds = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>(
+          [],
+        );
+        const host: DockerHost = {
+          provider: "docker",
+          run: (argv) =>
+            Effect.succeed(
+              argv[0] === "version"
+                ? { exitCode: 0, stdout: "amd64\n", stderr: "" }
+                : {
+                    exitCode: 1,
+                    stdout: "",
+                    stderr:
+                      "Error response from daemon: No such image: proofbox-base-linux:x\n",
+                  },
+            ),
+          stream: (argv, options) =>
+            Stream.unwrap(
+              Ref.update(builds, (all) => [...all, argv]).pipe(
+                Effect.zipRight(
+                  options?.stdin === undefined
+                    ? Effect.void
+                    : Stream.runDrain(options.stdin),
+                ),
+                Effect.as(Stream.make({ _tag: "Exit" as const, code: 0 })),
+              ),
+            ),
+          unavailable: new ProviderUnavailableError({
+            provider: "docker",
+            reason: "not used",
+          }),
+        };
+        const client = makeDockerClient(nodeExecutor, host);
+        // When
+        yield* ensureBaseImage(client, { registry: false });
+        // Then
+        const [build = []] = yield* Ref.get(builds);
+        expect({
+          start: build.slice(0, 4),
+          ffmpeg: build.includes(
+            "FFMPEG_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n9.0.2-17-g2a571b6068-linux64-gpl-9.0.tar.xz",
+          ),
+        }).toEqual({
+          start: ["build", "--progress=plain", "-t", (yield* baseImage()).tag],
+          ffmpeg: true,
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeContext.layer,
+            testOutput,
+            Progress.Default.pipe(Layer.provide(testOutput)),
+          ),
+        ),
+      ),
   );
 });
