@@ -491,6 +491,9 @@ describe("upload", () => {
       expect(
         existsSync(join(env.root, name, "state", "work-hashes.json")),
       ).toBe(false);
+      expect(
+        result.stderr.endsWith(" Run upload again; it sends every file.\n"),
+      ).toBe(true);
     } finally {
       chmodSync(home, 0o700);
     }

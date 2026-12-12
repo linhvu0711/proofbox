@@ -11,9 +11,9 @@ import { checkEnvClash } from "../env-file.ts";
 import {
   causeText,
   isSystemError,
-  keptSandbox,
   localFailure,
   MissingCapabilityError,
+  NextStepError,
   platformReason,
   SetupNeedsWorkError,
   SetupScriptMissingError,
@@ -191,9 +191,9 @@ export const createSandbox = Effect.fn("create.createSandbox")(
           ),
         ),
       );
-    // A failed upload or Setup script must not leave the made Sandbox
-    // behind: this deletes it when a step fails with an error, and says so
-    // when the delete fails too.
+    // A failed step must not leave the made Sandbox behind: this deletes
+    // it, says so when the delete fails too, and adds to the step's error
+    // whether the Sandbox was deleted.
     yield* Effect.gen(function* () {
       if (work !== undefined) {
         yield* sendWorkFolder(held, work);
@@ -255,7 +255,12 @@ export const createSandbox = Effect.fn("create.createSandbox")(
           // A stop that fails needs no word: the Keeper's gone-watch ends
           // it once the Sandbox goes.
           yield* Effect.ignore(keeper.stop(id));
-          return yield* Effect.fail(deleted ? error : keptSandbox(error));
+          return yield* new NextStepError({
+            error,
+            next: deleted
+              ? "This Sandbox was deleted; fix it and create again."
+              : "This Sandbox was not deleted; fix it and create again.",
+          });
         }),
       ),
     );

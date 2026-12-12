@@ -66,6 +66,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
   A throw becomes a defect, and `catchTag`, `catchAll`, and `Effect.option` do not see it.
 - A Promise that can reject runs in `Effect.tryPromise`, never in `Effect.promise`. (effect-creating)
   `Effect.promise` turns a rejection into a defect.
+- A step's error says only what failed. The command that ran the step adds what to do next by wrapping the error in `NextStepError` from `src/errors.ts`.
 
 ## Logging and output
 

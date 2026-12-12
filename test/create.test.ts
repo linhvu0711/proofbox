@@ -366,7 +366,7 @@ describe("create", () => {
     expect(result.stderr).toBe(
       "proofbox: creating fake Sandbox\nproofbox: starting Keeper\nproofbox: uploading Work folder\nproofbox: sent 4 files, removed 0 files\nproofbox: running Setup script\n" +
         lines +
-        "Setup script failed with exit code 3; its last 50 lines are above. Fix the script and create again. This Sandbox was deleted.\n",
+        "Setup script failed with exit code 3; its last 50 lines are above. This Sandbox was deleted; fix it and create again.\n",
     );
     expect(existsSync(env.root) ? readdirSync(env.root) : []).toEqual([]);
   });
@@ -403,21 +403,21 @@ describe("create", () => {
       script: "#!/bin/sh\nexit 3\n",
       secrets: undefined,
       line: () =>
-        "Setup script failed with exit code 3; its last 50 lines are above. Fix the script and create again.",
+        "Setup script failed with exit code 3; its last 50 lines are above. This Sandbox was not deleted; fix it and create again.",
     },
     {
       step: "Setup env line",
       script: '#!/bin/sh\necho nope >> "$PROOFBOX_ENV"\n',
       secrets: undefined,
       line: () =>
-        "$PROOFBOX_ENV line 1 is not NAME=VALUE; fix the Setup script and create again.",
+        "$PROOFBOX_ENV line 1 is not NAME=VALUE. This Sandbox was not deleted; fix it and create again.",
     },
     {
       step: "Setup env clash",
       script: '#!/bin/sh\necho API_KEY=from-setup-41c >> "$PROOFBOX_ENV"\n',
       secrets: "API_KEY=tok-5f2a9c\n",
       line: (path: string) =>
-        `API_KEY is in both the Setup env and the Secrets file ${path}; remove it from one and create again.`,
+        `API_KEY is in both the Setup env and the Secrets file ${path}. This Sandbox was not deleted; fix it and create again.`,
     },
   ])(
     "a failing create step whose Sandbox cannot be deleted says how to delete it ($step)",
@@ -512,7 +512,7 @@ describe("create", () => {
     expect(result.stderr.replace(/ {2}\d+(m \d+)?s\n/g, "  <t>\n")).toBe(
       "✔ creating fake Sandbox  <t>\n✔ starting Keeper  <t>\n✔ uploading Work folder  <t>\n  sent 4 files, removed 0 files\n✘ running Setup script\n" +
         lines +
-        "✘ Setup script failed with exit code 3; its last 50 lines are above. Fix the script and create again. This Sandbox was deleted.\n",
+        "✘ Setup script failed with exit code 3; its last 50 lines are above. This Sandbox was deleted; fix it and create again.\n",
     );
     expect(result.exitCode).toBe(125);
   });

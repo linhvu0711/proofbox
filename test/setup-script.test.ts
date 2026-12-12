@@ -50,22 +50,34 @@ const onCountedFake =
 describe("Setup script", () => {
   afterEach(cleanupEnvs);
 
-  it.scoped(
-    "a failed Setup script prints its lines and deletes the Sandbox once",
-    () =>
+  it.scoped.each([
+    {
+      name: "exit 3",
+      script: "#!/bin/sh\necho one\necho two\nexit 3\n",
+      error:
+        "Setup script failed with exit code 3; its last 50 lines are above. This Sandbox was deleted; fix it and create again.",
+      stderr: "one\ntwo\n",
+    },
+    {
+      name: "unreadable Setup env",
+      script: '#!/bin/sh\nchmod 000 "$PROOFBOX_ENV"\n',
+      error:
+        "Could not read <state>/setup-env-raw in Sandbox <id>: sh exited 1. This Sandbox was deleted; fix it and create again.",
+      stderr: "",
+    },
+  ])(
+    "a failed Setup script step prints its lines and deletes the Sandbox once ($name)",
+    ({ script: content, error, stderr }) =>
       Effect.gen(function* () {
         // Given: a fake Provider that counts deletes, a Work folder, and a
-        // Setup script that prints two lines, then exits 3
+        // Setup script that fails its step
         const deletes = yield* Ref.make(0);
         const work = makeGitFolder({ committed: { "a.txt": "a\n" } });
         const script = join(
           yield* scopedTempDir("proofbox-setup-"),
           "setup.sh",
         );
-        yield* (yield* FileSystem.FileSystem).writeFileString(
-          script,
-          "#!/bin/sh\necho one\necho two\nexit 3\n",
-        );
+        yield* (yield* FileSystem.FileSystem).writeFileString(script, content);
         // When
         const result = yield* Effect.gen(function* () {
           const error = yield* createSandbox({
@@ -76,14 +88,17 @@ describe("Setup script", () => {
           }).pipe(Effect.flip);
           const output = yield* CapturedOutput;
           return {
-            error: { tag: error._tag, code: "code" in error ? error.code : -1 },
+            error: error.message.replace(
+              / \/\S+\/(\S+) in Sandbox \S+:/,
+              " <state>/$1 in Sandbox <id>:",
+            ),
             stderr: Chunk.join(yield* Ref.get(output.err), ""),
           };
         }).pipe(onCountedFake(deletes));
         // Then
         expect({ ...result, deletes: yield* Ref.get(deletes) }).toEqual({
-          error: { tag: "SetupScriptFailedError", code: 3 },
-          stderr: "one\ntwo\n",
+          error,
+          stderr,
           deletes: 1,
         });
       }).pipe(Effect.provide(NodeContext.layer)),
