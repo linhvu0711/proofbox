@@ -21,6 +21,7 @@ import {
 } from "../errors.ts";
 import { fingerprint } from "../fingerprint.ts";
 import { formatClock } from "../format-time.ts";
+import { heldSandbox } from "../held-sandbox.ts";
 import { KeeperClient } from "../keeper/keeper-client.ts";
 import { withCreateMark } from "../local-sandboxes.ts";
 import { Progress } from "../progress.ts";
@@ -32,7 +33,6 @@ import {
   type SandboxRef,
 } from "../provider.ts";
 import { providerForOs } from "../provider-config.ts";
-import { sandboxFiles } from "../sandbox-file.ts";
 import { formatSandboxId } from "../sandbox-id.ts";
 import { readSecretsFile, sendSecrets } from "../secrets.ts";
 import { setupEnvNames } from "../setup-env.ts";
@@ -179,11 +179,8 @@ export const createSandbox = Effect.fn("create.createSandbox")(
     // script's work in it.
     const reused = fp !== undefined && info.snapshot === fp;
     const output = yield* CliOutput;
-    const id = formatSandboxId({
-      provider: provider.idPrefix,
-      region: info.region,
-      name: info.name,
-    });
+    const held = heldSandbox(provider, info);
+    const id = held.id;
     const progress = yield* Progress;
     yield* progress
       .step("starting Keeper", keeper.start(id))
@@ -199,20 +196,17 @@ export const createSandbox = Effect.fn("create.createSandbox")(
     // when the delete fails too.
     yield* Effect.gen(function* () {
       if (work !== undefined) {
-        yield* sendWorkFolder(id, work);
+        yield* sendWorkFolder(held, work);
       }
       if (reused) {
         yield* progress.note(`Snapshot reused, Fingerprint ${fp}`);
       } else if (script !== undefined) {
-        yield* runSetupScript(id, script);
+        yield* runSetupScript(held, script);
       }
       // A Secret must not hide a Setup env value (ADR 0023). The check runs
       // before the Snapshot save, so a clash saves no Snapshot.
       if (secrets !== undefined && options.secretsFile !== undefined) {
-        const names = yield* setupEnvNames(
-          id,
-          sandboxFiles(provider, info.name, options.os),
-        );
+        const names = yield* setupEnvNames(held);
         const clash = secrets.find((secret) => names.includes(secret.name));
         if (clash !== undefined) {
           return yield* new SetupEnvClashError({
@@ -246,7 +240,7 @@ export const createSandbox = Effect.fn("create.createSandbox")(
           );
       }
       if (secrets !== undefined) {
-        yield* sendSecrets(id, secrets);
+        yield* sendSecrets(held, secrets);
       }
     }).pipe(
       Effect.catchAll((error) =>

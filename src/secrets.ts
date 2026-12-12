@@ -8,10 +8,9 @@ import {
   SecretsFileUnreadableError,
   SecretsSendFailedError,
 } from "./errors.ts";
+import type { HeldSandbox } from "./held-sandbox.ts";
 import { Progress } from "./progress.ts";
-import { Providers } from "./provider.ts";
-import { sandboxFiles, writeSandboxFile } from "./sandbox-file.ts";
-import { resolveSandboxId } from "./sandbox-id.ts";
+import { writeSandboxFile } from "./sandbox-file.ts";
 import { shellJoin } from "./shell.ts";
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -134,26 +133,22 @@ export const envBodyNames = (text: string): ReadonlyArray<string> =>
   });
 
 export const sendSecrets = Effect.fn("secrets.sendSecrets")(function* (
-  rawId: string,
+  held: HeldSandbox,
   secrets: ReadonlyArray<Secret>,
 ) {
-  const providers = yield* Providers;
-  const id = yield* resolveSandboxId(rawId, providers);
-  const provider = id.provider;
-  const info = yield* provider.get(id);
   const progress = yield* Progress;
   const body = envBody(secrets);
   yield* progress.step(
     `sending ${secrets.length} ${secrets.length === 1 ? "Secret" : "Secrets"}`,
     Effect.gen(function* () {
       const code = yield* writeSandboxFile(
-        rawId,
-        sandboxFiles(provider, id.name, info.os).secrets,
+        held.id,
+        held.files.secrets,
         new TextEncoder().encode(body),
         { executable: false },
       );
       if (code !== 0) {
-        return yield* new SecretsSendFailedError({ id: rawId, code });
+        return yield* new SecretsSendFailedError({ id: held.id, code });
       }
     }),
   );

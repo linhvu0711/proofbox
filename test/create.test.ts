@@ -866,6 +866,8 @@ describe("create", () => {
 });
 
 describe("create hints", () => {
+  afterEach(cleanupEnvs);
+
   // Runs the effect on a fake Provider that counts its `get` calls, the
   // call the end-time hint makes, in `calls`; its own temp root and runtime
   // dir, gone with the effect, and no FORCE_COLOR.
@@ -896,16 +898,28 @@ describe("create hints", () => {
         );
       }).pipe(Effect.scoped);
 
-  effectIt.scoped(
-    "without a terminal create asks the Provider nothing for its hints",
-    () =>
+  effectIt.scoped.each([
+    { name: "plain", options: () => ({}) },
+    {
+      name: "Work folder, Setup script and Secrets",
+      options: () => ({
+        work: workFixture(),
+        setup: setupScript("#!/bin/sh\nexit 0\n"),
+        secretsFile: secretsFile("API_KEY=tok-5f2a9c\n"),
+      }),
+    },
+  ])(
+    "without a terminal create asks the Provider nothing after it makes the Sandbox ($name)",
+    ({ options }) =>
       Effect.gen(function* () {
         // Given: a fake Provider that counts its get calls; no terminal
         const calls = yield* Ref.make(0);
         // When
-        yield* createSandbox({ os: "linux", provider: "fake" }).pipe(
-          onCountedFake(calls),
-        );
+        yield* createSandbox({
+          os: "linux",
+          provider: "fake",
+          ...options(),
+        }).pipe(onCountedFake(calls));
         // Then
         expect(yield* Ref.get(calls)).toBe(0);
       }),

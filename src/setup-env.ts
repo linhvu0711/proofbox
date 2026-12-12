@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { SetupEnvLineError, UploadFailedError } from "./errors.ts";
+import type { HeldSandbox } from "./held-sandbox.ts";
 import {
   readSandboxFile,
   type SandboxFiles,
@@ -24,13 +25,12 @@ export const withProofboxEnv = (
 // Reads what the Setup script wrote once, checks it with the Secrets file
 // rules, and keeps a quoted copy that every exec loads (ADR 0023).
 export const keepSetupEnv = Effect.fn("setupEnv.keepSetupEnv")(function* (
-  rawId: string,
-  files: Pick<SandboxFiles, "setupEnvRaw" | "setupEnv">,
+  held: HeldSandbox,
 ) {
-  const read = yield* readSandboxFile(rawId, files.setupEnvRaw);
+  const read = yield* readSandboxFile(held.id, held.files.setupEnvRaw);
   if (read.code !== 0) {
     return yield* new UploadFailedError({
-      id: rawId,
+      id: held.id,
       command: "sh",
       code: read.code,
     });
@@ -41,14 +41,14 @@ export const keepSetupEnv = Effect.fn("setupEnv.keepSetupEnv")(function* (
     ),
   );
   const written = yield* writeSandboxFile(
-    rawId,
-    files.setupEnv,
+    held.id,
+    held.files.setupEnv,
     new TextEncoder().encode(envBody(entries)),
     { executable: false },
   );
   if (written !== 0) {
     return yield* new UploadFailedError({
-      id: rawId,
+      id: held.id,
       command: "sh",
       code: written,
     });
@@ -58,13 +58,12 @@ export const keepSetupEnv = Effect.fn("setupEnv.keepSetupEnv")(function* (
 // The names in the Setup env the Sandbox holds, from a Setup script that
 // just ran or from a reused Snapshot; none when it has no Setup env.
 export const setupEnvNames = Effect.fn("setupEnv.setupEnvNames")(function* (
-  rawId: string,
-  files: Pick<SandboxFiles, "setupEnv">,
+  held: HeldSandbox,
 ) {
-  const read = yield* readSandboxFile(rawId, files.setupEnv);
+  const read = yield* readSandboxFile(held.id, held.files.setupEnv);
   if (read.code !== 0) {
     return yield* new UploadFailedError({
-      id: rawId,
+      id: held.id,
       command: "sh",
       code: read.code,
     });

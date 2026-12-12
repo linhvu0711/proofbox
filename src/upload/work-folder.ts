@@ -9,12 +9,11 @@ import {
   WorkFolderTooBigError,
 } from "../errors.ts";
 import { withFileLock } from "../file-lock.ts";
+import type { HeldSandbox } from "../held-sandbox.ts";
 import { KeeperClient } from "../keeper/keeper-client.ts";
 import { runtimeDir } from "../keeper/paths.ts";
 import { Progress } from "../progress.ts";
-import { Providers } from "../provider.ts";
-import { sandboxFiles } from "../sandbox-file.ts";
-import { fileStem, resolveSandboxId } from "../sandbox-id.ts";
+import { fileStem } from "../sandbox-id.ts";
 import { diffHashList, HashList, toHashList } from "./hash-list.ts";
 import { packFiles } from "./pack.ts";
 import { listWorkFiles, type WorkFile } from "./work-files.ts";
@@ -114,23 +113,22 @@ const runInSandbox = Effect.fn("workFolder.runInSandbox")(function* (
 });
 
 export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
-  rawId: string,
+  held: HeldSandbox,
   work: WorkFolder,
 ) {
-  const providers = yield* Providers;
-  const id = yield* resolveSandboxId(rawId, providers);
-  const provider = id.provider;
   const progress = yield* Progress;
   const keeper = yield* KeeperClient;
-  const info = yield* provider.get(id);
-  const listPath = sandboxFiles(provider, id.name, info.os).hashList;
+  const listPath = held.files.hashList;
   const diff = yield* progress.step(
     "uploading Work folder",
     withUploadLock(
-      id.prefix,
-      fileStem(id),
+      held.provider.idPrefix,
+      fileStem({ name: held.info.name, region: held.info.region }),
       Effect.gen(function* () {
-        const old = yield* runInSandbox(keeper, rawId, ["cat", listPath]).pipe(
+        const old = yield* runInSandbox(keeper, held.id, [
+          "cat",
+          listPath,
+        ]).pipe(
           Effect.flatMap((raw) =>
             Schema.decodeUnknown(Schema.parseJson(HashList))(raw),
           ),
@@ -146,13 +144,13 @@ export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
           [...diff.send, ...diff.remove].some((path) => pathOutsideWork(path))
         ) {
           return yield* new ProviderError({
-            provider: id.provider.name,
+            provider: held.provider.name,
             reason:
               "a Work file path is absolute or escapes the Work folder; delete the hash list in the state dir to reset",
           });
         }
         if (diff.send.length !== 0 || diff.remove.length !== 0) {
-          yield* runInSandbox(keeper, rawId, ["rm", "-f", listPath]);
+          yield* runInSandbox(keeper, held.id, ["rm", "-f", listPath]);
         }
         // A symlinked ancestor carries a remove or an extract outside the
         // Work folder; drop any the Sandbox holds before touching paths
@@ -167,7 +165,7 @@ export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
         if (ancestors.size !== 0) {
           const cleared = yield* runInSandbox(
             keeper,
-            rawId,
+            held.id,
             [
               "xargs",
               "-0",
@@ -204,7 +202,7 @@ export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
         if (diff.remove.length !== 0) {
           yield* runInSandbox(
             keeper,
-            rawId,
+            held.id,
             ["xargs", "-0", "rm", "-rf", "--"],
             Stream.make(new TextEncoder().encode(diff.remove.join("\0"))),
           );
@@ -213,9 +211,9 @@ export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
           const executor = yield* CommandExecutor.CommandExecutor;
           yield* runInSandbox(
             keeper,
-            rawId,
+            held.id,
             ["tar", "-x", "-f", "-"],
-            packFiles(work.folder, rawId, diff.send, work.limit).pipe(
+            packFiles(work.folder, held.id, diff.send, work.limit).pipe(
               Stream.provideService(CommandExecutor.CommandExecutor, executor),
             ),
           );
@@ -232,7 +230,7 @@ export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
               Effect.mapError(
                 (error) =>
                   new ProviderError({
-                    provider: id.provider.name,
+                    provider: held.provider.name,
                     reason: causeText(error),
                   }),
               ),
@@ -240,7 +238,7 @@ export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
           );
           yield* runInSandbox(
             keeper,
-            rawId,
+            held.id,
             ["sh", "-c", 'cat > "$1.tmp" && mv "$1.tmp" "$1"', "sh", listPath],
             Stream.make(list),
           );

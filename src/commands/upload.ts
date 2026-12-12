@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { holdSandbox } from "../held-sandbox.ts";
 import { MAX_SIZE_DEFAULT } from "../upload/max-size.ts";
 import { readWorkFolder, sendWorkFolder } from "../upload/work-folder.ts";
 
@@ -12,7 +13,8 @@ export const uploadWorkFolder = Effect.fn("upload.uploadWorkFolder")(
       args.folder,
       args.maxSize ?? MAX_SIZE_DEFAULT,
     );
-    yield* sendWorkFolder(args.id, work);
+    const held = yield* holdSandbox(args.id);
+    yield* sendWorkFolder(held, work);
   },
   Effect.scoped,
 );
