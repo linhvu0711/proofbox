@@ -1,8 +1,8 @@
 import { Effect } from "effect";
-import type { Transport } from "../../src/command-checks.ts";
+import { callerArgv, type Transport } from "../../src/command-checks.ts";
 import { makeFakeProvider } from "../../src/fake/fake-provider.ts";
 import type { Provider } from "../../src/provider.ts";
-import { commandOf, withCall } from "./connection.ts";
+import { withCall } from "./connection.ts";
 import { nodeFs } from "./node-fs.ts";
 
 // A fake Sandbox that reports itself as a Mac with a desktop, whose exec
@@ -21,7 +21,7 @@ export const fakeMac = (root: string, answer: Transport["call"]): Provider => {
     connect: (sandbox) =>
       Effect.map(base.connect(sandbox), (connection) =>
         withCall(connection, (argv, options) =>
-          answer(commandOf(argv), options),
+          answer(callerArgv(argv), options),
         ),
       ),
   };

@@ -2,11 +2,16 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { ActionLogLine } from "../src/recording-helper.ts";
-import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
-import { removeContainers, sandboxUptime } from "./support/docker.ts";
+import {
+  cleanupEnvs,
+  makeEnv,
+  makeSandbox,
+  runCli,
+  sandboxUptime,
+} from "./support/cli.ts";
 import { startFlicker } from "./support/noise.ts";
 import {
-  dockerSandboxes,
+  recordingSandbox,
   recordOn,
   recordStop,
   rightClickCentre,
@@ -16,14 +21,7 @@ import {
 import { readXev, startXev } from "./support/xev.ts";
 
 describe("Marks and Still parts in the Proof video", () => {
-  const containers: string[] = [];
-
-  afterEach(async () => {
-    await removeContainers(containers);
-    await cleanupEnvs();
-  });
-
-  const { create, recordingSandbox } = dockerSandboxes(containers);
+  afterEach(cleanupEnvs);
 
   it("mark cuts a Step label over 60 characters to its first 60 and warns", async () => {
     // Given
@@ -180,7 +178,7 @@ describe("Marks and Still parts in the Proof video", () => {
   it("record stop warns about a Wait mark that found no Still part", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const flicker = await startFlicker(env, id);
     expect(flicker.exitCode).toBe(0);
     const dir = await recordOn(env, id);
@@ -318,7 +316,7 @@ describe("Marks and Still parts in the Proof video", () => {
   it("click --mark with no Recording is refused and does not click", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     await startXev(env, id);
     // When
     const result = await runCli(env, [
@@ -380,7 +378,7 @@ describe("Marks and Still parts in the Proof video", () => {
   it("mark with no Recording is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     // When
     const result = await runCli(env, ["mark", id, "step 1"]);
     // Then
@@ -393,7 +391,7 @@ describe("Marks and Still parts in the Proof video", () => {
   it("mark --wait with no Recording is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     // When
     const result = await runCli(env, ["mark", id, "waiting", "--wait"]);
     // Then

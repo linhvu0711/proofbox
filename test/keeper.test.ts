@@ -30,6 +30,7 @@ import {
 } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { CliOutput } from "../src/cli-output.ts";
+import { callerArgv } from "../src/command-checks.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
 import {
   LinkDroppedError,
@@ -56,7 +57,7 @@ import {
   runCli,
   trackTempDir,
 } from "./support/cli.ts";
-import { commandOf, withCall } from "./support/connection.ts";
+import { withCall } from "./support/connection.ts";
 import { keeperClientLayers, startKeeper } from "./support/keeper.ts";
 import { CapturedOutput } from "./support/output.ts";
 import { fakeSandbox, providerEntry } from "./support/providers.ts";
@@ -165,7 +166,7 @@ const countedSandbox = (
       connect: (ref) =>
         Effect.map(fake.connect(ref), (connection) => ({
           ...withCall(connection, (argv, options) =>
-            commandOf(argv).includes(nap)
+            callerArgv(argv).includes(nap)
               ? connection.transport
                   .call(argv, options)
                   .pipe(

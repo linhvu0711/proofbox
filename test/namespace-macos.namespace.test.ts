@@ -15,8 +15,8 @@ import {
   trackTempDir,
 } from "./support/cli.ts";
 import {
+  markEvents,
   openEventsPage,
-  readEvents,
   readHeldModifiers,
 } from "./support/events.ts";
 import {
@@ -412,7 +412,7 @@ describe("Namespace macOS Provider", () => {
 
     it("click glides at human pace and lands on the point", async () => {
       // Given: the events page open
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       const started = performance.now();
       // When
       const result = await runCli(env, ["click", id, "640", "400"]);
@@ -420,7 +420,7 @@ describe("Namespace macOS Provider", () => {
       const elapsed = performance.now() - started;
       expect(result.exitCode).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(1100);
-      const events = (await readEvents(env, id)).slice(before);
+      const events = await eventsSince();
       expect(events).toContainEqual({
         type: "mousedown",
         x: 640,
@@ -439,29 +439,29 @@ describe("Namespace macOS Provider", () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
       await runCli(env, ["key", id, "cmd+a"]);
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const result = await runCli(env, ["type", id, "hello mac"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const inputs = (await readEvents(env, id))
-        .slice(before)
-        .filter((event) => event.type === "input");
+      const inputs = (await eventsSince()).filter(
+        (event) => event.type === "input",
+      );
       expect(inputs.at(-1)).toEqual({ type: "input", value: "hello mac" });
     });
 
     it("type after a cmd combo enters the text", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       await runCli(env, ["key", id, "cmd+a"]);
       const result = await runCli(env, ["type", id, "after"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const inputs = (await readEvents(env, id))
-        .slice(before)
-        .filter((event) => event.type === "input");
+      const inputs = (await eventsSince()).filter(
+        (event) => event.type === "input",
+      );
       expect(inputs.at(-1)).toEqual({ type: "input", value: "after" });
     });
 
@@ -482,14 +482,14 @@ describe("Namespace macOS Provider", () => {
     it("key sends a combo and a named key", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const combo = await runCli(env, ["key", id, "ctrl+a"]);
       const named = await runCli(env, ["key", id, "Return"]);
       // Then
       expect(combo.exitCode).toBe(0);
       expect(named.exitCode).toBe(0);
-      const events = (await readEvents(env, id)).slice(before);
+      const events = await eventsSince();
       expect(events).toContainEqual({
         type: "keydown",
         key: "a",
@@ -507,12 +507,12 @@ describe("Namespace macOS Provider", () => {
     it("key sends xdotool punctuation names", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const result = await runCli(env, ["key", id, "ctrl+equal comma"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = (await readEvents(env, id)).slice(before);
+      const events = await eventsSince();
       expect(events).toContainEqual({
         type: "keydown",
         key: "=",
@@ -530,16 +530,16 @@ describe("Namespace macOS Provider", () => {
     it("key sends a lone modifier and a shifted symbol", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const result = await runCli(env, ["key", id, "shift ctrl+plus"]);
       // Then
       expect(result.exitCode).toBe(0);
       // Chrome on a Mac names Control+Shift+Equal "=", as a real keyboard
       // does, so the Shift keydown inside the combo is what shows "plus".
-      const keydowns = (await readEvents(env, id))
-        .slice(before)
-        .filter((event) => event.type === "keydown");
+      const keydowns = (await eventsSince()).filter(
+        (event) => event.type === "keydown",
+      );
       expect(keydowns.slice(-4)).toEqual([
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
         { type: "keydown", key: "Control", ctrl: true, meta: false },
@@ -566,14 +566,14 @@ describe("Namespace macOS Provider", () => {
     it("key presses both sides of a left and right modifier chord", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const result = await runCli(env, ["key", id, "Shift_L+Shift_R+a"]);
       // Then
       expect(result.exitCode).toBe(0);
-      const keydowns = (await readEvents(env, id))
-        .slice(before)
-        .filter((event) => event.type === "keydown");
+      const keydowns = (await eventsSince()).filter(
+        (event) => event.type === "keydown",
+      );
       expect(keydowns.slice(-3)).toEqual([
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
         { type: "keydown", key: "Shift", ctrl: false, meta: false },
@@ -585,7 +585,7 @@ describe("Namespace macOS Provider", () => {
     it("key sends every US shifted-symbol name", async () => {
       // Given: the input focused
       await runCli(env, ["click", id, "640", "400", "--pace", "fast"]);
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const result = await runCli(env, [
         "key",
@@ -594,7 +594,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = (await readEvents(env, id)).slice(before);
+      const events = await eventsSince();
       for (const key of '+!@#$%^&*()_:"<>?{}|~') {
         expect(events).toContainEqual({
           type: "keydown",
@@ -640,21 +640,21 @@ describe("Namespace macOS Provider", () => {
 
     it("scroll sends wheel steps down and up", async () => {
       // Given: the events page open
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const down = await runCli(env, ["scroll", id, "640", "400", "down", "3"]);
       const up = await runCli(env, ["scroll", id, "640", "400", "up", "3"]);
       // Then
       expect(down.exitCode).toBe(0);
       expect(up.exitCode).toBe(0);
-      const events = (await readEvents(env, id)).slice(before);
+      const events = await eventsSince();
       expect(events).toContainEqual({ type: "wheel", dir: "down" });
       expect(events).toContainEqual({ type: "wheel", dir: "up" });
     });
 
     it("drag presses at the start and releases at the end", async () => {
       // Given: the events page open
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const result = await runCli(env, [
         "drag",
@@ -666,7 +666,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = (await readEvents(env, id)).slice(before);
+      const events = await eventsSince();
       expect(events).toContainEqual({
         type: "mousedown",
         x: 200,
@@ -696,7 +696,7 @@ describe("Namespace macOS Provider", () => {
       if (at === undefined) {
         throw new Error("no marker in the screenshot");
       }
-      const before = (await readEvents(env, id)).length;
+      const eventsSince = await markEvents(env, id);
       // When
       const result = await runCli(env, [
         "click",
@@ -708,7 +708,7 @@ describe("Namespace macOS Provider", () => {
       ]);
       // Then
       expect(result.exitCode).toBe(0);
-      const events = (await readEvents(env, id)).slice(before);
+      const events = await eventsSince();
       expect(events).toContainEqual({ type: "marker" });
     });
   });

@@ -13,6 +13,7 @@ import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Chunk, ConfigProvider, Effect, Layer, Ref, Stream } from "effect";
 import { afterEach, describe, expect } from "vitest";
+import { callerArgv } from "../src/command-checks.ts";
 import { createSandbox } from "../src/commands/create.ts";
 import { readWorkFolder, sendWorkFolder } from "../src/commands/upload.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
@@ -36,7 +37,7 @@ import {
   runCli,
   uploadFolder,
 } from "./support/cli.ts";
-import { commandOf, withCall } from "./support/connection.ts";
+import { withCall } from "./support/connection.ts";
 import { noProgress } from "./support/layers.ts";
 import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput, testOutput } from "./support/output.ts";
@@ -656,7 +657,7 @@ describe("upload", () => {
           connect: (sandbox) =>
             Effect.map(base.connect(sandbox), (connection) =>
               withCall(connection, (argv) => {
-                const [program, path] = commandOf(argv);
+                const [program, path] = callerArgv(argv);
                 return program === "cat" &&
                   path?.endsWith("work-hashes.json") === true
                   ? Stream.fail(

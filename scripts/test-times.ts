@@ -1,16 +1,10 @@
 import { execFileSync } from "node:child_process";
-import {
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Schema } from "effect";
-import { TIMES_FILE } from "./test-shard.ts";
+import { writeTimes } from "./times-list.ts";
 
 // Rebuilds test/times.json from the JSON reports the two CI test shards
 // upload: `pnpm test:times <run id>`.
@@ -24,6 +18,8 @@ const VitestReport = Schema.Struct({
     }),
   ),
 });
+
+const root = fileURLToPath(new URL("../", import.meta.url));
 
 const runId = process.argv[2];
 if (runId === undefined) {
@@ -44,18 +40,11 @@ try {
       readFileSync(join(folder, artifact, "test-times.json"), "utf8"),
     );
     for (const result of report.testResults) {
-      // The report holds the runner's absolute path; the list keys a file by
-      // its path from the repo root, as the sequencer does.
-      const file = result.name.slice(result.name.indexOf("/test/") + 1);
-      times[file] = Math.round(result.endTime - result.startTime);
+      times[result.name] = Math.round(result.endTime - result.startTime);
     }
   }
-  const sorted = Object.fromEntries(
-    Object.entries(times).sort(([a], [b]) => a.localeCompare(b)),
-  );
-  writeFileSync(`${TIMES_FILE}.tmp`, `${JSON.stringify(sorted, null, 2)}\n`);
-  renameSync(`${TIMES_FILE}.tmp`, TIMES_FILE);
-  console.log(`wrote ${Object.keys(sorted).length} files to ${TIMES_FILE}`);
+  const path = writeTimes(root, times);
+  console.log(`wrote ${Object.keys(times).length} files to ${path}`);
 } finally {
   rmSync(folder, { recursive: true, force: true });
 }

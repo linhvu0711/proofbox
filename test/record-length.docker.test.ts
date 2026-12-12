@@ -2,23 +2,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupEnvs, runCli } from "./support/cli.ts";
-import { removeContainers } from "./support/docker.ts";
 import {
-  dockerSandboxes,
   probeVideo,
+  recordingSandbox,
   recordStop,
   wait,
 } from "./support/recording.ts";
 
 describe("Proof video length", () => {
-  const containers: string[] = [];
-
-  afterEach(async () => {
-    await removeContainers(containers);
-    await cleanupEnvs();
-  });
-
-  const { recordingSandbox } = dockerSandboxes(containers);
+  afterEach(cleanupEnvs);
 
   // Needs up to 7 min: a 3-minute Recording, then a build whose limit grows
   // by the Recording length (src/commands/record.ts, buildLimit).

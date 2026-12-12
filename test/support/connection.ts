@@ -9,7 +9,3 @@ export const withCall = (
   ...connection,
   transport: { ...connection.transport, call },
 });
-
-// The command a transport call carries: the command run puts it after
-// `sh -c <script> sh <idle> <left>`.
-export const commandOf = (argv: ReadonlyArray<string>) => argv.slice(6);

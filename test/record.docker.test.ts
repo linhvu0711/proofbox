@@ -2,12 +2,17 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupEnvs, makeEnv, runCli, trackTempDir } from "./support/cli.ts";
-import { removeContainers } from "./support/docker.ts";
+import {
+  cleanupEnvs,
+  makeEnv,
+  makeSandbox,
+  runCli,
+  trackTempDir,
+} from "./support/cli.ts";
 import { startNoise } from "./support/noise.ts";
 import {
-  dockerSandboxes,
   probeVideo,
+  recordingSandbox,
   recordOn,
   recordStop,
   rightClickCentre,
@@ -16,14 +21,7 @@ import {
 } from "./support/recording.ts";
 
 describe("Recording and the Proof video", () => {
-  const containers: string[] = [];
-
-  afterEach(async () => {
-    await removeContainers(containers);
-    await cleanupEnvs();
-  });
-
-  const { create, recordingSandbox } = dockerSandboxes(containers);
+  afterEach(cleanupEnvs);
 
   it("record start then record stop --out downloads an H.264 MP4 with the index first", async () => {
     // Given
@@ -135,7 +133,7 @@ describe("Recording and the Proof video", () => {
   it("record stop --json with no Recording started leaves stdout empty and exits 125", async () => {
     // Given: a Sandbox with no record start
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     trackTempDir(dir);
     // When
@@ -157,7 +155,7 @@ describe("Recording and the Proof video", () => {
   }, async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const noise = await startNoise(env, id);
     expect(noise.exitCode).toBe(0);
     const dir = await recordOn(env, id);
@@ -245,7 +243,7 @@ describe("Recording and the Proof video", () => {
   it("with FORCE_COLOR=1 record start and mark print ✔ lines", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const set = { FORCE_COLOR: "1", NO_COLOR: "1", NODE_NO_WARNINGS: "1" };
     // When
     const stderrs: string[] = [];
@@ -267,7 +265,7 @@ describe("Recording and the Proof video", () => {
   it("record start twice is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const started = await runCli(env, ["record", "start", id]);
     expect(started.exitCode).toBe(0);
     // When
@@ -282,7 +280,7 @@ describe("Recording and the Proof video", () => {
   it("record stop with no Recording is refused", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const dir = mkdtempSync(join(tmpdir(), "proofbox-rec-"));
     trackTempDir(dir);
     // When

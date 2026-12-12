@@ -15,7 +15,7 @@ export default defineConfig({
     // hang: 2x the slowest unit test on CI, 11.1 s on 2026-12-10 (#332),
     // rounded up to the next 5 s. CI runs the files in two jobs, `pnpm test
     // --maxWorkers=2 --shard=<n>/2` (ci.yml), split by the times in
-    // test/times.json (scripts/test-shard.ts).
+    // test/times.json (scripts/times-list.ts).
     testTimeout: 25_000,
     maxWorkers: "50%",
     sequence: { sequencer: TimeSequencer },

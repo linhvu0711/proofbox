@@ -10,7 +10,6 @@ import {
   runCli,
   trackTempDir,
 } from "./cli.ts";
-import { containerOf } from "./docker.ts";
 
 // Stops the Recording on id and downloads its Proof video to out. extra goes
 // after --out.
@@ -93,23 +92,11 @@ export const recordOn = async (env: CliEnv, id: string) => {
   return dir;
 };
 
-// Sandbox makers for one test file's describe: create makes a Docker Sandbox
-// and adds its container to containers, which the file's afterEach removes.
-export const dockerSandboxes = (containers: string[]) => {
-  const create = async (env: CliEnv) => {
-    const id = await makeSandbox(env, "docker");
-    containers.push(containerOf(id));
-    return id;
-  };
-
-  // A Docker Sandbox with a Recording running, its env, and a temp folder for
-  // its Proof video.
-  const recordingSandbox = async () => {
-    const env = makeEnv({ docker: true });
-    const id = await create(env);
-    const dir = await recordOn(env, id);
-    return { env, id, dir };
-  };
-
-  return { create, recordingSandbox };
+// A Docker Sandbox with a Recording running, its env, and a temp folder for
+// its Proof video.
+export const recordingSandbox = async () => {
+  const env = makeEnv({ docker: true });
+  const id = await makeSandbox(env, "docker");
+  const dir = await recordOn(env, id);
+  return { env, id, dir };
 };

@@ -10,14 +10,10 @@ import {
   makeEnv,
   makeSandbox,
   runCli,
+  sandboxUptime,
   trackTempDir,
 } from "./support/cli.ts";
-import {
-  containerOf,
-  docker,
-  removeContainers,
-  sandboxUptime,
-} from "./support/docker.ts";
+import { containerOf, docker } from "./support/docker.ts";
 import { readXev, startXev, type XevEvent } from "./support/xev.ts";
 
 const LETTERS_59 =
@@ -37,23 +33,12 @@ const letterGap = (keys: ReadonlyArray<XevEvent>) => {
 };
 
 describe("Pixel actions", () => {
-  const containers: string[] = [];
-
-  afterEach(async () => {
-    await removeContainers(containers);
-    await cleanupEnvs();
-  });
-
-  const create = async (env: CliEnv) => {
-    const id = await makeSandbox(env, "docker");
-    containers.push(containerOf(id));
-    return id;
-  };
+  afterEach(cleanupEnvs);
 
   // A Docker Sandbox with xev logging its pointer and key events, and its env.
   const createWatched = async () => {
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     await startXev(env, id);
     return { env, id };
   };
@@ -93,7 +78,7 @@ describe("Pixel actions", () => {
   it("screenshot --out writes a full-size PNG of the desktop", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
     trackTempDir(dir);
     const out = join(dir, "shot.png");
@@ -114,7 +99,7 @@ describe("Pixel actions", () => {
   it("a new Sandbox shows no xmessage window", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     // When
     const result = await runCli(env, [
       "exec",
@@ -134,7 +119,7 @@ describe("Pixel actions", () => {
   it("a new Sandbox keeps a black desktop", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     // When
     const result = await runCli(env, [
       "exec",
@@ -154,7 +139,7 @@ describe("Pixel actions", () => {
   it("fluxbox runs and writes its files next to the overlay", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     // When
     const result = await runCli(env, [
       "exec",
@@ -174,7 +159,7 @@ describe("Pixel actions", () => {
   it("a frozen screen makes screenshot give up twice with exit 125", async () => {
     // Given: a normal screenshot first, then a frozen X server
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
     trackTempDir(dir);
     const warm = await runCli(env, [
@@ -283,7 +268,7 @@ describe("Pixel actions", () => {
   it("click --pace fast --screenshot takes under 2 s", async () => {
     // Given: a warm Keeper
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
     trackTempDir(dir);
     await runCli(env, ["screenshot", id, "--out", join(dir, "warm.png")]);
@@ -498,7 +483,7 @@ describe("Pixel actions", () => {
   it("typing adds a typed line to the Action log when the last letter is in", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     // When
     const result = await runCli(env, [
       "type",
@@ -534,7 +519,7 @@ describe("Pixel actions", () => {
   it("each action adds a line to the Action log", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
     trackTempDir(dir);
     const startSec = await sandboxUptime(env, id);
@@ -588,7 +573,7 @@ describe("Pixel actions", () => {
   it("with FORCE_COLOR=1 each Pixel action prints its ✔ line", async () => {
     // Given
     const env = makeEnv({ docker: true });
-    const id = await create(env);
+    const id = await makeSandbox(env, "docker");
     const dir = mkdtempSync(join(tmpdir(), "proofbox-shot-"));
     trackTempDir(dir);
     const out = join(dir, "shot.png");

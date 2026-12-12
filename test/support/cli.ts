@@ -7,6 +7,7 @@ import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { Effect, Option } from "effect";
 import { parsePidFile, stillRuns } from "../../src/keeper/paths.ts";
+import { containerOf, removeContainers } from "./docker.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -29,6 +30,8 @@ export interface CliEnv {
 const made: string[] = [];
 // The runtime folders of made envs, whose Keepers cleanup kills.
 const runtimes: string[] = [];
+// The test containers of made Docker Sandboxes, which cleanup removes.
+const containers: string[] = [];
 
 export const makeEnv = (
   options: { readonly docker?: boolean; readonly namespace?: boolean } = {},
@@ -113,6 +116,7 @@ const killKeepers = Effect.fn("cli.killKeepers")(function* (runtime: string) {
 });
 
 export const cleanupEnvs = async (): Promise<void> => {
+  await removeContainers(containers);
   await Effect.runPromise(
     Effect.forEach(runtimes.splice(0), killKeepers, { discard: true }).pipe(
       Effect.provide(NodeContext.layer),
@@ -140,6 +144,10 @@ export const lockOfDeadProcess = (dir: string): void => {
 
 export const trackTempDir = (dir: string): void => {
   made.push(dir);
+};
+
+export const trackContainer = (name: string): void => {
+  containers.push(name);
 };
 
 // An Effect test's temp folder, deleted when the test's scope closes. Not
@@ -331,7 +339,8 @@ export const runCli = (
 };
 
 // Makes a Sandbox as a test's setup and returns its id. A test of create
-// itself calls runCli and reads the whole result.
+// itself calls runCli and reads the whole result. A docker Sandbox's
+// container is removed by cleanupEnvs.
 export const makeSandbox = async (
   env: CliEnv,
   provider: "fake" | "docker",
@@ -346,7 +355,11 @@ export const makeSandbox = async (
   if (created.exitCode !== 0) {
     throw new Error(`create exited ${created.exitCode}: ${created.stderr}`);
   }
-  return created.stdout.trim();
+  const id = created.stdout.trim();
+  if (provider === "docker") {
+    trackContainer(containerOf(id));
+  }
+  return id;
 };
 
 // Reads the screen size and the browser version inside the Sandbox `id`.
@@ -368,3 +381,20 @@ export const desktopInfo = async (env: CliEnv, id: string) => {
   ]);
   return { dimensions, chromium };
 };
+
+// Seconds since the Sandbox booted, read inside it.
+export const sandboxUptime = async (env: CliEnv, id: string) =>
+  Number(
+    (
+      await runCli(env, [
+        "exec",
+        id,
+        "--",
+        "cut",
+        "-d",
+        " ",
+        "-f1",
+        "/proc/uptime",
+      ])
+    ).stdout,
+  );
