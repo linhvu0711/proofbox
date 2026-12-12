@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import { Clock, Duration, Effect, Either, Fiber, Option, Ref } from "effect";
 import {
@@ -7,7 +6,13 @@ import {
   ProviderUnavailableError,
   platformReason,
 } from "../errors.ts";
-import { type KeeperPaths, keeperPaths, runtimeDir } from "../keeper/paths.ts";
+import {
+  type HostFiles,
+  hostFiles,
+  listHosts,
+  removeHostFiles,
+} from "../host-files.ts";
+import { keeperPathsOf } from "../keeper/paths.ts";
 import { readOptionalFile } from "../optional-file.ts";
 import type {
   ListResult,
@@ -26,17 +31,11 @@ import type {
   NamespaceApi,
 } from "./namespace-api.ts";
 import { makeNamespaceCreate } from "./namespace-create.ts";
-import {
-  fail,
-  gone,
-  type NamespaceHost,
-  removeHostFiles,
-  sandboxId,
-} from "./namespace-host.ts";
+import { fail, gone, type NamespaceHost, sandboxId } from "./namespace-host.ts";
 import { NAMESPACE_LOGIN_FILES, tenantTokenFor } from "./namespace-login.ts";
 import { completeLogin, startLogin } from "./namespace-signin.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
-import type { Link, OpenLink, SshForward } from "./ssh-link.ts";
+import type { Link, LinkOwner, OpenLink, SshForward } from "./ssh-link.ts";
 
 const PRUNE_AGE = Duration.minutes(10);
 
@@ -60,11 +59,10 @@ export const makeNamespaceProvider = (deps: {
 }): Provider => {
   const api = deps.api;
   const forward = deps.forward;
-  const paths = (name: string) =>
-    keeperPaths({ provider: "ns", name }).pipe(
+  const filesOf = (ref: SandboxRef) =>
+    hostFiles({ prefix: "ns", region: ref.region, name: ref.name }).pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
     );
-  const refPaths = (ref: SandboxRef) => paths(fileStem(ref));
   // The one place an OS picks its host. Hosts made before the OS label
   // existed are Linux.
   const hostFor = (os: string | undefined) =>
@@ -73,7 +71,7 @@ export const makeNamespaceProvider = (deps: {
   const hostOf = Effect.fn("NamespaceProvider.hostOf")(function* (
     ref: SandboxRef,
   ) {
-    const file = (yield* refPaths(ref)).os;
+    const file = (yield* filesOf(ref)).os;
     const text = yield* readOptionalFile(file).pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
       Effect.mapError((error) =>
@@ -94,10 +92,10 @@ export const makeNamespaceProvider = (deps: {
   // 0024).
   const reachSshd = Effect.fn("NamespaceProvider.reachSshd")(function* (
     ref: SandboxRef,
-    paths: KeeperPaths,
+    files: HostFiles,
   ) {
     const pinned = yield* deps.fs
-      .exists(paths.sshdKnownHosts)
+      .exists(files.sshdKnownHosts)
       .pipe(Effect.orElseSucceed(() => false));
     if (!pinned) {
       return yield* new ProviderUnavailableError({
@@ -112,12 +110,12 @@ export const makeNamespaceProvider = (deps: {
   // Keeper for its own.
   const openLink = Effect.fn("NamespaceProvider.openLink")(function* (
     ref: SandboxRef,
-    owner: "cli" | "keeper",
+    owner: LinkOwner["by"],
     knownHost?: NamespaceHost,
   ) {
     const host = knownHost ?? (yield* hostOf(ref));
-    const hostPaths = yield* refPaths(ref);
-    yield* reachSshd(ref, hostPaths);
+    const files = yield* filesOf(ref);
+    yield* reachSshd(ref, files);
     if (owner === "keeper") {
       yield* Effect.forkScoped(
         pushHostLife(api, ref, Duration.seconds(120)).pipe(
@@ -131,7 +129,18 @@ export const makeNamespaceProvider = (deps: {
         "120",
       ]);
     }
-    return yield* deps.openLink(ref, hostPaths, owner, {
+    const linkOwner: LinkOwner =
+      owner === "keeper"
+        ? {
+            by: "keeper",
+            log: (yield* keeperPathsOf({
+              prefix: "ns",
+              region: ref.region,
+              name: ref.name,
+            }).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs))).log,
+          }
+        : { by: "cli" };
+    return yield* deps.openLink(ref, files, linkOwner, {
       to: "sshd",
       user: host.sshd.user,
     });
@@ -188,7 +197,7 @@ export const makeNamespaceProvider = (deps: {
     // The detached host-expiry destroys the host at this instant: the
     // record lands before the push so a link that is slow or dead cannot
     // leave the host living past the Sandbox's Deadline.
-    yield* recordDeadline((yield* refPaths(ref)).deadline, deadline);
+    yield* recordDeadline((yield* filesOf(ref)).deadline, deadline);
     // The host side first and detached: the API call needs no link, and the
     // link write below can spend a while in bring-up.
     yield* deps.spawnDetached("namespace", "namespace/extend-main", [
@@ -288,37 +297,30 @@ export const makeNamespaceProvider = (deps: {
         fileStem({ name: host.instance.id, region: host.region }),
       ),
     );
-    const dir = yield* runtimeDir("ns").pipe(
+    const listed = yield* listHosts("ns").pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
+      Effect.orElseSucceed(() => []),
     );
-    const entries = yield* deps.fs
-      .readDirectory(dir)
-      .pipe(Effect.orElseSucceed(() => []));
-    // Only files at least ten minutes old are pruned: an ns-new-* staging
-    // key belongs to a create in flight, and a host registered moments ago
-    // can still be ahead of the ListInstances answer.
+    // Only a host whose Max life file is at least ten minutes old is
+    // pruned: a host registered moments ago can still be ahead of the
+    // ListInstances answer.
     const stale = (file: string) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const info = yield* deps.fs.stat(join(dir, file));
+        const info = yield* deps.fs.stat(file);
         return (
           Option.isSome(info.mtime) &&
           now - info.mtime.value.getTime() > Duration.toMillis(PRUNE_AGE)
         );
       }).pipe(Effect.orElseSucceed(() => false));
     yield* Effect.forEach(
-      entries
-        .map((entry) => /^ns-(.+)\.key$/.exec(entry)?.[1])
-        .filter(
-          (name): name is string =>
-            name !== undefined && !name.startsWith("new-"),
-        )
-        .filter((name) => !alive.has(name)),
-      (name) =>
+      listed.filter((host) => !alive.has(fileStem(host))),
+      (host) =>
         Effect.gen(function* () {
-          if (!(yield* stale(`ns-${name}.key`))) return;
-          yield* removeHostFiles(yield* paths(name), deps.fs);
-        }),
+          const id = { prefix: "ns", ...host };
+          if (!(yield* stale((yield* hostFiles(id)).maxLife))) return;
+          yield* removeHostFiles(id);
+        }).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs)),
       { concurrency: "unbounded" },
     );
     // A host Namespace still makes has no link to read over yet, and one
@@ -340,7 +342,7 @@ export const makeNamespaceProvider = (deps: {
             return undefined;
           }
           const ref = { name: instance.id, region };
-          const reached = yield* reachSshd(ref, yield* refPaths(ref)).pipe(
+          const reached = yield* reachSshd(ref, yield* filesOf(ref)).pipe(
             Effect.either,
           );
           if (Either.isLeft(reached)) {
@@ -391,7 +393,11 @@ export const makeNamespaceProvider = (deps: {
     // Hosts that expire on their own never reach destroy, so the local
     // keypair and Max-life cap are removed whether or not the host is
     // still listed.
-    yield* removeHostFiles(yield* refPaths(ref), deps.fs);
+    yield* removeHostFiles({
+      prefix: "ns",
+      region: ref.region,
+      name: ref.name,
+    }).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs));
     return present ? ("deleted" as const) : ("gone" as const);
   });
 
@@ -413,7 +419,7 @@ export const makeNamespaceProvider = (deps: {
     if (ready !== undefined) {
       yield* ready;
     }
-    const deadlineFile = (yield* refPaths(ref)).deadline;
+    const deadlineFile = (yield* filesOf(ref)).deadline;
     const scope = yield* Effect.scope;
     const lastHostPush = yield* Ref.make(
       Option.none<Fiber.RuntimeFiber<void>>(),

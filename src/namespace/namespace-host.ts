@@ -1,5 +1,4 @@
-import type { FileSystem } from "@effect/platform";
-import { Effect, type Scope } from "effect";
+import type { Effect, Scope } from "effect";
 import type { ChecksShell, Transport } from "../command-checks.ts";
 import {
   type LinkDroppedError,
@@ -7,7 +6,6 @@ import {
   type ProviderUnavailableError,
   SandboxGoneError,
 } from "../errors.ts";
-import type { KeeperPaths } from "../keeper/paths.ts";
 import type { Progress } from "../progress.ts";
 import type {
   Os,
@@ -118,35 +116,3 @@ export const brandFor = (ref: SandboxRef) => ({
   provider: "namespace",
   id: () => sandboxId(ref),
 });
-
-// The gateway key and the stored gateway target sit next to a link's
-// control socket.
-export const linkFiles = (control: string) => {
-  const stem = control.replace(/\.ctl$/, "");
-  return { key: `${stem}.sshkey`, target: `${stem}.sshtarget` };
-};
-
-// Create's cleanup, delete, and the list prune all remove a host's local
-// files, so they share one list.
-export const removeHostFiles = Effect.fn("namespaceHost.removeHostFiles")(
-  function* (paths: KeeperPaths, fs: FileSystem.FileSystem) {
-    const link = linkFiles(paths.control);
-    yield* Effect.forEach(
-      [
-        paths.key,
-        `${paths.key}.pub`,
-        paths.maxLife,
-        paths.deadline,
-        paths.os,
-        paths.control,
-        paths.socket,
-        link.key,
-        link.target,
-        paths.knownHosts,
-        paths.sshdKnownHosts,
-      ],
-      (file) => fs.remove(file, { force: true }).pipe(Effect.ignore),
-      { concurrency: "unbounded", discard: true },
-    );
-  },
-);

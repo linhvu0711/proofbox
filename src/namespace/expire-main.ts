@@ -3,8 +3,7 @@ import { NodeContext, NodeRuntime } from "@effect/platform-node";
 import { Clock, Duration, Effect, Option, Schedule } from "effect";
 import { deadlineSeconds, parseDeadline } from "../deadline.ts";
 import { SandboxGoneError } from "../errors.ts";
-import { keeperPaths } from "../keeper/paths.ts";
-import { fileStem } from "../sandbox-id.ts";
+import { hostFiles } from "../host-files.ts";
 import { hostJob } from "./host-job.ts";
 
 // Why: see docs/adr/0027-expire-destroys-at-the-recorded-deadline.md
@@ -13,9 +12,10 @@ const SLACK_SECONDS = 15;
 hostJob(({ region, instanceId, value: at, api }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const paths = yield* keeperPaths({
-      provider: "ns",
-      name: fileStem({ name: instanceId, region }),
+    const paths = yield* hostFiles({
+      prefix: "ns",
+      region,
+      name: instanceId,
     });
     const capFile = paths.maxLife;
     const epoch = (file: string) =>

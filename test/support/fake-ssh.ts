@@ -4,6 +4,7 @@ import type { PlatformError } from "@effect/platform/Error";
 import { NodeContext } from "@effect/platform-node";
 import { ConfigProvider, Effect, type Scope } from "effect";
 import { isSystemError } from "../../src/errors.ts";
+import { hostFiles } from "../../src/host-files.ts";
 import { keeperPaths } from "../../src/keeper/paths.ts";
 import type {
   InstanceListed,
@@ -174,8 +175,12 @@ export const openKeeperLink = Effect.fn("fakeSsh.openKeeperLink")(function* (
   });
   const link = yield* makeOpenLink(api, executor, nodeFs, fake.path)(
     { name: "abc123def4567", region: "us" },
-    paths,
-    "keeper",
+    yield* hostFiles({
+      prefix: "ns",
+      region: undefined,
+      name: "abc123def4567",
+    }),
+    { by: "keeper", log: paths.log },
     { to: "sshd", user: "root" },
   );
   return { link, paths };

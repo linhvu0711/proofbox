@@ -35,7 +35,7 @@ import {
   SandboxGoneError,
   TokenPermissionError,
 } from "../src/errors.ts";
-import { keeperPaths } from "../src/keeper/paths.ts";
+import { hostFiles } from "../src/host-files.ts";
 import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { type LinuxHost, makeLinuxHost } from "../src/namespace/linux-host.ts";
 import type {
@@ -122,9 +122,10 @@ const osRuntimeConfig = (os: Os, ...pinned: ReadonlyArray<string>) =>
 
 // The local files of Sandbox us:abc123def4567, under the runtime folder the
 // test's config names.
-const sandboxPaths = keeperPaths({
-  provider: "ns",
-  name: "us:abc123def4567",
+const sandboxPaths = hostFiles({
+  prefix: "ns",
+  region: "us",
+  name: "abc123def4567",
 }).pipe(Effect.provide(NodeContext.layer));
 
 interface RunResult {
@@ -323,7 +324,7 @@ const routedLinks = Effect.fn("namespaceProviderTest.routedLinks")(function* (
   const openLink: OpenLink = (_ref, _paths, owner, route) =>
     Ref.update(links, (all) => [
       ...all,
-      `${owner} ${route.to}${route.to === "sshd" ? ` ${route.user}` : ""}`,
+      `${owner.by} ${route.to}${route.to === "sshd" ? ` ${route.user}` : ""}`,
     ]).pipe(
       Effect.zipRight(
         route.to === "sshd" && sshdDown

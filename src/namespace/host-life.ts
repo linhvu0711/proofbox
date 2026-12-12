@@ -1,9 +1,8 @@
 import { FileSystem } from "@effect/platform";
 import { Clock, Duration, Effect, Schedule } from "effect";
 import { SandboxGoneError } from "../errors.ts";
-import { keeperPaths } from "../keeper/paths.ts";
+import { hostFiles } from "../host-files.ts";
 import type { SandboxRef } from "../provider.ts";
-import { fileStem } from "../sandbox-id.ts";
 import type { NamespaceApi } from "./namespace-api.ts";
 
 // Pushes the host's own lifetime to `life` from now, never past the
@@ -19,9 +18,10 @@ export const pushHostLife = Effect.fn("hostLife.pushHostLife")(function* (
   life: Duration.Duration,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const capFile = (yield* keeperPaths({
-    provider: "ns",
-    name: fileStem(ref),
+  const capFile = (yield* hostFiles({
+    prefix: "ns",
+    region: ref.region,
+    name: ref.name,
   })).maxLife;
   yield* Effect.gen(function* () {
     const cap = yield* fs.readFileString(capFile).pipe(
