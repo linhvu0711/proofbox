@@ -24,6 +24,7 @@ import {
   type UploadFailedError,
   type WorkFileGrewError,
 } from "../errors.ts";
+import { parsePidFile, stillRuns } from "../process-owner.ts";
 import { Progress } from "../progress.ts";
 import {
   type ExecEvent,
@@ -40,12 +41,7 @@ import {
 } from "../sandbox-id.ts";
 import { spawnDetached } from "../spawn-detached.ts";
 import { removeKeeperFiles } from "./lifecycle.ts";
-import {
-  type KeeperPaths,
-  keeperPathsOf,
-  parsePidFile,
-  stillRuns,
-} from "./paths.ts";
+import { type KeeperPaths, keeperPathsOf } from "./paths.ts";
 import {
   connectKeeper,
   type KeeperRequest,

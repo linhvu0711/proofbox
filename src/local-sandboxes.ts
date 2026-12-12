@@ -11,19 +11,19 @@ import {
 } from "effect";
 import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
-import {
-  ownStart,
-  parsePidFile,
-  pidFileText,
-  runtimeDir,
-  stillRuns,
-} from "./keeper/paths.ts";
+import { runtimeDir } from "./keeper/paths.ts";
 import {
   readLogins,
   rewriteLogins,
   withLoginsLock,
 } from "./login/logins-file.ts";
 import { envToken, envTokenName } from "./login/provider-login.ts";
+import {
+  ownStart,
+  parsePidFile,
+  pidFileText,
+  stillRuns,
+} from "./process-owner.ts";
 import type { Provider } from "./provider.ts";
 import { formatSandboxId } from "./sandbox-id.ts";
 

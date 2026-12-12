@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { Effect, Option } from "effect";
-import { parsePidFile, stillRuns } from "../../src/keeper/paths.ts";
+import { parsePidFile, stillRuns } from "../../src/process-owner.ts";
 import { containerOf, removeContainers } from "./docker.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));

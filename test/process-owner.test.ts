@@ -4,13 +4,13 @@ import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
-import { ownStart, stillRuns } from "../src/keeper/paths.ts";
+import { ownStart, stillRuns } from "../src/process-owner.ts";
 import { nodeFs } from "./support/node-fs.ts";
 
 // #170: Linux reads a start time from /proc and never runs ps.
 const onLinux = process.platform === "linux";
 
-describe("Keeper start times", () => {
+describe("Process start times", () => {
   it.live.skipIf(onLinux)(
     "stillRuns knows this process by its start time",
     () =>

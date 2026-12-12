@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Option } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { parsePidFile } from "../src/keeper/paths.ts";
+import { parsePidFile } from "../src/process-owner.ts";
 import {
   type CliEnv,
   cleanupEnvs,

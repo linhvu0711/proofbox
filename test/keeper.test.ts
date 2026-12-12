@@ -41,7 +41,7 @@ import { runHelper } from "../src/helper.ts";
 import { runKeeper } from "../src/keeper/keeper.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { keeperAnswers } from "../src/keeper/lifecycle.ts";
-import { keeperPaths, ownStart } from "../src/keeper/paths.ts";
+import { keeperPaths } from "../src/keeper/paths.ts";
 import {
   connectKeeper,
   readExecEvents,
@@ -49,6 +49,7 @@ import {
   sendInput,
   sendRequest,
 } from "../src/keeper/protocol.ts";
+import { ownStart } from "../src/process-owner.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import {
   cleanupEnvs,

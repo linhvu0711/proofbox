@@ -9,13 +9,9 @@ import { FileSystem } from "@effect/platform";
 import { Duration, Effect } from "effect";
 import { causeText, ProviderError, platformReason } from "../errors.ts";
 import { withFileLock } from "../file-lock.ts";
+import { ownStart, pidFileText } from "../process-owner.ts";
 import type { ResolvedSandboxId } from "../sandbox-id.ts";
-import {
-  type KeeperPaths,
-  keeperPathsOf,
-  ownStart,
-  pidFileText,
-} from "./paths.ts";
+import { type KeeperPaths, keeperPathsOf } from "./paths.ts";
 
 export const removeKeeperFiles = Effect.fn("lifecycle.removeKeeperFiles")(
   function* (paths: KeeperPaths) {

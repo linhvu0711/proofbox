@@ -2,30 +2,23 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import type { PlatformError } from "@effect/platform/Error";
-import {
-  Clock,
-  Data,
-  Duration,
-  Effect,
-  Option,
-  Ref,
-  Schedule,
-  Schema,
-} from "effect";
+import { Clock, Data, Duration, Effect, Option, Ref, Schedule } from "effect";
 import { isSystemError } from "./errors.ts";
-import { ownStart, stillRuns } from "./keeper/paths.ts";
 import { readOptionalFile } from "./optional-file.ts";
+import {
+  type LockOwner,
+  lockOwnerText,
+  ownStart,
+  parseLockOwner,
+  stillRuns,
+} from "./process-owner.ts";
 
 // A held lock, inside this file only: it tells the retry to try again.
 class LockHeldError extends Data.TaggedError("LockHeldError") {}
 
-const Pid = Schema.Number.pipe(Schema.int(), Schema.positive());
-
-interface Owner {
-  readonly pid: number;
-  readonly token: string;
-  readonly started: string;
-}
+// The owner file inside a lock dir. Tests fake an owner at the path the
+// lock reads.
+export const lockOwnerFile = (dir: string) => join(dir, "owner");
 
 const removeDir = Effect.fn("fileLock.removeDir")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -34,14 +27,10 @@ const removeDir = Effect.fn("fileLock.removeDir")(function* (dir: string) {
 
 // The owner of the lock at `dir`, or undefined when no owner file is there.
 const readOwner = Effect.fn("fileLock.readOwner")(function* (dir: string) {
-  return yield* readOptionalFile(join(dir, "owner")).pipe(
-    Effect.map((text): Owner | undefined => {
-      if (text === undefined) {
-        return undefined;
-      }
-      const [pid = "", token = "", started = ""] = text.split("\n");
-      return { pid: Number(pid), token, started };
-    }),
+  return yield* readOptionalFile(lockOwnerFile(dir)).pipe(
+    Effect.map((text) =>
+      text === undefined ? undefined : parseLockOwner(text),
+    ),
   );
 });
 
@@ -59,8 +48,8 @@ const take = Effect.fn("fileLock.take")(function* (
   return yield* Effect.gen(function* () {
     yield* fs.makeDirectory(temp);
     yield* fs.writeFileString(
-      join(temp, "owner"),
-      `${process.pid}\n${token}\n${started}\n`,
+      lockOwnerFile(temp),
+      lockOwnerText({ pid: process.pid, token, started }),
     );
     if (yield* fs.exists(dir)) {
       return false;
@@ -91,7 +80,7 @@ const STALE_GUARD = Duration.seconds(10);
 // read the same dead owner earlier finds the lock replaced and leaves it.
 const takeOver = Effect.fn("fileLock.takeOver")(function* (
   dir: string,
-  stale: Owner,
+  stale: LockOwner,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const guard = `${dir}.reclaim`;
@@ -139,9 +128,7 @@ const tryTake = Effect.fn("fileLock.tryTake")(function* (
   if (owner === undefined) {
     return yield* take(dir, token, started);
   }
-  const live =
-    Schema.is(Pid)(owner.pid) && (yield* stillRuns(owner.pid, owner.started));
-  if (live) {
+  if (yield* stillRuns(owner.pid, owner.started)) {
     return false;
   }
   yield* takeOver(dir, owner);

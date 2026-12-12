@@ -26,7 +26,7 @@ import {
 } from "../src/docker/docker-client.ts";
 import { makeDockerProvider } from "../src/docker/docker-provider.ts";
 import { ToolBundleHashError } from "../src/errors.ts";
-import { parsePidFile } from "../src/keeper/paths.ts";
+import { parsePidFile } from "../src/process-owner.ts";
 import { TOOL_BUNDLE } from "../src/tool-bundle.ts";
 import {
   cleanupEnvs,
