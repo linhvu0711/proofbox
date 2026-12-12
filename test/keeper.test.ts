@@ -44,10 +44,10 @@ import { keeperAnswers } from "../src/keeper/lifecycle.ts";
 import { keeperPaths, ownStart } from "../src/keeper/paths.ts";
 import {
   connectKeeper,
-  encodeInput,
-  encodeRequest,
-  readReplies,
-  writeFrame,
+  readExecEvents,
+  readInfo,
+  sendInput,
+  sendRequest,
 } from "../src/keeper/protocol.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import {
@@ -537,23 +537,24 @@ describe("Keeper", () => {
         const log = join(env.runtime, `fake-${id.slice("fake:".length)}.log`);
         // When: `true` exits at once while the Caller keeps writing input;
         // a write that fails, as on EPIPE, fails the test
-        yield* writeFrame(
-          socket,
-          "fake",
-          encodeRequest({ exec: ["true"], stdin: true }),
-        );
+        yield* sendRequest(socket, "fake", {
+          _tag: "Exec",
+          argv: ["true"],
+          stdin: true,
+        });
         yield* untilFile(log, (text) => text?.includes(" exec true ") === true);
-        yield* writeFrame(
-          socket,
-          "fake",
-          encodeInput({ in: Buffer.from("leftover").toString("base64") }),
+        yield* sendInput(socket, "fake", {
+          _tag: "Stdin",
+          bytes: new TextEncoder().encode("leftover"),
+        });
+        yield* sendInput(socket, "fake", { _tag: "End" });
+        const events = Chunk.toReadonlyArray(
+          yield* Stream.runCollect(readExecEvents(socket, "fake")),
         );
-        yield* writeFrame(socket, "fake", encodeInput({ end: true }));
-        const replies = Chunk.toReadonlyArray(
-          yield* Stream.runCollect(readReplies(socket, "fake")),
-        );
-        // Then: the exit frame came back, and the Keeper still serves
-        expect(replies).toEqual([{ exit: 0, kills: [0, 0] }]);
+        // Then: the exit came back, and the Keeper still serves
+        expect(events).toEqual([
+          { _tag: "Exit", code: 0, kills: { before: 0, after: 0 } },
+        ]);
         const again = yield* Effect.promise(() =>
           runCli(env, ["exec", id, "--", "echo", "still"]),
         );
@@ -566,14 +567,12 @@ describe("Keeper", () => {
     Effect.gen(function* () {
       // Given
       const { socket } = yield* openKeeperSocket();
-      // When: the first line is not a request. A malformed frame, so
-      // writeFrame cannot send it.
+      // When: the first line is not a request. A malformed line, so the
+      // protocol cannot send it.
       socket.write("not json\n");
-      const replies = Chunk.toReadonlyArray(
-        yield* Stream.runCollect(readReplies(socket, "fake")),
-      );
+      const error = yield* Effect.flip(readInfo(socket, "fake"));
       // Then
-      expect(replies).toEqual([{ fail: "bad request" }]);
+      expect(error._tag).toBe("BadRequestError");
     }),
   );
 
@@ -583,7 +582,7 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given
         const { env, id, socket } = yield* openKeeperSocket();
-        // readReplies stops at the exit frame and closes the socket itself;
+        // readExecEvents stops at the exit and closes the socket itself;
         // this test checks that the Keeper closes it once the end marker
         // lands, so it counts the lines and waits for the close.
         let lines = 0;
@@ -596,16 +595,19 @@ describe("Keeper", () => {
         // When: the command sleeps 0.2s; the Caller pushes more input than
         // the Mailbox (16) and the process pipe can hold, so an offer is
         // parked when the exec exits; then the end marker follows
-        const chunk = Buffer.alloc(8192, 0x61).toString("base64");
         yield* Effect.fork(
-          Effect.forEach(
-            [
-              encodeRequest({ exec: ["sh", "-c", "sleep 0.2"], stdin: true }),
-              ...Array.from({ length: 40 }, () => encodeInput({ in: chunk })),
-              encodeInput({ end: true }),
-            ],
-            (frame) => writeFrame(socket, "fake", frame),
-          ),
+          Effect.gen(function* () {
+            yield* sendRequest(socket, "fake", {
+              _tag: "Exec",
+              argv: ["sh", "-c", "sleep 0.2"],
+              stdin: true,
+            });
+            yield* Effect.forEach(
+              Array.from({ length: 40 }, () => new Uint8Array(8192).fill(0x61)),
+              (bytes) => sendInput(socket, "fake", { _tag: "Stdin", bytes }),
+            );
+            yield* sendInput(socket, "fake", { _tag: "End" });
+          }),
         );
         // Then: the parked offer wakes, the end marker lands, the socket
         // closes
@@ -628,13 +630,11 @@ describe("Keeper", () => {
       const started = join(env.root, "started");
       const log = join(env.runtime, `fake-${id.slice("fake:".length)}.log`);
       // When: a client starts a long exec and disappears
-      yield* writeFrame(
-        socket,
-        "fake",
-        encodeRequest({
-          exec: ["sh", "-c", `touch '${started}'; sleep 30`],
-        }),
-      );
+      yield* sendRequest(socket, "fake", {
+        _tag: "Exec",
+        argv: ["sh", "-c", `touch '${started}'; sleep 30`],
+        stdin: false,
+      });
       yield* untilFile(started, (text) => text !== undefined);
       socket.destroy();
       yield* untilFile(log, (text) => text?.includes(" exec sh ") === true);

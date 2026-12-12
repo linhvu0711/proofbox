@@ -4,10 +4,20 @@ import { join } from "node:path";
 import { it } from "@effect/vitest";
 import { Chunk, Effect, Stream } from "effect";
 import { describe, expect } from "vitest";
-import { readReplies, writeFrame } from "../src/keeper/protocol.ts";
+import {
+  LinkDroppedError,
+  ProviderError,
+  SandboxGoneError,
+} from "../src/errors.ts";
+import {
+  readExecEvents,
+  sendEvent,
+  sendFailure,
+} from "../src/keeper/protocol.ts";
+import type { ExecEvent } from "../src/provider.ts";
 import { scopedTempDir } from "./support/cli.ts";
 
-// Two ends of one Unix socket: `keeper` writes as a Keeper does, `caller`
+// Two ends of one Unix socket: `keeper` sends as a Keeper does, `caller`
 // reads as the CLI does. Gone with the test's scope.
 const socketPair = Effect.gen(function* () {
   // macOS caps a socket path near 104 bytes, and its tmpdir is long.
@@ -46,20 +56,87 @@ const socketPair = Effect.gen(function* () {
   );
 });
 
+const stdout = (text: string): ExecEvent => ({
+  _tag: "Stdout",
+  bytes: new TextEncoder().encode(text),
+});
+
+// An event as the test reads it: output as text, an exit as its code and
+// kills.
+const shown = (event: ExecEvent) =>
+  event._tag === "Exit"
+    ? event.kills === undefined
+      ? [event._tag, event.code]
+      : [event._tag, event.code, event.kills]
+    : [event._tag, new TextDecoder().decode(event.bytes)];
+
 describe("Keeper protocol", () => {
+  it.scoped("events and errors cross the socket unchanged", () =>
+    Effect.gen(function* () {
+      // Given
+      const [run, ...failing] = yield* Effect.all([
+        socketPair,
+        socketPair,
+        socketPair,
+        socketPair,
+      ]);
+      yield* sendEvent(run.keeper, "fake", stdout("hi"));
+      yield* sendEvent(run.keeper, "fake", {
+        _tag: "Stderr",
+        bytes: new TextEncoder().encode("oops"),
+      });
+      yield* sendEvent(run.keeper, "fake", {
+        _tag: "Exit",
+        code: 3,
+        kills: { before: 1, after: 2 },
+      });
+      const failures = [
+        new SandboxGoneError({ id: "fake:gone1" }),
+        new LinkDroppedError({ reason: "link dropped" }),
+        new ProviderError({ provider: "fake", reason: "boom" }),
+      ];
+      yield* Effect.forEach(failing, ({ keeper }, index) =>
+        sendFailure(keeper, "fake", failures[index]),
+      );
+      // When
+      const events = yield* Stream.runCollect(
+        readExecEvents(run.caller, "fake"),
+      );
+      const errors = yield* Effect.forEach(failing, ({ caller }) =>
+        readExecEvents(caller, "fake").pipe(Stream.runDrain, Effect.flip),
+      );
+      // Then
+      expect({
+        events: Chunk.toReadonlyArray(events).map(shown),
+        errors,
+      }).toMatchObject({
+        events: [
+          ["Stdout", "hi"],
+          ["Stderr", "oops"],
+          ["Exit", 3, { before: 1, after: 2 }],
+        ],
+        errors: [
+          { _tag: "SandboxGoneError", id: "fake:gone1" },
+          { _tag: "LinkDroppedError", reason: "link dropped" },
+          { _tag: "ProviderError", provider: "fake", reason: "boom" },
+        ],
+      });
+    }),
+  );
+
   it.scoped("replies end after the exit frame", () =>
     Effect.gen(function* () {
       // Given
       const { keeper, caller } = yield* socketPair;
-      yield* writeFrame(keeper, "fake", { out: "aGk=" });
-      yield* writeFrame(keeper, "fake", { exit: 0 });
-      yield* writeFrame(keeper, "fake", { out: "bGF0ZQ==" });
+      yield* sendEvent(keeper, "fake", stdout("hi"));
+      yield* sendEvent(keeper, "fake", { _tag: "Exit", code: 0 });
+      yield* sendEvent(keeper, "fake", stdout("late"));
       // When
-      const replies = yield* Stream.runCollect(readReplies(caller, "fake"));
+      const events = yield* Stream.runCollect(readExecEvents(caller, "fake"));
       // Then
-      expect(Chunk.toReadonlyArray(replies)).toEqual([
-        { out: "aGk=" },
-        { exit: 0 },
+      expect(Chunk.toReadonlyArray(events).map(shown)).toEqual([
+        ["Stdout", "hi"],
+        ["Exit", 0],
       ]);
     }),
   );
@@ -68,15 +145,18 @@ describe("Keeper protocol", () => {
     Effect.gen(function* () {
       // Given
       const { keeper, caller } = yield* socketPair;
-      yield* writeFrame(keeper, "fake", { out: "aGk=" });
+      yield* sendEvent(keeper, "fake", stdout("hi"));
       keeper.end();
       // When
-      const error = yield* readReplies(caller, "fake").pipe(
+      const error = yield* readExecEvents(caller, "fake").pipe(
         Stream.runDrain,
         Effect.flip,
       );
       // Then
-      expect({ tag: error._tag, reason: error.reason }).toEqual({
+      expect({
+        tag: error._tag,
+        reason: error._tag === "KeeperLostError" ? error.reason : error.message,
+      }).toEqual({
         tag: "KeeperLostError",
         reason: undefined,
       });
@@ -85,11 +165,12 @@ describe("Keeper protocol", () => {
 
   it.scoped("a line that does not decode fails with the decode error", () =>
     Effect.gen(function* () {
-      // Given
+      // Given: a malformed line, which the protocol cannot send, so the
+      // socket writes it raw
       const { keeper, caller } = yield* socketPair;
       keeper.end("not json\n");
       // When
-      const error = yield* readReplies(caller, "fake").pipe(
+      const error = yield* readExecEvents(caller, "fake").pipe(
         Stream.runDrain,
         Effect.flip,
       );

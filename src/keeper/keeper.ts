@@ -17,21 +17,21 @@ import { runCommand } from "../command-checks.ts";
 import {
   BadRequestError,
   causeText,
-  LinkDroppedError,
   ProviderError,
   SandboxGoneError,
 } from "../errors.ts";
-import type { ExecEvent, ExecOptions } from "../provider.ts";
+import type { ExecOptions } from "../provider.ts";
 import { Providers } from "../provider.ts";
 import { resolveSandboxId } from "../sandbox-id.ts";
 import { programOf, writeKeeperLog } from "./keeper-log.ts";
 import { holdKeeper, keeperAnswers } from "./lifecycle.ts";
 import { keeperPathsOf } from "./paths.ts";
 import {
-  decodeInputLine,
-  decodeRequestLine,
-  encodeReply,
-  writeFrame,
+  type CallerMessage,
+  callerReader,
+  sendEvent,
+  sendFailure,
+  sendInfo,
 } from "./protocol.ts";
 
 // The socket did not take a frame: the Caller is gone.
@@ -53,27 +53,6 @@ type KeeperInput =
       readonly _tag: "Stdin";
       readonly mailbox: Mailbox.Mailbox<Uint8Array, ProviderError>;
     };
-
-const frameOf = (event: ExecEvent) => {
-  switch (event._tag) {
-    case "Stdout":
-      return { out: Buffer.from(event.bytes).toString("base64") };
-    case "Stderr":
-      return { err: Buffer.from(event.bytes).toString("base64") };
-    case "Exit":
-      return event.kills === undefined
-        ? { exit: event.code }
-        : {
-            exit: event.code,
-            kills: [event.kills.before, event.kills.after],
-          };
-  }
-};
-
-// The client wraps the text in its own ProviderError, so a ProviderError
-// sends only its reason.
-const failText = (error: unknown) =>
-  error instanceof ProviderError ? error.reason : causeText(error);
 
 // What kind of error ended a command, for the Keeper log: its tag, never
 // its text.
@@ -136,13 +115,13 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
       const handleClient = (socket: Socket) => {
         // The Keeper logs its own kind for a Caller that left, apart from a
         // Provider fault.
-        const sendFrame = (frame: unknown) =>
-          writeFrame(socket, provider.name, frame).pipe(
+        const toSocketError = (send: Effect.Effect<void, ProviderError>) =>
+          send.pipe(
             Effect.mapError(
               (error) => new SocketWriteError({ detail: error.reason }),
             ),
           );
-        let pending = "";
+        const reader = callerReader();
         // The lines in hand: a Caller that gives up writes its give-up
         // frame and closes at once, so the close waits for that frame.
         let handling: Promise<unknown> = Promise.resolve();
@@ -200,7 +179,9 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                   } else {
                     tally.err += event.bytes.length;
                   }
-                  const send = sendFrame(frameOf(event));
+                  const send = toSocketError(
+                    sendEvent(socket, provider.name, event),
+                  );
                   // An empty chunk carries no byte, so it is not the first.
                   return tally.firstMs === undefined && event.bytes.length > 0
                     ? Effect.flatMap(Clock.currentTimeMillis, (now) => {
@@ -214,7 +195,9 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                 tally.exit = event.code;
                 execEnded = true;
                 return log(start, "done").pipe(
-                  Effect.zipRight(sendFrame(frameOf(event))),
+                  Effect.zipRight(
+                    toSocketError(sendEvent(socket, provider.name, event)),
+                  ),
                 );
               }),
               Effect.as("done"),
@@ -228,13 +211,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                     : `error: ${errorKind(error)}`;
                 return log(start, ended).pipe(
                   Effect.zipRight(
-                    sendFrame(
-                      error instanceof SandboxGoneError
-                        ? { gone: error.id }
-                        : error instanceof LinkDroppedError
-                          ? { dropped: error.reason }
-                          : { fail: failText(error) },
-                    ),
+                    toSocketError(sendFailure(socket, provider.name, error)),
                   ),
                   Effect.orElseSucceed(() => undefined),
                   Effect.as(ended),
@@ -281,17 +258,20 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                 ),
               );
 
-        const handleLine = Effect.fn("keeper.handleLine")(function* (
-          line: string,
+        const handleMessage = Effect.fn("keeper.handleMessage")(function* (
+          message: CallerMessage,
         ) {
           if (input._tag === "Request") {
-            const request = yield* decodeRequestLine(line).pipe(
-              Effect.mapError(() => new BadRequestError()),
-            );
-            if ("info" in request) {
+            if (message._tag !== "Request") {
+              return yield* new BadRequestError();
+            }
+            const { request } = message;
+            if (request._tag === "Info") {
               input = { _tag: "Plain" };
               closeSocket = true;
-              yield* sendFrame(encodeReply({ info: connection.info }));
+              yield* toSocketError(
+                sendInfo(socket, provider.name, connection.info),
+              );
               const now = yield* Clock.currentTimeMillis;
               yield* writeKeeperLog(paths.log, {
                 at: new Date(now),
@@ -304,7 +284,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                 tookMs: 0,
                 ended: "done",
               });
-            } else if (request.stdin === true) {
+            } else if (request.stdin) {
               const mailbox = yield* Mailbox.make<Uint8Array, ProviderError>(
                 16,
               );
@@ -312,7 +292,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
               // forkDaemon: the exec must outlive this line-handler fiber
               // (a plain fork would be interrupted when the handler ends).
               running = yield* Effect.forkDaemon(
-                runExec(request.exec, {
+                runExec(request.argv, {
                   stdin: Mailbox.toStream(mailbox),
                 }),
               );
@@ -320,36 +300,31 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
               input = { _tag: "Plain" };
               // Forked as stdin mode is, so the socket keeps reading while
               // the command runs and sees the Caller leave.
-              running = yield* Effect.forkDaemon(runExec(request.exec));
+              running = yield* Effect.forkDaemon(runExec(request.argv));
             }
           } else if (input._tag === "Plain") {
-            // Only a give-up frame means anything after a plain request.
-            const frame = yield* Effect.option(decodeInputLine(line));
-            if (frame._tag === "Some" && "giveUp" in frame.value) {
+            // Only a give-up means anything after a plain request.
+            if (message._tag === "Input" && message.input._tag === "GiveUp") {
               endExec("gave up");
             }
           } else {
             const { mailbox } = input;
-            const frame = yield* decodeInputLine(line).pipe(
-              Effect.mapError(
-                () =>
-                  new ProviderError({
-                    provider: id.provider.name,
-                    reason: "bad input frame",
-                  }),
-              ),
-            );
-            // A give-up frame counts even after the input ended: a build
-            // sends its whole script, then runs.
-            if ("giveUp" in frame) {
+            if (message._tag !== "Input") {
+              return yield* new ProviderError({
+                provider: id.provider.name,
+                reason: "bad input frame",
+              });
+            }
+            const frame = message.input;
+            // A give-up counts even after the input ended: a build sends
+            // its whole script, then runs.
+            if (frame._tag === "GiveUp") {
               endExec("gave up");
             } else if (inputEnded) {
               // The input is over; later input frames mean nothing.
-            } else if ("in" in frame) {
+            } else if (frame._tag === "Stdin") {
               if (!execDone) {
-                yield* mailbox.offer(
-                  new Uint8Array(Buffer.from(frame.in, "base64")),
-                );
+                yield* mailbox.offer(frame.bytes);
               }
             } else {
               inputEnded = true;
@@ -363,16 +338,14 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
         });
 
         socket.on("data", (chunk) => {
-          pending += chunk.toString("utf8");
+          reader.add(chunk);
           socket.pause();
           handling = Runtime.runPromiseExit(runtime)(
             Effect.gen(function* () {
-              let newline = pending.indexOf("\n");
-              while (newline !== -1) {
-                const line = pending.slice(0, newline);
-                pending = pending.slice(newline + 1);
-                newline = pending.indexOf("\n");
-                yield* handleLine(line);
+              let message = reader.next();
+              while (message !== undefined) {
+                yield* handleMessage(message);
+                message = reader.next();
               }
             }).pipe(
               Effect.catchAll((error) =>
@@ -382,9 +355,7 @@ export const runKeeper = Effect.fn("keeper.runKeeper")(function* (
                       Effect.sync(() => {
                         closeSocket = true;
                       }),
-                      sendFrame({
-                        fail: causeText(error),
-                      }),
+                      toSocketError(sendFailure(socket, provider.name, error)),
                     )
                 ).pipe(Effect.orElseSucceed(() => undefined)),
               ),
