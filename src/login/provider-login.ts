@@ -1,23 +1,23 @@
 import type { FileSystem } from "@effect/platform";
-import { Clock, Config, Context, Effect, Option, type Redacted } from "effect";
+import { Clock, Config, Context, Effect, Option, Redacted } from "effect";
 import {
   LoginExpiredError,
   NotLoggedInError,
   type ProviderError,
   type ProviderUnavailableError,
 } from "../errors.ts";
-import { readLogins, type SavedLogin } from "./logins-file.ts";
+import { changeLogins, readLogins, type SavedLogin } from "./logins-file.ts";
 
-export const envTokenName = (provider: string) =>
+const envTokenName = (provider: string) =>
   `PROOFBOX_${provider.toUpperCase()}_TOKEN`;
 
 const envRegionName = (provider: string) =>
   `PROOFBOX_${provider.toUpperCase()}_REGION`;
 
-export const envToken = (provider: string) =>
+const envToken = (provider: string) =>
   Config.option(Config.redacted(envTokenName(provider)));
 
-export const envRegion = (provider: string) =>
+const envRegion = (provider: string) =>
   Config.option(Config.string(envRegionName(provider)));
 
 // A command run inside it acts with the saved login only, never the env
@@ -144,4 +144,27 @@ export const savedBrowserSession = Effect.fn(
     return yield* new LoginExpiredError({ provider });
   }
   return found.value.saved.session;
+});
+
+// A saved login's name in the replaced note: its account, or the
+// token's last four when it has none.
+const nameOf = (login: SavedLogin) =>
+  login.account ??
+  (login.way === "token"
+    ? `token …${Redacted.value(login.token).slice(-4)}`
+    : "the old login");
+
+// Saves the Provider's login in its slot, and returns the name of the
+// login it replaced, if any.
+export const saveLogin = Effect.fn("providerLogin.saveLogin")(function* (
+  provider: string,
+  login: SavedLogin,
+) {
+  const before = yield* changeLogins((logins) => ({
+    ...logins,
+    [provider]: login,
+  }));
+  return Option.map(Option.fromNullable(before[provider]), (previous) =>
+    nameOf(previous),
+  );
 });
