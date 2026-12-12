@@ -1426,6 +1426,34 @@ describe("Namespace Provider", () => {
     }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
+  it.effect("a create whose prep runs on records each Deadline it pushes", () =>
+    Effect.gen(function* () {
+      // Given: a Docker pull that never ends; each host extend lands in a queue
+      const stuck = yield* Deferred.make<void>();
+      const host = yield* dockerRun(stalledPull(stuck));
+      const extended = yield* Queue.unbounded<number>();
+      const { provider } = yield* makeProvider({
+        run: host.run,
+        answers: {
+          extend: (_region, _name, seconds) =>
+            Queue.offer(extended, seconds).pipe(Effect.asVoid),
+        },
+      });
+      // When: the keep-alive ticks at 0 s and again at 15 s
+      yield* Effect.fork(
+        provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
+      );
+      yield* Deferred.await(stuck);
+      yield* Queue.take(extended);
+      yield* TestClock.adjust(Duration.seconds(15));
+      yield* Queue.take(extended);
+      // Then: 15 s + 15 m idle + 60 s grace
+      expect(yield* nodeFs.readFileString((yield* sandboxPaths).deadline)).toBe(
+        "975\n",
+      );
+    }).pipe(prepConfig(), Effect.provide(capturedProgress)),
+  );
+
   it.effect("with no prep setting a stalled create stops at 15 minutes", () =>
     Effect.gen(function* () {
       // When: a Docker pull that never ends; no prep setting
@@ -1840,6 +1868,61 @@ describe("Namespace Provider", () => {
         ),
       ).toEqual([]);
     }).pipe(Effect.provide(capturedProgress)),
+  );
+
+  it.scoped(
+    "list removes the local files of a gone host ten minutes old, and keeps the rest",
+    () =>
+      Effect.gen(function* () {
+        // Given: one listed host and two gone ones, 11 and 5 minutes old
+        const runtime = yield* scopedTempDir("proofbox-runtime-");
+        yield* TestClock.setTime(Date.parse("2026-12-01T12:00:00Z"));
+        for (const [name, mtime] of [
+          ["abc123def4567", "2026-12-01T11:49:00Z"],
+          ["dead00000000a", "2026-12-01T11:49:00Z"],
+          ["new000000000b", "2026-12-01T11:55:00Z"],
+        ] as const) {
+          for (const suffix of [
+            ".key",
+            ".key.pub",
+            ".max-life",
+            ".deadline",
+            ".sshd-known-hosts",
+          ]) {
+            const file = join(runtime, `ns-us:${name}${suffix}`);
+            yield* nodeFs.writeFileString(file, "");
+            yield* nodeFs.utimes(file, new Date(mtime), new Date(mtime));
+          }
+        }
+        const { provider } = yield* makeProvider({
+          instances: [
+            {
+              id: "abc123def4567",
+              labels: { "proofbox.os": "linux" },
+              region: "us",
+            },
+          ],
+        });
+        // When: the list's answer is not this test's
+        yield* provider.list.pipe(withRuntime(runtime), Effect.ignore);
+        // Then
+        expect(
+          (yield* nodeFs.readDirectory(runtime))
+            .filter((name) => name.startsWith("ns-us:"))
+            .sort(),
+        ).toEqual([
+          "ns-us:abc123def4567.deadline",
+          "ns-us:abc123def4567.key",
+          "ns-us:abc123def4567.key.pub",
+          "ns-us:abc123def4567.max-life",
+          "ns-us:abc123def4567.sshd-known-hosts",
+          "ns-us:new000000000b.deadline",
+          "ns-us:new000000000b.key",
+          "ns-us:new000000000b.key.pub",
+          "ns-us:new000000000b.max-life",
+          "ns-us:new000000000b.sshd-known-hosts",
+        ]);
+      }).pipe(Effect.provide(capturedProgress)),
   );
 
   it.scoped(
