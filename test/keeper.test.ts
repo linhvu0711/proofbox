@@ -37,6 +37,7 @@ import {
   ProviderError,
   ProviderUnavailableError,
 } from "../src/errors.ts";
+import { lockOwnerFile } from "../src/file-lock.ts";
 import { runHelper } from "../src/helper.ts";
 import { runKeeper } from "../src/keeper/keeper.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
@@ -49,7 +50,7 @@ import {
   sendInput,
   sendRequest,
 } from "../src/keeper/protocol.ts";
-import { ownStart } from "../src/process-owner.ts";
+import { lockOwnerText, ownStart } from "../src/process-owner.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import {
   cleanupEnvs,
@@ -82,7 +83,6 @@ const alive = (pid: number) => {
 // The start lock a Keeper killed mid-start leaves: its owner is a pid
 // that no longer runs.
 const staleStartLock = Effect.fn("keeperTest.staleStartLock")(function* (
-  env: { runtime: string },
   name: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -91,9 +91,12 @@ const staleStartLock = Effect.fn("keeperTest.staleStartLock")(function* (
       Effect.as(process.exitCode, process.pid),
     ),
   );
-  const lock = join(env.runtime, `fake-${name}.start-lock`);
+  const lock = (yield* keeperPaths({ provider: "fake", name })).startLock;
   yield* fs.makeDirectory(lock);
-  yield* fs.writeFileString(join(lock, "owner"), `${dead}\nkilled\n\n`);
+  yield* fs.writeFileString(
+    lockOwnerFile(lock),
+    lockOwnerText({ pid: dead, token: "killed", started: "" }),
+  );
 });
 
 const runtimeConfig = (env: { runtime: string }) =>
@@ -759,7 +762,7 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
-        yield* staleStartLock(env, info.name);
+        yield* staleStartLock(info.name);
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         const listening = yield* Deferred.make<void>();
         // When
@@ -784,7 +787,7 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
-        yield* staleStartLock(env, info.name);
+        yield* staleStartLock(info.name);
         const keeper = fakeKeeper(fake, info.name);
         // When: two Keepers start together, and the one that lost ends
         const first = yield* Effect.forkScoped(keeper);
@@ -813,11 +816,16 @@ describe("Keeper", () => {
           Duration.hours(1),
         );
         const fs = yield* FileSystem.FileSystem;
-        const lock = join(env.runtime, `fake-${info.name}.start-lock`);
+        const lock = (yield* keeperPaths({ provider: "fake", name: info.name }))
+          .startLock;
         yield* fs.makeDirectory(lock);
         yield* fs.writeFileString(
-          join(lock, "owner"),
-          `${process.pid}\nreused\nThu Jan  1 00:00:00 1970\n`,
+          lockOwnerFile(lock),
+          lockOwnerText({
+            pid: process.pid,
+            token: "reused",
+            started: "Thu Jan  1 00:00:00 1970",
+          }),
         );
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         const listening = yield* Deferred.make<void>();
@@ -842,22 +850,25 @@ describe("Keeper", () => {
         Duration.hours(1),
       );
       const fs = yield* FileSystem.FileSystem;
-      const lock = join(env.runtime, `fake-${info.name}.start-lock`);
+      const lock = (yield* keeperPaths({ provider: "fake", name: info.name }))
+        .startLock;
+      const live = lockOwnerText({
+        pid: process.pid,
+        token: "live",
+        started: "",
+      });
       yield* fs.makeDirectory(lock);
-      yield* fs.writeFileString(
-        join(lock, "owner"),
-        `${process.pid}\nlive\n\n`,
-      );
+      yield* fs.writeFileString(lockOwnerFile(lock), live);
       // When
       const error = yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
-      const owner = yield* fs.readFileString(join(lock, "owner"));
+      const owner = yield* fs.readFileString(lockOwnerFile(lock));
       // Then
       expect({ error, owner }).toMatchObject({
         error: {
           _tag: "ProviderError",
           reason: `another Keeper of this Sandbox is still starting; delete ${lock} if it is stale`,
         },
-        owner: `${process.pid}\nlive\n\n`,
+        owner: live,
       });
     }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });

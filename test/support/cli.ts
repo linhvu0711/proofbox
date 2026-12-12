@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { Effect, Option } from "effect";
-import { parsePidFile, stillRuns } from "../../src/process-owner.ts";
+import { lockOwnerFile } from "../../src/file-lock.ts";
+import {
+  lockOwnerText,
+  parsePidFile,
+  stillRuns,
+} from "../../src/process-owner.ts";
 import { containerOf, removeContainers } from "./docker.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -139,7 +144,10 @@ export const keeperCannotStart: Readonly<Record<string, string>> = {
 export const lockOfDeadProcess = (dir: string): void => {
   const dead = spawnSync("true").pid;
   mkdirSync(dir);
-  writeFileSync(join(dir, "owner"), `${dead}\ndead\n\n`);
+  writeFileSync(
+    lockOwnerFile(dir),
+    lockOwnerText({ pid: dead, token: "dead", started: "" }),
+  );
 };
 
 export const trackTempDir = (dir: string): void => {
