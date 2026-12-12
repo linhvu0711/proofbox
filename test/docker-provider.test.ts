@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { NodeContext } from "@effect/platform-node";
 import { it } from "@effect/vitest";
-import { Effect, Option, Ref, Stream } from "effect";
+import { Effect, Option, Ref, Stream, TestClock } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import {
   type DockerClient,
@@ -215,6 +215,43 @@ describe("Docker Deadline file", () => {
           message:
             "Sandbox docker:abc123 is gone. Make a new one: proofbox create",
         });
+      }),
+  );
+
+  it.effect(
+    "extend on a Docker Sandbox writes the seconds left, for the container's clock",
+    () =>
+      Effect.gen(function* () {
+        // Given: proofbox's clock at 10 minutes and a Deadline at 25
+        const { host, writes } = yield* deadlineHost({
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+        });
+        const provider = makeDockerProvider({
+          client: makeDockerClient(nodeExecutor, host),
+          fs: nodeFs,
+        });
+        yield* TestClock.setTime(new Date("1970-01-01T00:10:00Z").getTime());
+        // When
+        yield* provider.extend(
+          { name: "abc123", region: undefined },
+          new Date("1970-01-01T00:25:00Z"),
+        );
+        // Then
+        expect(yield* Ref.get(writes)).toEqual([
+          [
+            "exec",
+            "-u",
+            "root",
+            "proofbox-abc123",
+            "sh",
+            "-c",
+            'tmp=/run/proofbox/.deadline.$$; printf "%s\\n" "$(( $(date +%s) + $1 ))" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
+            "sh",
+            "900",
+          ],
+        ]);
       }),
   );
 });

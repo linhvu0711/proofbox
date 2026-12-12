@@ -11,11 +11,8 @@ import {
 import { collectEvents } from "../command-events.ts";
 import { baseImage } from "../docker/base-image.ts";
 import type { DockerClient } from "../docker/docker-client.ts";
-import {
-  createDockerSandbox,
-  LINUX_CHECKS,
-  readDockerSandbox,
-} from "../docker/docker-provider.ts";
+import { createDockerSandbox } from "../docker/docker-provider.ts";
+import { dockerSandbox, LINUX_CHECKS } from "../docker/docker-sandbox.ts";
 import {
   causeText,
   type ProviderError,
@@ -55,8 +52,6 @@ class X11vncNotUpError extends Data.TaggedError("X11vncNotUpError")<{
   readonly reason: string;
 }> {}
 
-const containerOf = (ref: SandboxRef) => `proofbox-${ref.name.slice(0, 6)}`;
-
 // The host holds Docker itself plus the Sandbox container; keep 1 GB of the
 // Namespace size outside the container's limit so the host stays healthy.
 const MEMORY_RESERVE_GB = 1;
@@ -95,16 +90,21 @@ export const makeLinuxHost = (deps: {
   readonly fs: FileSystem.FileSystem;
   readonly dockerFor: (link: Link) => DockerClient<SandboxGoneError>;
 }): LinuxHost => {
-  const read = Effect.fn("linuxHost.read")(function* (
-    link: Link,
-    ref: SandboxRef,
-  ) {
-    const found = yield* readDockerSandbox(
+  // The Sandbox's container on the host the link reaches, named by the
+  // first six letters of the host id.
+  const sandboxOn = (link: Link, ref: SandboxRef) =>
+    dockerSandbox(
       deps.dockerFor(link),
       brandFor(ref),
       ref.name.slice(0, 6),
       ref.region,
     );
+
+  const read = Effect.fn("linuxHost.read")(function* (
+    link: Link,
+    ref: SandboxRef,
+  ) {
+    const found = yield* sandboxOn(link, ref).read;
     if (Option.isNone(found)) {
       // No container and no mark: create never made the Sandbox.
       const marked = yield* link.run(`test -e ${MADE_MARK}`);
@@ -113,22 +113,10 @@ export const makeLinuxHost = (deps: {
     return new SandboxInfo({ ...found.value, name: ref.name });
   });
 
-  // The container's Deadline file, `seconds` from the host's own clock.
-  const writeDeadline = Effect.fn("linuxHost.writeDeadline")(function* (
-    link: Link,
-    ref: SandboxRef,
-    seconds: number,
-  ) {
-    return yield* deps
-      .dockerFor(link)
-      .execText(containerOf(ref), "root", [
-        "sh",
-        "-c",
-        'tmp=/run/proofbox/.deadline.$$; printf "%s\\n" "$(( $(date +%s) + $1 ))" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
-        "sh",
-        String(seconds),
-      ]);
-  });
+  const writeDeadline = Effect.fn("linuxHost.writeDeadline")(
+    (link: Link, ref: SandboxRef, seconds: number) =>
+      sandboxOn(link, ref).writeDeadline(seconds),
+  );
 
   // The VNC password one Live view uses; its finalizer stops x11vnc once
   // the last view closes.
@@ -137,7 +125,7 @@ export const makeLinuxHost = (deps: {
     ref: SandboxRef,
   ) {
     const docker = deps.dockerFor(link);
-    const container = containerOf(ref);
+    const container = sandboxOn(link, ref).container;
     // The marker doubles as this session's slot and as the candidate
     // password; the flock'd script reuses an open session's password when
     // one is set, otherwise stores the candidate it reads from stdin, and
@@ -359,7 +347,7 @@ export const makeLinuxHost = (deps: {
     // The Base image must hide the host's workload token from user code:
     // neither the token file nor the link-local token service may answer.
     const docker = deps.dockerFor(link);
-    const container = containerOf(ref);
+    const container = sandboxOn(link, ref).container;
     yield* progress.step(
       "checking the Namespace token is out of reach",
       Effect.gen(function* () {
@@ -414,7 +402,7 @@ export const makeLinuxHost = (deps: {
     const docker = deps.dockerFor(link);
     const tag = snapshotTag(yield* readTenant(link), fingerprint);
     // The Setup script has ended by now, so nothing is mid-write.
-    yield* docker.commit(containerOf(ref), tag);
+    yield* docker.commit(sandboxOn(link, ref).container, tag);
     yield* docker.push(tag);
     yield* keepSnapshot(link, tag, progress);
   });
@@ -425,12 +413,7 @@ export const makeLinuxHost = (deps: {
     read,
     writeDeadline,
     checks: LINUX_CHECKS,
-    call: (link, ref) => {
-      const docker = deps.dockerFor(link);
-      const container = containerOf(ref);
-      return (argv, options) =>
-        docker.execStream(container, argv, options, "root");
-    },
+    call: (link, ref) => sandboxOn(link, ref).call,
     livePassword,
     offer: {
       sizes: LINUX_SIZES,

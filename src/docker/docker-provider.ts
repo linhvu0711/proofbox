@@ -8,12 +8,11 @@ import {
   Schedule,
   Schema,
 } from "effect";
-import type { ChecksShell } from "../command-checks.ts";
 import {
   deadlineSeconds,
   firstDeadline,
   nextDeadline,
-  parseDeadline,
+  secondsLeft,
 } from "../deadline.ts";
 import {
   ProviderError,
@@ -21,132 +20,38 @@ import {
   ToolBundleHashError,
 } from "../errors.ts";
 import { Progress } from "../progress.ts";
-import type {
-  ExecOptions,
-  Os,
-  Provider,
-  SandboxInfo,
-  SandboxRef,
-} from "../provider.ts";
+import type { Os, Provider, SandboxRef } from "../provider.ts";
 import { MadeSandboxName, makeSandboxName } from "../sandbox-id.ts";
 import {
   encodeLabels,
   labelsOwnedBy,
   type ProviderBrand,
-  sandboxInfoFromLabels,
 } from "../sandbox-labels.ts";
 import type { Size } from "../size.ts";
 import { ensureBaseImage, type ToolBundleFile } from "./base-image.ts";
 import type { DockerClient } from "./docker-client.ts";
-
-// The checks around a command in a Linux container, run as root: the
-// Deadline file `get` reads, the cgroup's OOM-kill count, and the command
-// as `app` in `/home/app`, as `docker exec -u app` ran it.
-export const LINUX_CHECKS: ChecksShell = {
-  push: 'tmp=/run/proofbox/.deadline.$$; printf "%s\\n" "$d" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
-  kills:
-    "{ cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control; } | sed -n 's/^oom_kill //p'",
-  run: 'unset PWD OLDPWD; HOME=/home/app setpriv --reuid=app --regid=app --init-groups "$@"',
-};
+import { dockerSandbox, LINUX_CHECKS } from "./docker-sandbox.ts";
 
 const DOCKER_BRAND: ProviderBrand = {
   provider: "docker",
   id: (name) => `docker:${name}`,
 };
 
-const containerOf = (name: string) => `proofbox-${name}`;
-
 const now = Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis));
 
 const failFor = (brand: ProviderBrand) => (reason: string) =>
   new ProviderError({ provider: brand.provider, reason });
-
-// The Sandbox in its container, or none when Docker has no such container.
-// A container that stops or goes between the inspect and the Deadline read
-// is gone or missing rather than malformed.
-export const readDockerSandbox = Effect.fn("dockerProvider.readDockerSandbox")(
-  function* <E>(
-    client: DockerClient<E>,
-    brand: ProviderBrand,
-    name: string,
-    region?: string,
-  ) {
-    const gone = new SandboxGoneError({ id: brand.id(name) });
-    const container = containerOf(name);
-    const found = yield* client.inspect(container);
-    if (Option.isNone(found)) {
-      return Option.none<SandboxInfo>();
-    }
-    if (!found.value.running) {
-      return yield* gone;
-    }
-    const read = yield* client.execText(container, "root", [
-      "cat",
-      "/run/proofbox/deadline",
-    ]);
-    const deadline = parseDeadline(read.stdout);
-    if (read.exitCode !== 0 || Option.isNone(deadline)) {
-      const stderr = read.stderr.toLowerCase();
-      if (stderr.includes("no such container")) {
-        return Option.none<SandboxInfo>();
-      }
-      if (stderr.includes("is not running")) {
-        return yield* gone;
-      }
-      return yield* failFor(brand)(
-        `could not read the Deadline: ${read.stderr.trim() || read.stdout.trim()}`,
-      );
-    }
-    return Option.some(
-      yield* sandboxInfoFromLabels(
-        brand,
-        name,
-        found.value.labels,
-        deadline.value,
-        region,
-      ),
-    );
-  },
-);
 
 const readOrGone = Effect.fn("dockerProvider.readOrGone")(function* <E>(
   client: DockerClient<E>,
   brand: ProviderBrand,
   name: string,
 ) {
-  const found = yield* readDockerSandbox(client, brand, name);
+  const found = yield* dockerSandbox(client, brand, name).read;
   if (Option.isNone(found)) {
     return yield* new SandboxGoneError({ id: brand.id(name) });
   }
   return found.value;
-});
-
-const writeDeadline = Effect.fn("dockerProvider.writeDeadline")(function* <E>(
-  client: DockerClient<E>,
-  brand: ProviderBrand,
-  name: string,
-  deadline: Date,
-) {
-  const written = yield* client.execText(containerOf(name), "root", [
-    "sh",
-    "-c",
-    'tmp=/run/proofbox/.deadline.$$; printf "%s\n" "$1" > "$tmp" && mv "$tmp" /run/proofbox/deadline',
-    "sh",
-    String(deadlineSeconds(deadline)),
-  ]);
-  if (written.exitCode !== 0) {
-    // A container that went is gone, as a read of it says.
-    const stderr = written.stderr.toLowerCase();
-    if (
-      stderr.includes("no such container") ||
-      stderr.includes("is not running")
-    ) {
-      return yield* new SandboxGoneError({ id: brand.id(name) });
-    }
-    return yield* failFor(brand)(
-      `could not write the Deadline: ${written.stderr.trim()}`,
-    );
-  }
 });
 
 // Tells the retry in waitForDesktop to check again; never reaches the
@@ -228,6 +133,7 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
   });
   const tryName = Effect.gen(function* () {
     const candidate = req.name ?? makeSandboxName();
+    const sandbox = dockerSandbox(client, brand, candidate);
     const labels = yield* encodeLabels(brand, {
       name: candidate,
       os: req.os,
@@ -242,9 +148,9 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       "--rm",
       "--init",
       "--name",
-      containerOf(candidate),
+      sandbox.container,
       "--hostname",
-      containerOf(candidate),
+      sandbox.container,
       "--shm-size",
       "512m",
       "--tmpfs",
@@ -271,7 +177,7 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       tag,
     ]);
     if (result.exitCode === 0) {
-      return candidate;
+      return { name: candidate, sandbox };
     }
     if (
       req.name === undefined &&
@@ -282,7 +188,7 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
     }
     return yield* fail(`docker run failed: ${result.stderr.trim()}`);
   });
-  const name = yield* tryName.pipe(
+  const { name, sandbox } = yield* tryName.pipe(
     Effect.retry({
       while: (error) => error instanceof NameClashError,
       times: req.name === undefined ? 4 : 0,
@@ -291,7 +197,7 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       fail("could not make a Sandbox name after 5 tries"),
     ),
   );
-  const container = containerOf(name);
+  const container = sandbox.container;
   const sandboxId = brand.id(name);
   return yield* Effect.gen(function* () {
     yield* waitForDesktop(client, brand, container);
@@ -314,11 +220,11 @@ const createWork = Effect.fn("dockerProvider.createWork")(function* <E>(
       }
     }
     const finished = yield* now;
-    yield* writeDeadline(
-      client,
-      brand,
-      name,
-      nextDeadline({ now: finished, idle: req.idle, maxLifeAt }),
+    yield* sandbox.writeDeadline(
+      secondsLeft(
+        nextDeadline({ now: finished, idle: req.idle, maxLifeAt }),
+        finished.getTime(),
+      ),
     );
     return yield* readOrGone(client, brand, name);
   }).pipe(
@@ -362,12 +268,19 @@ export const makeDockerProvider = (options: {
     return yield* readOrGone(client, brand, name);
   });
 
+  const extendTo = Effect.fn("DockerProvider.extendTo")(function* (
+    name: string,
+    deadline: Date,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* dockerSandbox(client, brand, name).writeDeadline(
+      secondsLeft(deadline, now),
+    );
+  });
+
   const extend = Effect.fn("DockerProvider.extend")(
     (sandbox: SandboxRef, deadline: Date) =>
-      Effect.zipRight(
-        get(sandbox),
-        writeDeadline(client, brand, sandbox.name, deadline),
-      ),
+      Effect.zipRight(get(sandbox), extendTo(sandbox.name, deadline)),
   );
 
   const list = Effect.gen(function* () {
@@ -394,14 +307,15 @@ export const makeDockerProvider = (options: {
 
   const del = Effect.fn("DockerProvider.del")(function* (sandbox: SandboxRef) {
     const name = sandbox.name;
-    const found = yield* client.inspect(containerOf(name));
+    const container = dockerSandbox(client, brand, name).container;
+    const found = yield* client.inspect(container);
     if (Option.isNone(found)) {
       return "gone" as const;
     }
     if (!labelsOwnedBy(found.value.labels, name)) {
       return "gone" as const;
     }
-    yield* client.remove(containerOf(name));
+    yield* client.remove(container);
     return "deleted" as const;
   });
 
@@ -421,18 +335,13 @@ export const makeDockerProvider = (options: {
       yield* ready;
     }
     const info = yield* get(sandbox);
-    const container = containerOf(sandbox.name);
     return {
       info,
       get: get(sandbox),
-      extend: (deadline: Date) =>
-        writeDeadline(client, brand, sandbox.name, deadline),
-      // One root `docker exec` per command: the command run's script
-      // pushes, counts, and drops to `app` around it (ADR 0015).
+      extend: (deadline: Date) => extendTo(sandbox.name, deadline),
       transport: {
         shell: LINUX_CHECKS,
-        call: (argv: ReadonlyArray<string>, options?: ExecOptions) =>
-          client.execStream(container, argv, options, "root"),
+        call: dockerSandbox(client, brand, sandbox.name).call,
         gone: () => gone(sandbox.name),
         fail: (reason: string) => fail(reason),
       },

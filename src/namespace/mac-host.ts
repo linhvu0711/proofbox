@@ -577,9 +577,14 @@ const writeMacDeadline = Effect.fn("macHost.writeDeadline")(function* (
   _ref: SandboxRef,
   seconds: number,
 ) {
-  return yield* link.run(
+  const written = yield* link.run(
     `tmp=${posix.join(MAC_STATE_DIR, ".deadline.$$")}; printf "%s\\n" "$(( $(date +%s) + ${seconds} ))" > "$tmp" && mv "$tmp" ${DEADLINE}`,
   );
+  if (written.exitCode !== 0) {
+    return yield* fail(
+      `could not write the Deadline: ${written.stderr.trim()}`,
+    );
+  }
 });
 
 // Every Known line about the Mac was proved on macOS 26; with no selector

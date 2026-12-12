@@ -728,6 +728,11 @@ describe("Namespace Provider", () => {
       stderr:
         "Error response from daemon: No such container: proofbox-abc123\n",
     },
+    {
+      why: "stopped",
+      stderr:
+        "Error response from daemon: container 7f3c9a1b2d4e is not running\n",
+    },
   ])(
     "extend on a Linux Sandbox whose container $why fails as gone",
     ({ stderr }) =>

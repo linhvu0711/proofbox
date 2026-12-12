@@ -18,7 +18,7 @@ import type {
 } from "../provider.ts";
 import { formatSandboxId } from "../sandbox-id.ts";
 import type { Size } from "../size.ts";
-import type { HostResult, Link } from "./ssh-link.ts";
+import type { Link } from "./ssh-link.ts";
 
 // What the Namespace Provider asks of one host's OS. The Provider keeps the
 // Namespace API calls and list, and create (`namespace-create.ts`) runs the
@@ -40,13 +40,14 @@ export interface NamespaceHost {
     link: Link,
     ref: SandboxRef,
   ) => Effect.Effect<SandboxInfo, SandboxCallError>;
-  // Sets the Sandbox's Deadline `seconds` from the host's own clock.
+  // Sets the Sandbox's Deadline `seconds` from the host's own clock. A
+  // Sandbox that went fails gone.
   readonly writeDeadline: (
     link: Link,
     ref: SandboxRef,
     seconds: number,
   ) => Effect.Effect<
-    HostResult,
+    void,
     ProviderError | ProviderUnavailableError | SandboxGoneError
   >;
   // The shell the command run's checks are written in (ADR 0015).
