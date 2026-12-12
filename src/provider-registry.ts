@@ -1,7 +1,6 @@
 import { CommandExecutor, FileSystem } from "@effect/platform";
 import { Effect, Layer, Option } from "effect";
 import { causeText, ProviderError } from "./errors.ts";
-import type { Link } from "./namespace/ssh-link.ts";
 import { type ProviderEntry, Providers } from "./provider.ts";
 import { spawnDetached } from "./spawn-detached.ts";
 
@@ -42,56 +41,38 @@ export const ProvidersLive = Layer.effect(
     const namespace = yield* Effect.cached(
       importFor("namespace", () =>
         Promise.all([
-          import("./docker/docker-client.ts"),
           import("./namespace/namespace-api.ts"),
           import("./namespace/namespace-login.ts"),
           import("./namespace/namespace-provider.ts"),
           import("./namespace/ssh-link.ts"),
           import("./namespace/linux-host.ts"),
           import("./namespace/mac-host.ts"),
-          import("./namespace/link-docker.ts"),
         ]),
       ).pipe(
-        Effect.map(
-          ([
-            client,
-            api,
-            login,
-            provider,
-            link,
-            linuxHost,
-            macHost,
-            linkDocker,
-          ]) => {
-            const namespaceLogin = login.makeNamespaceLogin(fs);
-            const namespaceApi = api.makeNamespaceApi({
-              login: namespaceLogin,
-            });
-            const openLink = link.makeOpenLink(namespaceApi, executor, fs);
-            const dockerFor = (sandbox: Link) =>
-              client.makeDockerClient(
+        Effect.map(([api, login, provider, link, linuxHost, macHost]) => {
+          const namespaceLogin = login.makeNamespaceLogin(fs);
+          const namespaceApi = api.makeNamespaceApi({
+            login: namespaceLogin,
+          });
+          const openLink = link.makeOpenLink(namespaceApi, executor, fs);
+          return provider.makeNamespaceProvider({
+            api: namespaceApi,
+            executor,
+            login: namespaceLogin,
+            openLink,
+            forward: link.makeSshForward(namespaceApi, executor, fs),
+            fs,
+            spawnDetached,
+            hosts: {
+              linux: linuxHost.makeLinuxHost({
+                api: namespaceApi,
+                fs,
                 executor,
-                linkDocker.linkDockerHost(sandbox),
-              );
-            return provider.makeNamespaceProvider({
-              api: namespaceApi,
-              executor,
-              login: namespaceLogin,
-              openLink,
-              forward: link.makeSshForward(namespaceApi, executor, fs),
-              fs,
-              spawnDetached,
-              hosts: {
-                linux: linuxHost.makeLinuxHost({
-                  api: namespaceApi,
-                  fs,
-                  dockerFor,
-                }),
-                macos: macHost.makeMacHost({ fs }),
-              },
-            });
-          },
-        ),
+              }),
+              macos: macHost.makeMacHost({ fs }),
+            },
+          });
+        }),
       ),
     );
     const providers = new Map<string, ProviderEntry>([

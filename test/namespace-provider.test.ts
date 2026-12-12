@@ -26,7 +26,6 @@ import {
   pushFailedTrailer,
 } from "../src/command-checks.ts";
 import { execInSandbox } from "../src/commands/exec.ts";
-import { makeDockerClient } from "../src/docker/docker-client.ts";
 import {
   LinkDroppedError,
   NotLoggedInError,
@@ -36,7 +35,6 @@ import {
   TokenPermissionError,
 } from "../src/errors.ts";
 import { hostFiles } from "../src/host-files.ts";
-import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { type LinuxHost, makeLinuxHost } from "../src/namespace/linux-host.ts";
 import type {
   InstanceListed,
@@ -394,8 +392,7 @@ const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
       linux: makeLinuxHost({
         api,
         fs: nodeFs,
-        dockerFor: (link) =>
-          makeDockerClient(nodeExecutor, linkDockerHost(link)),
+        executor: nodeExecutor,
       }),
       macos: options.macos ?? unusedHost("macos"),
     },
@@ -678,8 +675,6 @@ describe("Namespace Provider", () => {
             ReadonlyArray<readonly [string, string, ReadonlyArray<string>]>
           >([]);
           const { api } = yield* fakeNamespaceApi({ answers: hostAnswers });
-          const dockerFor = (sandbox: Link) =>
-            makeDockerClient(nodeExecutor, linkDockerHost(sandbox));
           const openLink = () => Effect.succeed(link);
           const provider = makeNamespaceProvider({
             executor: nodeExecutor,
@@ -694,7 +689,7 @@ describe("Namespace Provider", () => {
                 [provider, rel, args] as const,
               ]),
             hosts: {
-              linux: makeLinuxHost({ api, fs: nodeFs, dockerFor }),
+              linux: makeLinuxHost({ api, fs: nodeFs, executor: nodeExecutor }),
               macos: unusedHost("macos"),
             },
           });
@@ -2360,8 +2355,7 @@ const warmNamespace = (
         linux: makeLinuxHost({
           api,
           fs: nodeFs,
-          dockerFor: (link) =>
-            makeDockerClient(nodeExecutor, linkDockerHost(link)),
+          executor: nodeExecutor,
         }),
         macos: unusedHost("macos"),
       },

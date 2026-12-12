@@ -1,4 +1,4 @@
-import { FileSystem } from "@effect/platform";
+import { type CommandExecutor, FileSystem } from "@effect/platform";
 import {
   Data,
   Duration,
@@ -10,7 +10,7 @@ import {
 } from "effect";
 import { collectEvents } from "../command-events.ts";
 import { baseImage } from "../docker/base-image.ts";
-import { containerGone, type DockerClient } from "../docker/docker-client.ts";
+import { containerGone, makeDockerClient } from "../docker/docker-client.ts";
 import { createDockerSandbox } from "../docker/docker-provider.ts";
 import { dockerSandbox, LINUX_CHECKS } from "../docker/docker-sandbox.ts";
 import {
@@ -23,6 +23,7 @@ import {
 import { Progress } from "../progress.ts";
 import { SandboxInfo, type SandboxRef } from "../provider.ts";
 import { makeSandboxName } from "../sandbox-id.ts";
+import { linkDockerHost } from "./link-docker.ts";
 import type { NamespaceApi } from "./namespace-api.ts";
 import {
   brandFor,
@@ -88,13 +89,17 @@ export interface LinuxHost extends NamespaceHost {
 export const makeLinuxHost = (deps: {
   readonly api: NamespaceApi;
   readonly fs: FileSystem.FileSystem;
-  readonly dockerFor: (link: Link) => DockerClient<SandboxGoneError>;
+  readonly executor: CommandExecutor.CommandExecutor;
 }): LinuxHost => {
+  // The Docker on the host the link reaches.
+  const dockerOn = (link: Link) =>
+    makeDockerClient(deps.executor, linkDockerHost(link));
+
   // The Sandbox's container on the host the link reaches, named by the
   // first six letters of the host id.
   const sandboxOn = (link: Link, ref: SandboxRef) =>
     dockerSandbox(
-      deps.dockerFor(link),
+      dockerOn(link),
       brandFor(ref),
       ref.name.slice(0, 6),
       ref.region,
@@ -124,7 +129,7 @@ export const makeLinuxHost = (deps: {
     link: Link,
     ref: SandboxRef,
   ) {
-    const docker = deps.dockerFor(link);
+    const docker = dockerOn(link);
     const sandbox = sandboxOn(link, ref);
     // The marker doubles as this session's slot and as the candidate
     // password; the flock'd script reuses an open session's password when
@@ -203,8 +208,7 @@ export const makeLinuxHost = (deps: {
   // A Snapshot without an expiry is kept forever; failing to set one only
   // costs registry space, so it warns and goes on.
   const keepSnapshot = (link: Link, tag: string, progress: Progress) =>
-    deps
-      .dockerFor(link)
+    dockerOn(link)
       .repoDigest(tag)
       .pipe(
         Effect.flatMap((digest) =>
@@ -233,8 +237,7 @@ export const makeLinuxHost = (deps: {
   // not hold is skipped. Every digest gets its call even when one fails,
   // so a child never expires before its index.
   const keepBase = (link: Link, tag: string, progress: Progress) =>
-    deps
-      .dockerFor(link)
+    dockerOn(link)
       .registryDigests(tag)
       .pipe(
         Effect.flatMap((digests) =>
@@ -268,7 +271,7 @@ export const makeLinuxHost = (deps: {
   ) {
     const tag = snapshotTag(tenant, fingerprint);
     const pulled = yield* progress
-      .step("pulling the Snapshot", deps.dockerFor(link).pull(tag))
+      .step("pulling the Snapshot", dockerOn(link).pull(tag))
       .pipe(
         Effect.catchAll((error) =>
           progress
@@ -319,7 +322,7 @@ export const makeLinuxHost = (deps: {
         : yield* Effect.forkScoped(keepBase(link, baseTag, progress));
     const info = yield* createDockerSandbox(
       {
-        client: deps.dockerFor(link),
+        client: dockerOn(link),
         fs: deps.fs,
         brand: brandFor(ref),
         imageTag: snapshotImage ?? baseTag,
@@ -398,7 +401,7 @@ export const makeLinuxHost = (deps: {
     fingerprint: string,
   ) {
     const progress = yield* Progress;
-    const docker = deps.dockerFor(link);
+    const docker = dockerOn(link);
     const tag = snapshotTag(yield* readTenant(link), fingerprint);
     // The Setup script has ended by now, so nothing is mid-write.
     yield* docker.commit(sandboxOn(link, ref).container, tag);
