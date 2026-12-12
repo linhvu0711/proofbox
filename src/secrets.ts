@@ -1,6 +1,5 @@
 import { FileSystem, type Error as PlatformError } from "@effect/platform";
 import { Effect, Redacted, Schema } from "effect";
-import { withDeadlinePush } from "./deadline.ts";
 import {
   isSystemError,
   localFailure,
@@ -146,22 +145,16 @@ export const sendSecrets = Effect.fn("secrets.sendSecrets")(function* (
   const body = envBody(secrets);
   yield* progress.step(
     `sending ${secrets.length} ${secrets.length === 1 ? "Secret" : "Secrets"}`,
-    withDeadlinePush(
-      provider,
-      id,
-      info,
-    )(
-      Effect.gen(function* () {
-        const code = yield* writeSandboxFile(
-          rawId,
-          sandboxFiles(provider, id.name, info.os).secrets,
-          new TextEncoder().encode(body),
-          { executable: false },
-        );
-        if (code !== 0) {
-          return yield* new SecretsSendFailedError({ id: rawId, code });
-        }
-      }),
-    ),
+    Effect.gen(function* () {
+      const code = yield* writeSandboxFile(
+        rawId,
+        sandboxFiles(provider, id.name, info.os).secrets,
+        new TextEncoder().encode(body),
+        { executable: false },
+      );
+      if (code !== 0) {
+        return yield* new SecretsSendFailedError({ id: rawId, code });
+      }
+    }),
   );
 });

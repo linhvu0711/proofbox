@@ -220,6 +220,8 @@ export const createSandbox = Effect.fn("create.createSandbox")(
         }
       }
       // The Snapshot is saved before the Secrets go in, so it holds none.
+      // The Snapshot save goes through the Provider, not the Keeper, so it
+      // pushes the Deadline itself (ADR 0029).
       if (!reused && fp !== undefined && snapshots !== undefined) {
         // A Snapshot only saves time later; a failed save must not fail
         // the create.
