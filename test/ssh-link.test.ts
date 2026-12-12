@@ -3,6 +3,7 @@ import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import { it } from "@effect/vitest";
 import { Effect, Fiber, Ref, Stream } from "effect";
 import { describe, expect } from "vitest";
+import { hostFiles } from "../src/host-files.ts";
 import { keeperPaths } from "../src/keeper/paths.ts";
 import type { InstanceListed } from "../src/namespace/namespace-api.ts";
 import { makeOpenLink, makeSshForward } from "../src/namespace/ssh-link.ts";
@@ -30,15 +31,18 @@ const askedSshConfig = Effect.fn("sshLink.askedSshConfig")(
     ),
 );
 
-// An `ssh` that exits 0 on every call, so the link comes back without a
-// real handshake.
-const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* () {
+// An `ssh` that logs its argv and exits 0 on every call, so the link comes
+// back without a real handshake.
+const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* (log: string) {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
   yield* fs.makeDirectory(binDir);
   const path = join(binDir, "ssh");
-  yield* fs.writeFileString(path, "#!/bin/sh\nexit 0\n");
+  yield* fs.writeFileString(
+    path,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexit 0\n`,
+  );
   yield* fs.chmod(path, 0o755);
   return { binDir, path };
 });
@@ -77,53 +81,66 @@ const fakeSshReading = Effect.fn("sshLink.fakeSshReading")(function* () {
   return { binDir, path };
 });
 
+// The Keeper as a link's owner, with the log of Sandbox abc123def4567's
+// Keeper.
+const keeperOwner = Effect.map(
+  keeperPaths({ provider: "ns", name: "abc123def4567" }),
+  (paths) => ({ by: "keeper" as const, log: paths.log }),
+);
+
 describe("ssh link", () => {
   it.effect(
     "the link dials the GetSSHConfig endpoint with its key and pinned host keys",
     () => {
-      return inRuntime(() =>
+      return inRuntime((runtime) =>
         Effect.gen(function* () {
-          const fake = yield* fakeSsh();
+          const log = join(runtime, "ssh.log");
+          const fake = yield* fakeSsh(log);
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
-          const paths = yield* keeperPaths({
-            provider: "ns",
+          const files = yield* hostFiles({
+            prefix: "ns",
+            region: undefined,
             name: "abc123def4567",
           });
           // The gateway key lives next to the control socket under a name
           // with no .pub sibling — ssh would compare the ephemeral key to
           // the create-time local public key otherwise.
-          const sshKey = `${paths.control.replace(/\.ctl$/, "")}.sshkey`;
+          const sshKey = `${files.control.replace(/\.ctl$/, "")}.sshkey`;
           // When
           const link = yield* makeOpenLink(api, executor, nodeFs, fake.path)(
             { name: "abc123def4567", region: "us" },
-            paths,
-            "keeper",
+            files,
+            yield* keeperOwner,
             { to: "gateway" },
           );
+          yield* link.run("true");
           // Then: GetSSHConfig was asked in the id's region for its instance
           expect(yield* askedSshConfig(calls)).toEqual([
             ["us", "abc123def4567"],
           ]);
           // ... and the ssh argv holds the key, the pinned host keys, and the
           // endpoint target
-          expect(link.ssh).toContain("-i");
-          expect(link.ssh).toContain(sshKey);
-          expect(link.ssh).toContain("abc123def4567@ssh.iad4.namespace.so");
-          expect(link.ssh).toContain("StrictHostKeyChecking=yes");
-          expect(link.ssh).toContain(`UserKnownHostsFile=${paths.knownHosts}`);
-          expect(link.ssh).not.toContain("StrictHostKeyChecking=no");
-          // The key file holds the returned key, owner-only
           const fs = yield* FileSystem.FileSystem;
+          const argv = (yield* fs.readFileString(log))
+            .trim()
+            .split("\n")
+            .at(-1);
+          expect(argv).toContain(` -i ${sshKey} `);
+          expect(argv).toContain("abc123def4567@ssh.iad4.namespace.so");
+          expect(argv).toContain("StrictHostKeyChecking=yes");
+          expect(argv).toContain(`UserKnownHostsFile=${files.knownHosts}`);
+          expect(argv).not.toContain("StrictHostKeyChecking=no");
+          // The key file holds the returned key, owner-only
           expect(yield* fs.readFileString(sshKey)).toBe(
             new TextDecoder().decode(PEM),
           );
           expect((yield* fs.stat(sshKey)).mode & 0o777).toBe(0o600);
           // ... and the known_hosts file pins the returned host keys, owner-only
-          expect(yield* fs.readFileString(paths.knownHosts)).toBe(
+          expect(yield* fs.readFileString(files.knownHosts)).toBe(
             `ssh.iad4.namespace.so ${HOST_KEY}\n`,
           );
-          expect((yield* fs.stat(paths.knownHosts)).mode & 0o777).toBe(0o600);
+          expect((yield* fs.stat(files.knownHosts)).mode & 0o777).toBe(0o600);
         }),
       );
     },
@@ -214,14 +231,15 @@ describe("ssh link", () => {
         const fake = yield* fakeSshReading();
         const { api } = yield* sandboxApi();
         const executor = yield* CommandExecutor.CommandExecutor;
-        const paths = yield* keeperPaths({
-          provider: "ns",
+        const files = yield* hostFiles({
+          prefix: "ns",
+          region: undefined,
           name: "abc123def4567",
         });
         const link = yield* makeOpenLink(api, executor, nodeFs, fake.path)(
           { name: "abc123def4567", region: "us" },
-          paths,
-          "keeper",
+          files,
+          yield* keeperOwner,
           { to: "gateway" },
         );
         // When
@@ -246,55 +264,56 @@ describe("ssh link", () => {
     ],
   ] as const) {
     it.effect(name, () => {
-      return inRuntime(() =>
+      return inRuntime((runtime) =>
         Effect.gen(function* () {
           // Given
-          const fake = yield* fakeSsh();
+          const log = join(runtime, "ssh.log");
+          const fake = yield* fakeSsh(log);
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
-          const paths = yield* keeperPaths({
-            provider: "ns",
+          const files = yield* hostFiles({
+            prefix: "ns",
+            region: undefined,
             name: "abc123def4567",
           });
-          const sshKey = `${paths.control.replace(/\.ctl$/, "")}.sshkey`;
+          const sshKey = `${files.control.replace(/\.ctl$/, "")}.sshkey`;
           if (ride) {
             yield* (yield* FileSystem.FileSystem).writeFileString(
-              `${paths.control.replace(/\.ctl$/, "")}.sshtarget`,
+              `${files.control.replace(/\.ctl$/, "")}.sshtarget`,
               "abc123def4567@ssh.iad4.namespace.so\n",
             );
           }
           // When
           const link = yield* makeOpenLink(api, executor, nodeFs, fake.path)(
             { name: "abc123def4567", region: "us" },
-            paths,
-            ride ? "cli" : "keeper",
+            files,
+            ride ? { by: "cli" } : yield* keeperOwner,
             { to: "sshd", user },
           );
+          yield* link.run("true");
           // Then
           expect(yield* askedSshConfig(calls)).toEqual(
             ride ? [] : [["us", "abc123def4567"]],
           );
-          expect(link.ssh.slice(0, 4)).toEqual([
-            "-S",
-            paths.control,
-            "-i",
-            paths.key,
-          ]);
-          expect(link.ssh).toContain(
-            `UserKnownHostsFile=${paths.sshdKnownHosts}`,
-          );
-          expect(link.ssh).toContain("StrictHostKeyChecking=yes");
-          expect(link.ssh.at(-1)).toBe(
-            user === "root" ? "root@127.0.0.1" : "runner@127.0.0.1",
-          );
-          expect(link.ssh).toContain(
-            `ProxyCommand='${fake.path}' '-i' '${sshKey}' '-o' 'BatchMode=yes' '-o' 'StrictHostKeyChecking=yes' '-o' 'UserKnownHostsFile=${paths.knownHosts}' '-o' 'LogLevel=ERROR' '-o' 'ServerAliveInterval=10' '-o' 'ServerAliveCountMax=3' '-W' '127.0.0.1:22' 'abc123def4567@ssh.iad4.namespace.so'`,
+          const argv =
+            (yield* (yield* FileSystem.FileSystem).readFileString(log))
+              .trim()
+              .split("\n")
+              .at(-1) ?? "";
+          const start = `-S ${files.control} -i ${files.key} `;
+          expect(argv.slice(0, start.length)).toBe(start);
+          expect(argv).toContain(`UserKnownHostsFile=${files.sshdKnownHosts}`);
+          expect(argv).toContain("StrictHostKeyChecking=yes");
+          const end = ` ${user}@127.0.0.1 true`;
+          expect(argv.slice(-end.length)).toBe(end);
+          expect(argv).toContain(
+            `ProxyCommand='${fake.path}' '-i' '${sshKey}' '-o' 'BatchMode=yes' '-o' 'StrictHostKeyChecking=yes' '-o' 'UserKnownHostsFile=${files.knownHosts}' '-o' 'LogLevel=ERROR' '-o' 'ServerAliveInterval=10' '-o' 'ServerAliveCountMax=3' '-W' '127.0.0.1:22' 'abc123def4567@ssh.iad4.namespace.so'`,
           );
           // ... and the master carries keep-alive, so a stalled link ends in
           // 30 to 40 s, not at the 120 s helper limit
-          expect(link.ssh).toContain("ServerAliveInterval=10");
-          expect(link.ssh).toContain("ServerAliveCountMax=3");
-          expect(link.ssh).not.toContain("abc123def4567@ssh.iad4.namespace.so");
+          expect(argv).toContain("ServerAliveInterval=10");
+          expect(argv).toContain("ServerAliveCountMax=3");
+          expect(argv).not.toContain(" abc123def4567@ssh.iad4.namespace.so");
         }),
       );
     });
@@ -315,8 +334,9 @@ describe("Keeper link reopen", () => {
           // Given: an API that notes each SSH access it gives
           const { api, calls } = yield* sandboxApi(here);
           const executor = yield* CommandExecutor.CommandExecutor;
-          const paths = yield* keeperPaths({
-            provider: "ns",
+          const files = yield* hostFiles({
+            prefix: "ns",
+            region: undefined,
             name: "abc123def4567",
           });
           const openLink = makeOpenLink(api, executor, nodeFs, fake.path);
@@ -325,12 +345,12 @@ describe("Keeper link reopen", () => {
           // link once that scope has closed
           yield* Effect.scoped(
             Effect.zipRight(
-              openLink(ref, paths, "cli", { to: "gateway" }),
-              openLink(ref, paths, "cli", { to: "sshd", user: "root" }),
+              openLink(ref, files, { by: "cli" }, { to: "gateway" }),
+              openLink(ref, files, { by: "cli" }, { to: "sshd", user: "root" }),
             ),
           );
           yield* Effect.scoped(
-            openLink(ref, paths, "cli", { to: "sshd", user: "root" }),
+            openLink(ref, files, { by: "cli" }, { to: "sshd", user: "root" }),
           );
           // Then
           expect({

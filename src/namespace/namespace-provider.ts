@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { type CommandExecutor, FileSystem } from "@effect/platform";
 import { Clock, Duration, Effect, Either, Fiber, Option, Ref } from "effect";
 import {
@@ -7,7 +6,13 @@ import {
   ProviderUnavailableError,
   platformReason,
 } from "../errors.ts";
-import { type KeeperPaths, keeperPaths, runtimeDir } from "../keeper/paths.ts";
+import {
+  type HostFiles,
+  hostFiles,
+  listHosts,
+  removeHostFiles,
+} from "../host-files.ts";
+import { keeperPathsOf } from "../keeper/paths.ts";
 import { readOptionalFile } from "../optional-file.ts";
 import type {
   ListResult,
@@ -17,7 +22,7 @@ import type {
   UnfinishedSandbox,
 } from "../provider.ts";
 import { fileStem } from "../sandbox-id.ts";
-import { pushHostLife } from "./host-life.ts";
+import { makeHostLife } from "./host-life.ts";
 import type { LinuxHost } from "./linux-host.ts";
 import type {
   ApiError,
@@ -26,19 +31,14 @@ import type {
   NamespaceApi,
 } from "./namespace-api.ts";
 import { makeNamespaceCreate } from "./namespace-create.ts";
-import {
-  fail,
-  gone,
-  type NamespaceHost,
-  removeHostFiles,
-  sandboxId,
-} from "./namespace-host.ts";
+import { fail, gone, type NamespaceHost, sandboxId } from "./namespace-host.ts";
 import { NAMESPACE_LOGIN_FILES, tenantTokenFor } from "./namespace-login.ts";
 import { completeLogin, startLogin } from "./namespace-signin.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
-import type { Link, OpenLink, SshForward } from "./ssh-link.ts";
+import type { Link, LinkOwner, OpenLink, SshForward } from "./ssh-link.ts";
 
 const PRUNE_AGE = Duration.minutes(10);
+const LINK_BUMP = Duration.seconds(120);
 
 export const makeNamespaceProvider = (deps: {
   readonly api: NamespaceApi;
@@ -60,11 +60,11 @@ export const makeNamespaceProvider = (deps: {
 }): Provider => {
   const api = deps.api;
   const forward = deps.forward;
-  const paths = (name: string) =>
-    keeperPaths({ provider: "ns", name }).pipe(
+  const life = makeHostLife({ api, fs: deps.fs });
+  const filesOf = (ref: SandboxRef) =>
+    hostFiles({ prefix: "ns", region: ref.region, name: ref.name }).pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
     );
-  const refPaths = (ref: SandboxRef) => paths(fileStem(ref));
   // The one place an OS picks its host. Hosts made before the OS label
   // existed are Linux.
   const hostFor = (os: string | undefined) =>
@@ -73,7 +73,7 @@ export const makeNamespaceProvider = (deps: {
   const hostOf = Effect.fn("NamespaceProvider.hostOf")(function* (
     ref: SandboxRef,
   ) {
-    const file = (yield* refPaths(ref)).os;
+    const file = (yield* filesOf(ref)).os;
     const text = yield* readOptionalFile(file).pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
       Effect.mapError((error) =>
@@ -94,10 +94,10 @@ export const makeNamespaceProvider = (deps: {
   // 0024).
   const reachSshd = Effect.fn("NamespaceProvider.reachSshd")(function* (
     ref: SandboxRef,
-    paths: KeeperPaths,
+    files: HostFiles,
   ) {
     const pinned = yield* deps.fs
-      .exists(paths.sshdKnownHosts)
+      .exists(files.sshdKnownHosts)
       .pipe(Effect.orElseSucceed(() => false));
     if (!pinned) {
       return yield* new ProviderUnavailableError({
@@ -108,30 +108,42 @@ export const makeNamespaceProvider = (deps: {
   });
 
   // Link bring-up can outlast a short host Deadline, so every open first
-  // bumps the host's own lifetime: detached for a CLI link, a fiber of the
-  // Keeper for its own.
+  // pushes the host's own lifetime by 120 s, or by its caller's push when
+  // that is longer: detached for a CLI link, a fiber of the Keeper for its
+  // own.
   const openLink = Effect.fn("NamespaceProvider.openLink")(function* (
     ref: SandboxRef,
-    owner: "cli" | "keeper",
-    knownHost?: NamespaceHost,
+    owner: LinkOwner["by"],
+    options: {
+      readonly host?: NamespaceHost;
+      readonly push?: Duration.Duration;
+    } = {},
   ) {
-    const host = knownHost ?? (yield* hostOf(ref));
-    const hostPaths = yield* refPaths(ref);
-    yield* reachSshd(ref, hostPaths);
+    const host = options.host ?? (yield* hostOf(ref));
+    const files = yield* filesOf(ref);
+    yield* reachSshd(ref, files);
+    const push = Duration.max(options.push ?? LINK_BUMP, LINK_BUMP);
     if (owner === "keeper") {
-      yield* Effect.forkScoped(
-        pushHostLife(api, ref, Duration.seconds(120)).pipe(
-          Effect.provideService(FileSystem.FileSystem, deps.fs),
-        ),
-      );
+      yield* Effect.forkScoped(life.push(ref, push));
     } else {
       yield* deps.spawnDetached("namespace", "namespace/extend-main", [
         ref.region ?? "",
         ref.name,
-        "120",
+        String(Duration.toSeconds(push)),
       ]);
     }
-    return yield* deps.openLink(ref, hostPaths, owner, {
+    const linkOwner: LinkOwner =
+      owner === "keeper"
+        ? {
+            by: "keeper",
+            log: (yield* keeperPathsOf({
+              prefix: "ns",
+              region: ref.region,
+              name: ref.name,
+            }).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs))).log,
+          }
+        : { by: "cli" };
+    return yield* deps.openLink(ref, files, linkOwner, {
       to: "sshd",
       user: host.sshd.user,
     });
@@ -142,29 +154,24 @@ export const makeNamespaceProvider = (deps: {
   const withCliLink = <A, E, R>(
     ref: SandboxRef,
     use: (link: Link) => Effect.Effect<A, E, R>,
-    host?: NamespaceHost,
+    options: {
+      readonly host?: NamespaceHost;
+      readonly push?: Duration.Duration;
+    } = {},
   ): Effect.Effect<A, ApiLoginError | ApiError | E, R> =>
     Effect.scoped(
       Effect.gen(function* () {
-        const link = yield* openLink(ref, "cli", host);
+        const link = yield* openLink(ref, "cli", options);
         return yield* use(link);
       }),
     );
 
   const getAs = (host: NamespaceHost, ref: SandboxRef) =>
-    withCliLink(ref, (link) => host.read(link, ref), host);
+    withCliLink(ref, (link) => host.read(link, ref), { host });
 
   const get = Effect.fn("NamespaceProvider.get")(function* (ref: SandboxRef) {
     return yield* getAs(yield* hostOf(ref), ref);
   });
-
-  // The local record of the Deadline, which the detached host-expiry reads.
-  const recordDeadline = (file: string, deadline: Date) =>
-    deps.fs
-      .writeFileString(file, String(Math.ceil(deadline.getTime() / 1000)), {
-        mode: 0o600,
-      })
-      .pipe(Effect.ignore);
 
   const checkWritten = (
     ref: SandboxRef,
@@ -188,19 +195,14 @@ export const makeNamespaceProvider = (deps: {
     // The detached host-expiry destroys the host at this instant: the
     // record lands before the push so a link that is slow or dead cannot
     // leave the host living past the Sandbox's Deadline.
-    yield* recordDeadline((yield* refPaths(ref)).deadline, deadline);
-    // The host side first and detached: the API call needs no link, and the
-    // link write below can spend a while in bring-up.
-    yield* deps.spawnDetached("namespace", "namespace/extend-main", [
-      ref.region ?? "",
-      ref.name,
-      String(seconds),
-    ]);
+    yield* life.record(ref, deadline);
     const host = yield* hostOf(ref);
+    // The link open below pushes the host's own lifetime to the Deadline,
+    // or 120 s when that is longer, before its bring-up.
     const written = yield* withCliLink(
       ref,
       (link) => host.writeDeadline(link, ref, seconds),
-      host,
+      { host, push: Duration.seconds(seconds) },
     );
     yield* checkWritten(ref, written);
   });
@@ -288,37 +290,30 @@ export const makeNamespaceProvider = (deps: {
         fileStem({ name: host.instance.id, region: host.region }),
       ),
     );
-    const dir = yield* runtimeDir("ns").pipe(
+    const listed = yield* listHosts("ns").pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
+      Effect.orElseSucceed(() => []),
     );
-    const entries = yield* deps.fs
-      .readDirectory(dir)
-      .pipe(Effect.orElseSucceed(() => []));
-    // Only files at least ten minutes old are pruned: an ns-new-* staging
-    // key belongs to a create in flight, and a host registered moments ago
-    // can still be ahead of the ListInstances answer.
+    // Only a host whose Max life file is at least ten minutes old is
+    // pruned: a host registered moments ago can still be ahead of the
+    // ListInstances answer.
     const stale = (file: string) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const info = yield* deps.fs.stat(join(dir, file));
+        const info = yield* deps.fs.stat(file);
         return (
           Option.isSome(info.mtime) &&
           now - info.mtime.value.getTime() > Duration.toMillis(PRUNE_AGE)
         );
       }).pipe(Effect.orElseSucceed(() => false));
     yield* Effect.forEach(
-      entries
-        .map((entry) => /^ns-(.+)\.key$/.exec(entry)?.[1])
-        .filter(
-          (name): name is string =>
-            name !== undefined && !name.startsWith("new-"),
-        )
-        .filter((name) => !alive.has(name)),
-      (name) =>
+      listed.filter((host) => !alive.has(fileStem(host))),
+      (host) =>
         Effect.gen(function* () {
-          if (!(yield* stale(`ns-${name}.key`))) return;
-          yield* removeHostFiles(yield* paths(name), deps.fs);
-        }),
+          const id = { prefix: "ns", ...host };
+          if (!(yield* stale((yield* hostFiles(id)).maxLife))) return;
+          yield* removeHostFiles(id);
+        }).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs)),
       { concurrency: "unbounded" },
     );
     // A host Namespace still makes has no link to read over yet, and one
@@ -340,7 +335,7 @@ export const makeNamespaceProvider = (deps: {
             return undefined;
           }
           const ref = { name: instance.id, region };
-          const reached = yield* reachSshd(ref, yield* refPaths(ref)).pipe(
+          const reached = yield* reachSshd(ref, yield* filesOf(ref)).pipe(
             Effect.either,
           );
           if (Either.isLeft(reached)) {
@@ -398,7 +393,11 @@ export const makeNamespaceProvider = (deps: {
     // Hosts that expire on their own never reach destroy, so the local
     // keypair and Max-life cap are removed whether or not the host is
     // still listed.
-    yield* removeHostFiles(yield* refPaths(ref), deps.fs);
+    yield* removeHostFiles({
+      prefix: "ns",
+      region: ref.region,
+      name: ref.name,
+    }).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs));
     return present ? ("deleted" as const) : ("gone" as const);
   });
 
@@ -410,6 +409,7 @@ export const makeNamespaceProvider = (deps: {
     openLink: deps.openLink,
     spawnDetached: deps.spawnDetached,
     hostFor,
+    life,
   });
 
   const connect = Effect.fn("NamespaceProvider.connect")(function* (
@@ -420,7 +420,6 @@ export const makeNamespaceProvider = (deps: {
     if (ready !== undefined) {
       yield* ready;
     }
-    const deadlineFile = (yield* refPaths(ref)).deadline;
     const scope = yield* Effect.scope;
     const lastHostPush = yield* Ref.make(
       Option.none<Fiber.RuntimeFiber<void>>(),
@@ -435,12 +434,10 @@ export const makeNamespaceProvider = (deps: {
       const seconds = Math.ceil(
         (deadline.getTime() - (yield* Clock.currentTimeMillis)) / 1000,
       );
-      yield* recordDeadline(deadlineFile, deadline);
+      yield* life.record(ref, deadline);
       if (seconds > 0) {
         const pushing = yield* Effect.forkIn(
-          pushHostLife(api, ref, Duration.seconds(seconds)).pipe(
-            Effect.provideService(FileSystem.FileSystem, deps.fs),
-          ),
+          life.push(ref, Duration.seconds(seconds)),
           scope,
         );
         const last = yield* Ref.getAndSet(lastHostPush, Option.some(pushing));
@@ -481,7 +478,7 @@ export const makeNamespaceProvider = (deps: {
     ref: SandboxRef,
   ) {
     const host = yield* hostOf(ref);
-    const link = yield* openLink(ref, "cli", host);
+    const link = yield* openLink(ref, "cli", { host });
     // Reading the password changes nothing, so a cut-off read is a plain
     // link-lost error the Caller may try again.
     const password = yield* host.livePassword(link, ref).pipe(

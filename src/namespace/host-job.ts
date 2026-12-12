@@ -1,13 +1,14 @@
 import { FileSystem } from "@effect/platform";
 import { Effect } from "effect";
-import { makeNamespaceApi, type NamespaceApi } from "./namespace-api.ts";
+import type { SandboxRef } from "../provider.ts";
+import { type HostLife, makeHostLife } from "./host-life.ts";
+import { makeNamespaceApi } from "./namespace-api.ts";
 import { makeNamespaceLogin } from "./namespace-login.ts";
 
 export interface HostJob {
-  readonly region: string;
-  readonly instanceId: string;
+  readonly ref: SandboxRef;
   readonly value: number;
-  readonly api: NamespaceApi;
+  readonly life: HostLife;
 }
 
 // The work of a detached process that acts on one Namespace host. Its argv
@@ -28,9 +29,11 @@ export const hostJob = Effect.fn("hostJob.hostJob")(function* <E, R>(
   }
   const fs = yield* FileSystem.FileSystem;
   yield* run({
-    region,
-    instanceId,
+    ref: { name: instanceId, region },
     value,
-    api: makeNamespaceApi({ login: makeNamespaceLogin(fs) }),
+    life: makeHostLife({
+      api: makeNamespaceApi({ login: makeNamespaceLogin(fs) }),
+      fs,
+    }),
   });
 });

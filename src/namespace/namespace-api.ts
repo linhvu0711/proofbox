@@ -132,7 +132,8 @@ export interface NamespaceApi {
     instanceId: string,
   ) => Effect.Effect<SshConfig, ApiError | ApiLoginError>;
   readonly ensureImageExpiry: (
-    image: string,
+    repository: string,
+    digest: string,
     hours: number,
   ) => Effect.Effect<void, ApiError | ApiLoginError>;
   readonly checkToken: CheckToken;
@@ -492,17 +493,15 @@ export const makeNamespaceApi = (deps: {
     } satisfies SshConfig;
   });
 
-  // `<repo>@sha256:<digest>` splits at the first `@` into the Registry's
-  // `repository` and `digest`, without host and tenant.
+  // The Registry's `repository` and `digest`, without host and tenant.
   const ensureImageExpiry = Effect.fn("NamespaceApi.ensureImageExpiry")(
-    function* (image: string, hours: number) {
+    function* (repository: string, digest: string, hours: number) {
       const client = yield* loggedRegistry();
-      const at = image.indexOf("@");
       yield* Effect.tryPromise({
         try: () =>
           client.registry.updateImageLifetime({
-            repository: image.slice(0, at),
-            digest: image.slice(at + 1),
+            repository,
+            digest,
             ensureMinimumRemaining: {
               seconds: BigInt(hours * 3600),
               nanos: 0,

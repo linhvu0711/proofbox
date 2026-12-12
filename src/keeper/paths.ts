@@ -12,18 +12,6 @@ export interface KeeperPaths {
   // Held by a Keeper from its socket check until it listens.
   readonly startLock: string;
   readonly log: string;
-  readonly key: string;
-  // The host keys the Namespace SSH gateway pinned for the host.
-  readonly knownHosts: string;
-  readonly sshdKnownHosts: string;
-  readonly control: string;
-  readonly maxLife: string;
-  // The Sandbox's own Deadline as the detached host-expiry reads it: the
-  // host dies at this instant even when use of it kept its own Deadline
-  // further out.
-  readonly deadline: string;
-  // The OS of a host made by a Provider with more than one OS.
-  readonly os: string;
   // Written by `create` once the Sandbox is made; an early Keeper waits
   // for it.
   readonly made: string;
@@ -71,13 +59,6 @@ export const keeperPaths = Effect.fn("paths.keeperPaths")(function* (id: {
     pid: join(dir, `${stem}.pid`),
     startLock: join(dir, `${stem}.start-lock`),
     log: join(dir, `${stem}.log`),
-    key: join(dir, `${stem}.key`),
-    knownHosts: join(dir, `${stem}.known-hosts`),
-    sshdKnownHosts: join(dir, `${stem}.sshd-known-hosts`),
-    control: join(dir, `${stem}.ctl`),
-    maxLife: join(dir, `${stem}.max-life`),
-    deadline: join(dir, `${stem}.deadline`),
-    os: join(dir, `${stem}.os`),
     made: join(dir, `${stem}.made`),
   };
 });

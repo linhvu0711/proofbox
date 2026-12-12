@@ -27,8 +27,9 @@ import {
   platformReason,
   type SandboxGoneError,
 } from "../errors.ts";
+import { type HostFiles, linkFiles } from "../host-files.ts";
 import { writeKeeperLog } from "../keeper/keeper-log.ts";
-import { type KeeperPaths, runtimeDir } from "../keeper/paths.ts";
+import { runtimeDir } from "../keeper/paths.ts";
 import type { ExecOptions, ExecStream, SandboxRef } from "../provider.ts";
 import { shellJoin } from "../shell.ts";
 import type {
@@ -37,7 +38,7 @@ import type {
   NamespaceApi,
   SshConfig,
 } from "./namespace-api.ts";
-import { gone, linkFiles, sandboxId } from "./namespace-host.ts";
+import { gone, sandboxId } from "./namespace-host.ts";
 
 export interface HostResult {
   readonly exitCode: number;
@@ -45,12 +46,10 @@ export interface HostResult {
   readonly stderr: string;
 }
 
-// A Link is one ssh connection to the host: `ssh` is the argument tail for
-// `ssh <...> <command line>` (reusing the ControlMaster when one is up),
-// `run` runs a remote shell line over it and collects its text, and
-// `stream` runs one with stdin and streams its raw bytes.
+// A Link is one ssh connection to the host: `run` runs a remote shell line
+// over it and collects its text, and `stream` runs one with stdin and
+// streams its raw bytes.
 export interface Link {
-  readonly ssh: ReadonlyArray<string>;
   readonly run: (
     commandLine: string,
   ) => Effect.Effect<
@@ -65,7 +64,11 @@ type LinkUp = Effect.Effect<
   ProviderError | ProviderUnavailableError | SandboxGoneError
 >;
 
-type LinkOwner = "keeper" | "cli";
+// Who holds a link: a CLI call, or the Keeper, which logs each reopen to
+// its own log.
+export type LinkOwner =
+  | { readonly by: "cli" }
+  | { readonly by: "keeper"; readonly log: string };
 // Where a link goes: the Namespace gateway itself, or the host's own sshd,
 // reached through the gateway, as `user`.
 export type LinkRoute =
@@ -74,7 +77,7 @@ export type LinkRoute =
 
 export type OpenLink = (
   ref: SandboxRef,
-  paths: KeeperPaths,
+  files: HostFiles,
   owner: LinkOwner,
   route: LinkRoute,
 ) => Effect.Effect<Link, ApiError | ApiLoginError, Scope.Scope>;
@@ -285,7 +288,7 @@ export const makeOpenLink = (
       Effect.asVoid,
     );
 
-  return (ref, paths, owner, route) =>
+  return (ref, files, owner, route) =>
     Effect.gen(function* () {
       const targetOf = (gateway: string) =>
         route.to === "sshd" ? `${route.user}@127.0.0.1` : gateway;
@@ -293,14 +296,14 @@ export const makeOpenLink = (
         route.to === "sshd"
           ? sshBase(
               ctl,
-              paths.key,
-              paths.sshdKnownHosts,
+              files.key,
+              files.sshdKnownHosts,
               targetOf(gateway),
               shellJoin([
                 sshBin,
                 "-i",
                 key,
-                ...trustOptions(paths.knownHosts),
+                ...trustOptions(files.knownHosts),
                 "-o",
                 "LogLevel=ERROR",
                 ...KEEP_ALIVE,
@@ -309,12 +312,11 @@ export const makeOpenLink = (
                 gateway,
               ]),
             )
-          : sshBase(ctl, key, paths.knownHosts, gateway);
+          : sshBase(ctl, key, files.knownHosts, gateway);
       // `up` makes sure the master is there before a command spawns: a
       // command on a dead master falls back to a new double ssh
       // connection, 5 to 14 s each (#259).
       const linkOver = (ssh: ReadonlyArray<string>, up: LinkUp): Link => ({
-        ssh,
         run: (commandLine) =>
           Effect.zipRight(
             up,
@@ -372,19 +374,19 @@ export const makeOpenLink = (
       // A CLI call rides the Keeper's link when it is up — the Keeper holds
       // the one long-lived connection, so a warm exec never pays for a new
       // handshake.
-      const { key: keeperKey, target: targetFile } = linkFiles(paths.control);
+      const { key: keeperKey, target: targetFile } = linkFiles(files.control);
       // A warm open rides the Keeper's ControlMaster; the stored target
       // saves the GetSSHConfig call a ride does not need.
-      if (owner === "cli") {
+      if (owner.by === "cli") {
         const stored = yield* fs.readFileString(targetFile).pipe(
           Effect.map((text) => text.trim()),
           Effect.orElseSucceed(() => ""),
         );
         if (
           stored !== "" &&
-          (yield* checkCtl(paths.control, targetOf(stored)))
+          (yield* checkCtl(files.control, targetOf(stored)))
         ) {
-          const ssh = sshFor(paths.control, keeperKey, stored);
+          const ssh = sshFor(files.control, keeperKey, stored);
           return linkOver(ssh, Effect.void);
         }
       }
@@ -400,22 +402,22 @@ export const makeOpenLink = (
         );
       }
       const target = targetOf(gateway);
-      if (owner === "cli" && (yield* checkCtl(paths.control, target))) {
-        const ssh = sshFor(paths.control, keeperKey, gateway);
+      if (owner.by === "cli" && (yield* checkCtl(files.control, target))) {
+        const ssh = sshFor(files.control, keeperKey, gateway);
         return linkOver(ssh, Effect.void);
       }
       const ctl =
-        owner === "keeper"
-          ? paths.control
-          : join(dirname(paths.control), `ns-c${process.pid}-${cliSeq++}.ctl`);
+        owner.by === "keeper"
+          ? files.control
+          : join(dirname(files.control), `ns-c${process.pid}-${cliSeq++}.ctl`);
       // The gateway key is written once per open, next to the control socket
       // it belongs to, and removed when the link's scope closes. It cannot
-      // share paths.key: ssh checks a <key>.pub next to the identity file,
+      // share files.key: ssh checks a <key>.pub next to the identity file,
       // and the .pub there belongs to the local keypair create made. The
       // host keys go to the per-Sandbox known_hosts file every open
       // refreshes.
       const { key } = linkFiles(ctl);
-      yield* pinGateway(fs, config, { key, knownHosts: paths.knownHosts });
+      yield* pinGateway(fs, config, { key, knownHosts: files.knownHosts });
       yield* writePrivate(fs, targetFile, `${gateway}\n`);
       const ssh = sshFor(ctl, key, gateway);
       // A master that died mid-attempt can leave its socket file; each
@@ -569,9 +571,9 @@ export const makeOpenLink = (
           }
           const start = yield* Clock.currentTimeMillis;
           yield* open(reopenWait);
-          if (owner === "keeper") {
+          if (owner.by === "keeper") {
             const now = yield* Clock.currentTimeMillis;
-            yield* writeKeeperLog(paths.log, {
+            yield* writeKeeperLog(owner.log, {
               at: new Date(now),
               kind: "link",
               program: "reopen",
@@ -588,7 +590,7 @@ export const makeOpenLink = (
       if (yield* checkCtl(ctl, target)) {
         // A master another process left on the Keeper's socket, as a Keeper
         // killed with SIGKILL leaves it.
-        const up = owner === "keeper" ? reopen : Effect.void;
+        const up = owner.by === "keeper" ? reopen : Effect.void;
         return linkOver(ssh, up);
       }
       yield* open(linkWait);

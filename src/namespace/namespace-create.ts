@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { Command, CommandExecutor, FileSystem } from "@effect/platform";
 import {
   Cause,
@@ -11,16 +10,11 @@ import {
   Schedule,
 } from "effect";
 import { captureCommand } from "../command-events.ts";
-import {
-  deadlineSeconds,
-  deadlineText,
-  firstDeadline,
-  parseSpan,
-} from "../deadline.ts";
+import { deadlineSeconds, firstDeadline, parseSpan } from "../deadline.ts";
 import {
   causeText,
   isSystemError,
-  type ProviderError,
+  ProviderError,
   ProviderLimitError,
   ProviderUnavailableError,
   platformReason,
@@ -28,19 +22,20 @@ import {
   UnknownRegionError,
 } from "../errors.ts";
 import { formatElapsed } from "../format-time.ts";
-import { type KeeperPaths, keeperPaths } from "../keeper/paths.ts";
+import {
+  type HostFiles,
+  hostFiles,
+  removeHostFiles,
+  stagingKey,
+} from "../host-files.ts";
 import { Progress } from "../progress.ts";
 import type { Provider, ProviderLogin, SandboxRef } from "../provider.ts";
-import { fileStem, makeSandboxName } from "../sandbox-id.ts";
+import { makeSandboxName } from "../sandbox-id.ts";
 import { shellJoin } from "../shell.ts";
 import { formatSize, type Size } from "../size.ts";
+import type { HostLife } from "./host-life.ts";
 import type { NamespaceApi } from "./namespace-api.ts";
-import {
-  fail,
-  type NamespaceHost,
-  removeHostFiles,
-  sandboxId,
-} from "./namespace-host.ts";
+import { fail, type NamespaceHost, sandboxId } from "./namespace-host.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
 import type { Link, OpenLink } from "./ssh-link.ts";
 
@@ -62,11 +57,11 @@ interface Limits {
 // and pins that key (ADR 0024). False when the host gives no key.
 const turnOnSshd = Effect.fn("namespaceCreate.turnOnSshd")(function* (
   link: Link,
-  paths: KeeperPaths,
+  files: HostFiles,
   fs: FileSystem.FileSystem,
   start: string,
 ) {
-  const pub = yield* fs.readFileString(`${paths.key}.pub`).pipe(
+  const pub = yield* fs.readFileString(files.publicKey).pipe(
     Effect.map((text) => text.trim()),
     Effect.mapError((error) => fail(platformReason(error))),
   );
@@ -78,7 +73,7 @@ const turnOnSshd = Effect.fn("namespaceCreate.turnOnSshd")(function* (
   }
   const [type, key] = result.stdout.trim().split(/\s+/);
   yield* fs
-    .writeFileString(paths.sshdKnownHosts, `127.0.0.1 ${type} ${key}\n`, {
+    .writeFileString(files.sshdKnownHosts, `127.0.0.1 ${type} ${key}\n`, {
       mode: 0o600,
     })
     .pipe(Effect.mapError((error) => fail(platformReason(error))));
@@ -97,14 +92,18 @@ export const makeNamespaceCreate = (deps: {
     args: ReadonlyArray<string>,
   ) => Effect.Effect<unknown, ProviderError>;
   readonly hostFor: (os: string | undefined) => NamespaceHost;
+  readonly life: HostLife;
 }) => {
   const api = deps.api;
   const hostFor = deps.hostFor;
-  const paths = (name: string) =>
-    keeperPaths({ provider: "ns", name }).pipe(
+  const filesOf = (ref: SandboxRef) =>
+    hostFiles({ prefix: "ns", region: ref.region, name: ref.name }).pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
     );
-  const refPaths = (ref: SandboxRef) => paths(fileStem(ref));
+  const removeFiles = (ref: SandboxRef) =>
+    removeHostFiles({ prefix: "ns", region: ref.region, name: ref.name }).pipe(
+      Effect.provideService(FileSystem.FileSystem, deps.fs),
+    );
 
   // create+wait can hang; bound the wait, then sweep whatever it
   // half-made.
@@ -146,19 +145,20 @@ export const makeNamespaceCreate = (deps: {
     return { span, prepSpan, limitSpan };
   }).pipe(Effect.mapError((error) => fail(causeText(error))));
 
-  const removeStagedKey = (keyBase: string) =>
+  const removeStagedKey = (staged: {
+    readonly key: string;
+    readonly publicKey: string;
+  }) =>
     Effect.all(
       [
-        deps.fs.remove(keyBase, { force: true }).pipe(Effect.ignore),
-        deps.fs.remove(`${keyBase}.pub`, { force: true }).pipe(Effect.ignore),
+        deps.fs.remove(staged.key, { force: true }).pipe(Effect.ignore),
+        deps.fs.remove(staged.publicKey, { force: true }).pipe(Effect.ignore),
       ],
       { concurrency: "unbounded", discard: true },
     );
 
   const dropHost = (ref: SandboxRef) =>
-    Effect.gen(function* () {
-      yield* removeHostFiles(yield* refPaths(ref), deps.fs);
-    }).pipe(
+    removeFiles(ref).pipe(
       Effect.ignore,
       Effect.zipRight(
         api.destroy(ref.region ?? "", ref.name).pipe(Effect.ignore),
@@ -170,7 +170,7 @@ export const makeNamespaceCreate = (deps: {
   const sshdStep = Effect.fn("namespaceCreate.sshdStep")(function* (
     gateway: Link,
     ref: SandboxRef,
-    paths: KeeperPaths,
+    files: HostFiles,
     sshd: NamespaceHost["sshd"],
   ) {
     const progress = yield* Progress;
@@ -189,7 +189,7 @@ export const makeNamespaceCreate = (deps: {
     }
     yield* progress.step(
       "starting sshd",
-      turnOnSshd(gateway, paths, deps.fs, sshd.start).pipe(
+      turnOnSshd(gateway, files, deps.fs, sshd.start).pipe(
         Effect.filterOrFail(
           (on) => on,
           () => new SshdStepError({ id, what: "sshd cannot be started" }),
@@ -197,7 +197,7 @@ export const makeNamespaceCreate = (deps: {
       ),
     );
     return yield* deps
-      .openLink(ref, paths, "cli", { to: "sshd", user: sshd.user })
+      .openLink(ref, files, { by: "cli" }, { to: "sshd", user: sshd.user })
       .pipe(
         Effect.catchTag("ProviderUnavailableError", () =>
           Effect.fail(
@@ -218,8 +218,9 @@ export const makeNamespaceCreate = (deps: {
     limits: Limits,
   ) {
     const progress = yield* Progress;
-    const staged = yield* paths(`new-${process.pid}`);
-    const keyBase = join(staged.dir, `ns-new-${process.pid}.key`);
+    const staged = yield* stagingKey("ns").pipe(
+      Effect.provideService(FileSystem.FileSystem, deps.fs),
+    );
     const createToken = makeSandboxName();
     return yield* restore(
       Effect.gen(function* () {
@@ -234,7 +235,7 @@ export const makeNamespaceCreate = (deps: {
             "-C",
             "proofbox",
             "-f",
-            keyBase,
+            staged.key,
           ),
         ).pipe(
           Effect.provideService(CommandExecutor.CommandExecutor, deps.executor),
@@ -260,7 +261,7 @@ export const makeNamespaceCreate = (deps: {
             1000,
         );
         const sshKey = (yield* deps.fs
-          .readFileString(`${keyBase}.pub`)
+          .readFileString(staged.publicKey)
           .pipe(
             Effect.mapError((error) =>
               fail(`could not read the host key: ${platformReason(error)}`),
@@ -352,9 +353,9 @@ export const makeNamespaceCreate = (deps: {
           ),
         );
         const ref: SandboxRef = { name: instanceId, region };
-        return { ref, keyBase, maxLifeAt, deadline };
+        return { ref, staged, maxLifeAt, deadline };
       }),
-    ).pipe(Effect.onError(() => removeStagedKey(keyBase)));
+    ).pipe(Effect.onError(() => removeStagedKey(staged)));
   });
 
   // The host's local files and its expiry watcher. A failure removes them
@@ -364,12 +365,12 @@ export const makeNamespaceCreate = (deps: {
     req: CreateRequest,
     reserved: {
       readonly ref: SandboxRef;
-      readonly keyBase: string;
+      readonly staged: { readonly key: string; readonly publicKey: string };
       readonly maxLifeAt: Date;
       readonly deadline: Date;
     },
   ) {
-    const { ref, keyBase, maxLifeAt, deadline } = reserved;
+    const { ref, staged, maxLifeAt, deadline } = reserved;
     return yield* restore(
       Effect.gen(function* () {
         if (maxLifeAt.getTime() <= (yield* Clock.currentTimeMillis)) {
@@ -377,24 +378,17 @@ export const makeNamespaceCreate = (deps: {
             "making the host took the whole Max life; try a larger --max-life",
           );
         }
-        const hostPaths = yield* refPaths(ref);
+        const files = yield* filesOf(ref);
         yield* Effect.gen(function* () {
-          yield* deps.fs.rename(keyBase, hostPaths.key);
-          yield* deps.fs.rename(`${keyBase}.pub`, `${hostPaths.key}.pub`);
-          yield* deps.fs.writeFileString(
-            hostPaths.maxLife,
-            String(deadlineSeconds(maxLifeAt)),
-            { mode: 0o600 },
-          );
-          yield* deps.fs.writeFileString(
-            hostPaths.deadline,
-            deadlineText(deadline),
-            { mode: 0o600 },
-          );
-          yield* deps.fs.writeFileString(hostPaths.os, req.os, { mode: 0o600 });
+          yield* deps.life.start(ref, { maxLifeAt, deadline });
+          yield* deps.fs.rename(staged.key, files.key);
+          yield* deps.fs.rename(staged.publicKey, files.publicKey);
+          yield* deps.fs.writeFileString(files.os, req.os, { mode: 0o600 });
         }).pipe(
           Effect.mapError((error) =>
-            fail(`could not store the host key: ${platformReason(error)}`),
+            error instanceof ProviderError
+              ? error
+              : fail(`could not store the host key: ${platformReason(error)}`),
           ),
         );
         // The host's own Deadline starts when Namespace finishes creating it, so
@@ -405,11 +399,11 @@ export const makeNamespaceCreate = (deps: {
           ref.name,
           String(deadlineSeconds(maxLifeAt)),
         ]);
-        return { ref, paths: hostPaths, maxLifeAt };
+        return { ref, files, maxLifeAt };
       }),
     ).pipe(
       Effect.onError(() =>
-        removeStagedKey(keyBase).pipe(Effect.zipRight(dropHost(ref))),
+        removeStagedKey(staged).pipe(Effect.zipRight(dropHost(ref))),
       ),
     );
   });
@@ -423,12 +417,12 @@ export const makeNamespaceCreate = (deps: {
     size: Size,
     stored: {
       readonly ref: SandboxRef;
-      readonly paths: KeeperPaths;
+      readonly files: HostFiles;
       readonly maxLifeAt: Date;
     },
     prepSpan: Duration.Duration,
   ) {
-    const { ref, paths: hostPaths, maxLifeAt } = stored;
+    const { ref, files, maxLifeAt } = stored;
     const region = ref.region ?? "";
     const progress = yield* Progress;
     // The step host prep is in, for the timeout message: Progress keeps
@@ -452,31 +446,7 @@ export const makeNamespaceCreate = (deps: {
           // moves with it — otherwise the host-expiry destroys a host that
           // is still being prepared once its initial allowance runs out.
           yield* Effect.forkScoped(
-            Effect.repeat(
-              Effect.gen(function* () {
-                const now = new Date(yield* Clock.currentTimeMillis);
-                if (now < maxLifeAt) {
-                  const pushed = firstDeadline({
-                    now,
-                    idle: req.idle,
-                    maxLifeAt,
-                  });
-                  yield* deps.fs
-                    .writeFileString(hostPaths.deadline, deadlineText(pushed), {
-                      mode: 0o600,
-                    })
-                    .pipe(Effect.ignore);
-                  yield* api
-                    .extend(
-                      region,
-                      ref.name,
-                      Math.ceil((pushed.getTime() - now.getTime()) / 1000),
-                    )
-                    .pipe(Effect.ignore);
-                }
-              }),
-              Schedule.spaced(Duration.seconds(15)),
-            ),
+            deps.life.keepAlive(ref, { idle: req.idle, maxLifeAt }),
           );
           // An early Keeper gives up when this create does.
           const giveUpAt = new Date(
@@ -489,15 +459,13 @@ export const makeNamespaceCreate = (deps: {
             Effect.disconnect(
               Effect.scoped(
                 Effect.gen(function* () {
-                  const gateway = yield* deps.openLink(ref, hostPaths, "cli", {
-                    to: "gateway",
-                  });
-                  const sshd = yield* sshdStep(
-                    gateway,
+                  const gateway = yield* deps.openLink(
                     ref,
-                    hostPaths,
-                    host.sshd,
+                    files,
+                    { by: "cli" },
+                    { to: "gateway" },
                   );
+                  const sshd = yield* sshdStep(gateway, ref, files, host.sshd);
                   if (req.startKeeper !== undefined) {
                     yield* req.startKeeper(ref, giveUpAt);
                   }
@@ -535,7 +503,7 @@ export const makeNamespaceCreate = (deps: {
       // A Ctrl-C during the delete sends it again.
       Effect.onInterrupt(() => dropHost(ref)),
     );
-    yield* removeHostFiles(hostPaths, deps.fs);
+    yield* removeFiles(ref).pipe(Effect.ignore);
     return yield* new ProviderUnavailableError({
       provider: "namespace",
       reason: `Namespace did not prepare the host in ${formatElapsed(prepSpan)} (stuck at: ${label})${deleted ? "; deleted the host" : ""}. Try again`,

@@ -334,7 +334,7 @@ describe("Namespace Provider", () => {
       `Sandbox ${id} is gone. Make a new one: proofbox create\n`,
     );
     // Real time: 70 s past the 3 min Max life, so the destroy and its
-    // retries have ended (src/namespace/expire-main.ts:48-53).
+    // retries have ended (the expire loop in src/namespace/host-life.ts).
     await sleepUntil(start, 250_000);
     expect(await liveIds()).not.toContain(host);
     expect(at150.exitCode).toBe(0);

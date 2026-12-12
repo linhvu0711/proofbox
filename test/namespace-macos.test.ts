@@ -21,7 +21,7 @@ import {
   runCommand,
 } from "../src/command-checks.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
-import { keeperPaths } from "../src/keeper/paths.ts";
+import { hostFiles } from "../src/host-files.ts";
 import { macKillCount, makeMacHost } from "../src/namespace/mac-host.ts";
 import type { InstanceListed } from "../src/namespace/namespace-api.ts";
 import { makeNamespaceProvider } from "../src/namespace/namespace-provider.ts";
@@ -112,7 +112,6 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
     };
   };
   const link = (via: LinkRoute["to"]): Link => ({
-    ssh: [],
     run: (line) =>
       note(commands, line).pipe(
         Effect.zipRight(
@@ -158,7 +157,7 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
       ),
   });
   const openLink: OpenLink = (_ref, _paths, owner, route) =>
-    note(links, `${owner} ${route.to}`).pipe(
+    note(links, `${owner.by} ${route.to}`).pipe(
       Effect.zipRight(
         route.to === "sshd" && sshdDown === true
           ? Effect.fail(
@@ -1338,11 +1337,12 @@ describe("Namespace macOS Provider", () => {
     Effect.gen(function* () {
       // Given: a Mac host whose state file was never written
       const fs = yield* FileSystem.FileSystem;
-      const paths = yield* keeperPaths({
-        provider: "ns",
-        name: "us:mac000000000a",
+      const files = yield* hostFiles({
+        prefix: "ns",
+        region: "us",
+        name: "mac000000000a",
       });
-      yield* fs.writeFileString(paths.sshdKnownHosts, SSHD_PIN);
+      yield* fs.writeFileString(files.sshdKnownHosts, SSHD_PIN);
       const mac = yield* makeMac({
         answer: () => ({
           exitCode: 1,

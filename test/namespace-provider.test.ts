@@ -35,7 +35,7 @@ import {
   SandboxGoneError,
   TokenPermissionError,
 } from "../src/errors.ts";
-import { keeperPaths } from "../src/keeper/paths.ts";
+import { hostFiles } from "../src/host-files.ts";
 import { linkDockerHost } from "../src/namespace/link-docker.ts";
 import { type LinuxHost, makeLinuxHost } from "../src/namespace/linux-host.ts";
 import type {
@@ -122,9 +122,10 @@ const osRuntimeConfig = (os: Os, ...pinned: ReadonlyArray<string>) =>
 
 // The local files of Sandbox us:abc123def4567, under the runtime folder the
 // test's config names.
-const sandboxPaths = keeperPaths({
-  provider: "ns",
-  name: "us:abc123def4567",
+const sandboxPaths = hostFiles({
+  prefix: "ns",
+  region: "us",
+  name: "abc123def4567",
 }).pipe(Effect.provide(NodeContext.layer));
 
 interface RunResult {
@@ -142,9 +143,9 @@ const exited = (exitCode: number, stderr = ""): RunResult => ({
 });
 
 const BASE_EXPIRY = [
-  "ensureImageExpiry proofbox-base-linux@sha256:ba5e 336",
-  "ensureImageExpiry proofbox-base-linux@sha256:cd34 336",
-  "ensureImageExpiry proofbox-base-linux@sha256:ef56 336",
+  "ensureImageExpiry proofbox-base-linux sha256:ba5e 336",
+  "ensureImageExpiry proofbox-base-linux sha256:cd34 336",
+  "ensureImageExpiry proofbox-base-linux sha256:ef56 336",
 ];
 
 // The host key the sshd step prints, as a Linux host's sshd would.
@@ -301,7 +302,7 @@ const lastArgs = (lines: ReadonlyArray<string>, subcommand: DockerSubcommand) =>
 const liveLink =
   (run: Link["run"], events: ExecStream): OpenLink =>
   () =>
-    Effect.succeed<Link>({ ssh: [], stream: () => events, run });
+    Effect.succeed<Link>({ stream: () => events, run });
 
 // x11vnc's start, which prints the settled password.
 const X11VNC_STARTS = Stream.fromIterable<ExecEvent>([
@@ -323,7 +324,7 @@ const routedLinks = Effect.fn("namespaceProviderTest.routedLinks")(function* (
   const openLink: OpenLink = (_ref, _paths, owner, route) =>
     Ref.update(links, (all) => [
       ...all,
-      `${owner} ${route.to}${route.to === "sshd" ? ` ${route.user}` : ""}`,
+      `${owner.by} ${route.to}${route.to === "sshd" ? ` ${route.user}` : ""}`,
     ]).pipe(
       Effect.zipRight(
         route.to === "sshd" && sshdDown
@@ -335,7 +336,6 @@ const routedLinks = Effect.fn("namespaceProviderTest.routedLinks")(function* (
               }),
             )
           : Effect.succeed<Link>({
-              ssh: [],
               stream: () => Stream.empty,
               run: (line) =>
                 Ref.update(routed, (all) => [
@@ -376,7 +376,6 @@ const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
     options.openLink ??
     (() =>
       Effect.succeed<Link>({
-        ssh: [],
         stream: () => Stream.empty,
         run,
       }));
@@ -658,71 +657,70 @@ describe("Namespace Provider", () => {
       }).pipe(runtimeConfig("us:abc123def4567")),
   );
 
-  it.effect(
-    "extend writes the Deadline and starts nsc extend for the seconds left",
-    () =>
-      Effect.gen(function* () {
-        // Given
-        const commands = yield* Ref.make<ReadonlyArray<string>>([]);
-        const link: Link = {
-          ssh: [],
-          stream: () => Stream.empty,
-          run: (commandLine) =>
-            Ref.update(commands, (all) => [...all, commandLine]).pipe(
-              Effect.as({ exitCode: 0, stdout: "", stderr: "" }),
-            ),
-        };
-        const spawned = yield* Ref.make<
-          ReadonlyArray<readonly [string, string, ReadonlyArray<string>]>
-        >([]);
-        const { api } = yield* fakeNamespaceApi({ answers: hostAnswers });
-        const dockerFor = (sandbox: Link) =>
-          makeDockerClient(nodeExecutor, linkDockerHost(sandbox));
-        const openLink = () => Effect.succeed(link);
-        const provider = makeNamespaceProvider({
-          executor: nodeExecutor,
-          fs: nodeFs,
-          api,
-          login: Effect.die("unused"),
-          openLink,
-          forward: () => Effect.die("unused"),
-          spawnDetached: (provider, rel, args) =>
-            Ref.update(spawned, (all) => [
-              ...all,
-              [provider, rel, args] as const,
-            ]),
-          hosts: {
-            linux: makeLinuxHost({ api, fs: nodeFs, dockerFor }),
-            macos: unusedHost("macos"),
-          },
-        });
-        yield* TestClock.setTime(new Date("1970-01-01T00:10:00Z").getTime());
-        // When
-        yield* provider.extend(
-          { name: "abc123def4567", region: "us" },
-          new Date("1970-01-01T00:25:00Z"),
-        );
-        // Then
-        const seen = yield* Ref.get(commands);
-        expect(seen).toHaveLength(1);
-        expect(seen[0]).toContain(
-          "'docker' 'exec' '-u' 'root' 'proofbox-abc123'",
-        );
-        expect(seen[0]).toContain("900");
-        expect(yield* Ref.get(spawned)).toEqual([
-          [
-            "namespace",
-            "namespace/extend-main",
-            ["us", "abc123def4567", "900"],
-          ],
-          [
-            "namespace",
-            "namespace/extend-main",
-            ["us", "abc123def4567", "120"],
-          ],
-        ]);
-      }).pipe(runtimeConfig("us:abc123def4567")),
-  );
+  for (const [left, deadline, written, pushed] of [
+    ["15 min", "1970-01-01T00:25:00Z", "900", "900"],
+    ["1 min", "1970-01-01T00:11:00Z", "60", "120"],
+  ] as const) {
+    it.effect(
+      `extend writes the Deadline and starts one nsc extend for the seconds left, at least 120 s (${left} left)`,
+      () =>
+        Effect.gen(function* () {
+          // Given
+          const commands = yield* Ref.make<ReadonlyArray<string>>([]);
+          const link: Link = {
+            stream: () => Stream.empty,
+            run: (commandLine) =>
+              Ref.update(commands, (all) => [...all, commandLine]).pipe(
+                Effect.as({ exitCode: 0, stdout: "", stderr: "" }),
+              ),
+          };
+          const spawned = yield* Ref.make<
+            ReadonlyArray<readonly [string, string, ReadonlyArray<string>]>
+          >([]);
+          const { api } = yield* fakeNamespaceApi({ answers: hostAnswers });
+          const dockerFor = (sandbox: Link) =>
+            makeDockerClient(nodeExecutor, linkDockerHost(sandbox));
+          const openLink = () => Effect.succeed(link);
+          const provider = makeNamespaceProvider({
+            executor: nodeExecutor,
+            fs: nodeFs,
+            api,
+            login: Effect.die("unused"),
+            openLink,
+            forward: () => Effect.die("unused"),
+            spawnDetached: (provider, rel, args) =>
+              Ref.update(spawned, (all) => [
+                ...all,
+                [provider, rel, args] as const,
+              ]),
+            hosts: {
+              linux: makeLinuxHost({ api, fs: nodeFs, dockerFor }),
+              macos: unusedHost("macos"),
+            },
+          });
+          yield* TestClock.setTime(new Date("1970-01-01T00:10:00Z").getTime());
+          // When
+          yield* provider.extend(
+            { name: "abc123def4567", region: "us" },
+            new Date(deadline),
+          );
+          // Then
+          const seen = yield* Ref.get(commands);
+          expect(seen).toHaveLength(1);
+          expect(seen[0]).toContain(
+            "'docker' 'exec' '-u' 'root' 'proofbox-abc123'",
+          );
+          expect(seen[0]).toContain(written);
+          expect(yield* Ref.get(spawned)).toEqual([
+            [
+              "namespace",
+              "namespace/extend-main",
+              ["us", "abc123def4567", pushed],
+            ],
+          ]);
+        }).pipe(runtimeConfig("us:abc123def4567")),
+    );
+  }
 
   it.effect(
     "a Linux Live view starts x11vnc in the container and forwards port 5900",
@@ -913,7 +911,7 @@ describe("Namespace Provider", () => {
           image: "nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e",
           snapshot: "22d0cf15eb8e",
           expiry: [
-            "ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336",
+            "ensureImageExpiry proofbox-snapshot-linux sha256:ab12 336",
             ...BASE_EXPIRY,
           ],
           pulls: ["nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e"],
@@ -1022,7 +1020,7 @@ describe("Namespace Provider", () => {
           expiry: yield* expiries(calls),
           stderr: yield* stderrText,
         }).toEqual({
-          expiry: ["ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336"],
+          expiry: ["ensureImageExpiry proofbox-snapshot-linux sha256:ab12 336"],
           stderr:
             "proofbox: installing sshd\nproofbox: starting sshd\nproofbox: reading the Namespace tenant\nproofbox: pulling the Snapshot\nproofbox: creating docker Sandbox\nproofbox: checking the Namespace token is out of reach\n",
         });
@@ -1064,8 +1062,8 @@ describe("Namespace Provider", () => {
         // Given: the registry refuses the index once
         const { provider, calls } = yield* makeProvider({
           answers: {
-            ensureImageExpiry: (image) =>
-              image === "proofbox-base-linux@sha256:ba5e"
+            ensureImageExpiry: (_repository, digest) =>
+              digest === "sha256:ba5e"
                 ? Effect.fail(
                     new ProviderUnavailableError({
                       provider: "namespace",
@@ -1180,11 +1178,9 @@ describe("Namespace Provider", () => {
         const { provider, calls } = yield* makeProvider({
           run: host.run,
           answers: {
-            ensureImageExpiry: (image) =>
+            ensureImageExpiry: (_repository, digest) =>
               Deferred.succeed(
-                image === "proofbox-snapshot-linux@sha256:ab12"
-                  ? snapshotStarted
-                  : baseStarted,
+                digest === "sha256:ab12" ? snapshotStarted : baseStarted,
                 undefined,
               ).pipe(Effect.zipRight(Deferred.await(containerMade))),
           },
@@ -1211,8 +1207,8 @@ describe("Namespace Provider", () => {
         // Given: a token that cannot update the Snapshot image
         const { provider } = yield* makeProvider({
           answers: {
-            ensureImageExpiry: (image) =>
-              image === "proofbox-snapshot-linux@sha256:ab12"
+            ensureImageExpiry: (_repository, digest) =>
+              digest === "sha256:ab12"
                 ? Effect.fail(
                     new TokenPermissionError({
                       provider: "namespace",
@@ -1426,6 +1422,34 @@ describe("Namespace Provider", () => {
     }).pipe(prepConfig("1s"), Effect.provide(capturedProgress)),
   );
 
+  it.effect("a create whose prep runs on records each Deadline it pushes", () =>
+    Effect.gen(function* () {
+      // Given: a Docker pull that never ends; each host extend lands in a queue
+      const stuck = yield* Deferred.make<void>();
+      const host = yield* dockerRun(stalledPull(stuck));
+      const extended = yield* Queue.unbounded<number>();
+      const { provider } = yield* makeProvider({
+        run: host.run,
+        answers: {
+          extend: (_region, _name, seconds) =>
+            Queue.offer(extended, seconds).pipe(Effect.asVoid),
+        },
+      });
+      // When: the keep-alive ticks at 0 s and again at 15 s
+      yield* Effect.fork(
+        provider.create(createOptions({ snapshot: "22d0cf15eb8e" })),
+      );
+      yield* Deferred.await(stuck);
+      yield* Queue.take(extended);
+      yield* TestClock.adjust(Duration.seconds(15));
+      yield* Queue.take(extended);
+      // Then: 15 s + 15 m idle + 60 s grace
+      expect(yield* nodeFs.readFileString((yield* sandboxPaths).deadline)).toBe(
+        "975\n",
+      );
+    }).pipe(prepConfig(), Effect.provide(capturedProgress)),
+  );
+
   it.effect("with no prep setting a stalled create stops at 15 minutes", () =>
     Effect.gen(function* () {
       // When: a Docker pull that never ends; no prep setting
@@ -1511,7 +1535,7 @@ describe("Namespace Provider", () => {
             "'docker' 'commit' '--pause=false' 'proofbox-abc123' 'nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e'",
             "'docker' 'push' 'nscr.io/tenant_x/proofbox-snapshot-linux:22d0cf15eb8e'",
           ],
-          expiry: ["ensureImageExpiry proofbox-snapshot-linux@sha256:ab12 336"],
+          expiry: ["ensureImageExpiry proofbox-snapshot-linux sha256:ab12 336"],
         });
       }).pipe(
         runtimeConfig("us:abc123def4567"),
@@ -1526,8 +1550,8 @@ describe("Namespace Provider", () => {
         // Given: the registry does not answer the Snapshot's expiry call
         const { provider } = yield* makeProvider({
           answers: {
-            ensureImageExpiry: (image) =>
-              image === "proofbox-snapshot-linux@sha256:ab12"
+            ensureImageExpiry: (_repository, digest) =>
+              digest === "sha256:ab12"
                 ? Effect.fail(
                     new ProviderUnavailableError({
                       provider: "namespace",
@@ -1840,6 +1864,61 @@ describe("Namespace Provider", () => {
         ),
       ).toEqual([]);
     }).pipe(Effect.provide(capturedProgress)),
+  );
+
+  it.scoped(
+    "list removes the local files of a gone host ten minutes old, and keeps the rest",
+    () =>
+      Effect.gen(function* () {
+        // Given: one listed host and two gone ones, 11 and 5 minutes old
+        const runtime = yield* scopedTempDir("proofbox-runtime-");
+        yield* TestClock.setTime(Date.parse("2026-12-01T12:00:00Z"));
+        for (const [name, mtime] of [
+          ["abc123def4567", "2026-12-01T11:49:00Z"],
+          ["dead00000000a", "2026-12-01T11:49:00Z"],
+          ["new000000000b", "2026-12-01T11:55:00Z"],
+        ] as const) {
+          for (const suffix of [
+            ".key",
+            ".key.pub",
+            ".max-life",
+            ".deadline",
+            ".sshd-known-hosts",
+          ]) {
+            const file = join(runtime, `ns-us:${name}${suffix}`);
+            yield* nodeFs.writeFileString(file, "");
+            yield* nodeFs.utimes(file, new Date(mtime), new Date(mtime));
+          }
+        }
+        const { provider } = yield* makeProvider({
+          instances: [
+            {
+              id: "abc123def4567",
+              labels: { "proofbox.os": "linux" },
+              region: "us",
+            },
+          ],
+        });
+        // When: the list's answer is not this test's
+        yield* provider.list.pipe(withRuntime(runtime), Effect.ignore);
+        // Then
+        expect(
+          (yield* nodeFs.readDirectory(runtime))
+            .filter((name) => name.startsWith("ns-us:"))
+            .sort(),
+        ).toEqual([
+          "ns-us:abc123def4567.deadline",
+          "ns-us:abc123def4567.key",
+          "ns-us:abc123def4567.key.pub",
+          "ns-us:abc123def4567.max-life",
+          "ns-us:abc123def4567.sshd-known-hosts",
+          "ns-us:new000000000b.deadline",
+          "ns-us:new000000000b.key",
+          "ns-us:new000000000b.key.pub",
+          "ns-us:new000000000b.max-life",
+          "ns-us:new000000000b.sshd-known-hosts",
+        ]);
+      }).pipe(Effect.provide(capturedProgress)),
   );
 
   it.scoped(
@@ -2200,7 +2279,6 @@ const warmNamespace = (
     });
     const openLink = () =>
       Effect.succeed<Link>({
-        ssh: [],
         stream: () =>
           Stream.unwrap(
             Ref.update(streams, (n) => n + 1).pipe(
@@ -2348,7 +2426,6 @@ describe("Namespace Provider through the Keeper", () => {
           openLink: () =>
             note("open").pipe(
               Effect.as<Link>({
-                ssh: [],
                 stream: () => Stream.empty,
                 run: host.run,
               }),

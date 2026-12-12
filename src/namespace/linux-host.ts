@@ -40,9 +40,12 @@ import {
   type NamespaceHost,
   sandboxId,
 } from "./namespace-host.ts";
-import { registryRefs } from "./registry-refs.ts";
 import { DEFAULT_LINUX_SIZE, LINUX_SIZES } from "./sizes.ts";
-import { snapshotRef, snapshotTag } from "./snapshot-image.ts";
+import {
+  registryRepository,
+  snapshotImage,
+  snapshotTag,
+} from "./snapshot-image.ts";
 import type { Link } from "./ssh-link.ts";
 
 // Left on a Linux host once its Sandbox is made. Docker removes the
@@ -222,12 +225,17 @@ export const makeLinuxHost = (deps: {
       .repoDigest(tag)
       .pipe(
         Effect.flatMap((digest) =>
-          Option.match(snapshotRef(tag, digest), {
+          Option.match(snapshotImage(tag, digest), {
             onNone: () =>
               Effect.fail(
                 fail(`could not read the Snapshot digest: ${digest}`),
               ),
-            onSome: (ref) => deps.api.ensureImageExpiry(ref, IMAGE_KEEP_HOURS),
+            onSome: (image) =>
+              deps.api.ensureImageExpiry(
+                image.repository,
+                image.digest,
+                IMAGE_KEEP_HOURS,
+              ),
           }),
         ),
         Effect.catchAll((error) =>
@@ -250,8 +258,13 @@ export const makeLinuxHost = (deps: {
           digests === "missing"
             ? Effect.void
             : Effect.validateAll(
-                registryRefs(tag, digests),
-                (ref) => deps.api.ensureImageExpiry(ref, IMAGE_KEEP_HOURS),
+                digests,
+                (digest) =>
+                  deps.api.ensureImageExpiry(
+                    registryRepository(tag),
+                    digest,
+                    IMAGE_KEEP_HOURS,
+                  ),
                 { discard: true },
               ).pipe(Effect.mapError((errors) => errors[0])),
         ),

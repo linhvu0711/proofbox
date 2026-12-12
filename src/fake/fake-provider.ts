@@ -31,7 +31,7 @@ import {
   SandboxGoneError,
   TokenRejectedError,
 } from "../errors.ts";
-import { keeperPaths } from "../keeper/paths.ts";
+import { hostFiles } from "../host-files.ts";
 import { Progress } from "../progress.ts";
 import {
   type Connection,
@@ -307,9 +307,11 @@ export const makeFakeProvider = (options: {
       yield* options.createHold;
     }
     if (options.marksLocal === true) {
-      const maxLife = (yield* keeperPaths({ provider: "fake", name }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fs),
-      )).maxLife;
+      const maxLife = (yield* hostFiles({
+        prefix: "fake",
+        region: undefined,
+        name,
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fs))).maxLife;
       yield* fs
         .writeFileString(maxLife, String(deadlineSeconds(maxLifeAt)), {
           mode: 0o600,
@@ -438,11 +440,11 @@ export const makeFakeProvider = (options: {
     const unmark =
       options.marksLocal === true
         ? Effect.flatMap(
-            keeperPaths({ provider: "fake", name }).pipe(
+            hostFiles({ prefix: "fake", region: undefined, name }).pipe(
               Effect.provideService(FileSystem.FileSystem, fs),
             ),
-            (paths) =>
-              fs.remove(paths.maxLife, { force: true }).pipe(Effect.ignore),
+            (files) =>
+              fs.remove(files.maxLife, { force: true }).pipe(Effect.ignore),
           )
         : Effect.void;
     // An Unfinished Sandbox is there to delete, as its Namespace host is.
