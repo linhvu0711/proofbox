@@ -6,16 +6,12 @@ import {
   type Socket,
 } from "node:net";
 import { FileSystem } from "@effect/platform";
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 import { causeText, ProviderError, platformReason } from "../errors.ts";
+import { withFileLock } from "../file-lock.ts";
+import { ownStart, pidFileText } from "../process-owner.ts";
 import type { ResolvedSandboxId } from "../sandbox-id.ts";
-import {
-  type KeeperPaths,
-  keeperPathsOf,
-  ownStart,
-  pidFileText,
-} from "./paths.ts";
-import { withStartLock } from "./start-lock.ts";
+import { type KeeperPaths, keeperPathsOf } from "./paths.ts";
 
 export const removeKeeperFiles = Effect.fn("lifecycle.removeKeeperFiles")(
   function* (paths: KeeperPaths) {
@@ -55,11 +51,24 @@ export const holdKeeper = Effect.fn("lifecycle.holdKeeper")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* keeperPathsOf(id);
-  // Under the lock, check the socket again: a Keeper that waited for
-  // the lock finds the first one's socket answers, and ends.
-  return yield* withStartLock(
-    paths.startLock,
-    id.provider.name,
+  // The start, from the socket check until it listens, runs under a lock
+  // per Sandbox, so a second Keeper started at once waits. Under the lock,
+  // check the socket again: a Keeper that waited for the lock finds the
+  // first one's socket answers, and ends.
+  return yield* withFileLock({
+    dir: paths.startLock,
+    wait: Duration.seconds(5),
+    busy: () =>
+      new ProviderError({
+        provider: id.provider.name,
+        reason: `another Keeper of this Sandbox is still starting; delete ${paths.startLock} if it is stale`,
+      }),
+    failed: (error) =>
+      new ProviderError({
+        provider: id.provider.name,
+        reason: platformReason(error),
+      }),
+  })(
     Effect.gen(function* () {
       if (yield* keeperAnswers(paths.socket)) {
         return false;

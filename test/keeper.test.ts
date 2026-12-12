@@ -37,18 +37,20 @@ import {
   ProviderError,
   ProviderUnavailableError,
 } from "../src/errors.ts";
+import { lockOwnerFile } from "../src/file-lock.ts";
 import { runHelper } from "../src/helper.ts";
 import { runKeeper } from "../src/keeper/keeper.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { keeperAnswers } from "../src/keeper/lifecycle.ts";
-import { keeperPaths, ownStart } from "../src/keeper/paths.ts";
+import { keeperPaths } from "../src/keeper/paths.ts";
 import {
   connectKeeper,
-  encodeInput,
-  encodeRequest,
-  readReplies,
-  writeFrame,
+  readExecEvents,
+  readInfo,
+  sendInput,
+  sendRequest,
 } from "../src/keeper/protocol.ts";
+import { lockOwnerText, ownStart } from "../src/process-owner.ts";
 import { type ExecEvent, type Provider, Providers } from "../src/provider.ts";
 import {
   cleanupEnvs,
@@ -81,7 +83,6 @@ const alive = (pid: number) => {
 // The start lock a Keeper killed mid-start leaves: its owner is a pid
 // that no longer runs.
 const staleStartLock = Effect.fn("keeperTest.staleStartLock")(function* (
-  env: { runtime: string },
   name: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -90,9 +91,12 @@ const staleStartLock = Effect.fn("keeperTest.staleStartLock")(function* (
       Effect.as(process.exitCode, process.pid),
     ),
   );
-  const lock = join(env.runtime, `fake-${name}.start-lock`);
+  const lock = (yield* keeperPaths({ provider: "fake", name })).startLock;
   yield* fs.makeDirectory(lock);
-  yield* fs.writeFileString(join(lock, "owner"), `${dead}\nkilled\n\n`);
+  yield* fs.writeFileString(
+    lockOwnerFile(lock),
+    lockOwnerText({ pid: dead, token: "killed", started: "" }),
+  );
 });
 
 const runtimeConfig = (env: { runtime: string }) =>
@@ -537,23 +541,24 @@ describe("Keeper", () => {
         const log = join(env.runtime, `fake-${id.slice("fake:".length)}.log`);
         // When: `true` exits at once while the Caller keeps writing input;
         // a write that fails, as on EPIPE, fails the test
-        yield* writeFrame(
-          socket,
-          "fake",
-          encodeRequest({ exec: ["true"], stdin: true }),
-        );
+        yield* sendRequest(socket, "fake", {
+          _tag: "Exec",
+          argv: ["true"],
+          stdin: true,
+        });
         yield* untilFile(log, (text) => text?.includes(" exec true ") === true);
-        yield* writeFrame(
-          socket,
-          "fake",
-          encodeInput({ in: Buffer.from("leftover").toString("base64") }),
+        yield* sendInput(socket, "fake", {
+          _tag: "Stdin",
+          bytes: new TextEncoder().encode("leftover"),
+        });
+        yield* sendInput(socket, "fake", { _tag: "End" });
+        const events = Chunk.toReadonlyArray(
+          yield* Stream.runCollect(readExecEvents(socket, "fake")),
         );
-        yield* writeFrame(socket, "fake", encodeInput({ end: true }));
-        const replies = Chunk.toReadonlyArray(
-          yield* Stream.runCollect(readReplies(socket, "fake")),
-        );
-        // Then: the exit frame came back, and the Keeper still serves
-        expect(replies).toEqual([{ exit: 0, kills: [0, 0] }]);
+        // Then: the exit came back, and the Keeper still serves
+        expect(events).toEqual([
+          { _tag: "Exit", code: 0, kills: { before: 0, after: 0 } },
+        ]);
         const again = yield* Effect.promise(() =>
           runCli(env, ["exec", id, "--", "echo", "still"]),
         );
@@ -566,14 +571,12 @@ describe("Keeper", () => {
     Effect.gen(function* () {
       // Given
       const { socket } = yield* openKeeperSocket();
-      // When: the first line is not a request. A malformed frame, so
-      // writeFrame cannot send it.
+      // When: the first line is not a request. A malformed line, so the
+      // protocol cannot send it.
       socket.write("not json\n");
-      const replies = Chunk.toReadonlyArray(
-        yield* Stream.runCollect(readReplies(socket, "fake")),
-      );
+      const error = yield* Effect.flip(readInfo(socket, "fake"));
       // Then
-      expect(replies).toEqual([{ fail: "bad request" }]);
+      expect(error._tag).toBe("BadRequestError");
     }),
   );
 
@@ -583,7 +586,7 @@ describe("Keeper", () => {
       Effect.gen(function* () {
         // Given
         const { env, id, socket } = yield* openKeeperSocket();
-        // readReplies stops at the exit frame and closes the socket itself;
+        // readExecEvents stops at the exit and closes the socket itself;
         // this test checks that the Keeper closes it once the end marker
         // lands, so it counts the lines and waits for the close.
         let lines = 0;
@@ -596,16 +599,19 @@ describe("Keeper", () => {
         // When: the command sleeps 0.2s; the Caller pushes more input than
         // the Mailbox (16) and the process pipe can hold, so an offer is
         // parked when the exec exits; then the end marker follows
-        const chunk = Buffer.alloc(8192, 0x61).toString("base64");
         yield* Effect.fork(
-          Effect.forEach(
-            [
-              encodeRequest({ exec: ["sh", "-c", "sleep 0.2"], stdin: true }),
-              ...Array.from({ length: 40 }, () => encodeInput({ in: chunk })),
-              encodeInput({ end: true }),
-            ],
-            (frame) => writeFrame(socket, "fake", frame),
-          ),
+          Effect.gen(function* () {
+            yield* sendRequest(socket, "fake", {
+              _tag: "Exec",
+              argv: ["sh", "-c", "sleep 0.2"],
+              stdin: true,
+            });
+            yield* Effect.forEach(
+              Array.from({ length: 40 }, () => new Uint8Array(8192).fill(0x61)),
+              (bytes) => sendInput(socket, "fake", { _tag: "Stdin", bytes }),
+            );
+            yield* sendInput(socket, "fake", { _tag: "End" });
+          }),
         );
         // Then: the parked offer wakes, the end marker lands, the socket
         // closes
@@ -628,13 +634,11 @@ describe("Keeper", () => {
       const started = join(env.root, "started");
       const log = join(env.runtime, `fake-${id.slice("fake:".length)}.log`);
       // When: a client starts a long exec and disappears
-      yield* writeFrame(
-        socket,
-        "fake",
-        encodeRequest({
-          exec: ["sh", "-c", `touch '${started}'; sleep 30`],
-        }),
-      );
+      yield* sendRequest(socket, "fake", {
+        _tag: "Exec",
+        argv: ["sh", "-c", `touch '${started}'; sleep 30`],
+        stdin: false,
+      });
       yield* untilFile(started, (text) => text !== undefined);
       socket.destroy();
       yield* untilFile(log, (text) => text?.includes(" exec sh ") === true);
@@ -758,7 +762,7 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
-        yield* staleStartLock(env, info.name);
+        yield* staleStartLock(info.name);
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         const listening = yield* Deferred.make<void>();
         // When
@@ -783,7 +787,7 @@ describe("Keeper", () => {
           Duration.minutes(5),
           Duration.hours(1),
         );
-        yield* staleStartLock(env, info.name);
+        yield* staleStartLock(info.name);
         const keeper = fakeKeeper(fake, info.name);
         // When: two Keepers start together, and the one that lost ends
         const first = yield* Effect.forkScoped(keeper);
@@ -812,11 +816,16 @@ describe("Keeper", () => {
           Duration.hours(1),
         );
         const fs = yield* FileSystem.FileSystem;
-        const lock = join(env.runtime, `fake-${info.name}.start-lock`);
+        const lock = (yield* keeperPaths({ provider: "fake", name: info.name }))
+          .startLock;
         yield* fs.makeDirectory(lock);
         yield* fs.writeFileString(
-          join(lock, "owner"),
-          `${process.pid}\nreused\nThu Jan  1 00:00:00 1970\n`,
+          lockOwnerFile(lock),
+          lockOwnerText({
+            pid: process.pid,
+            token: "reused",
+            started: "Thu Jan  1 00:00:00 1970",
+          }),
         );
         const socket = join(env.runtime, `fake-${info.name}.sock`);
         const listening = yield* Deferred.make<void>();
@@ -841,20 +850,55 @@ describe("Keeper", () => {
         Duration.hours(1),
       );
       const fs = yield* FileSystem.FileSystem;
-      const lock = join(env.runtime, `fake-${info.name}.start-lock`);
+      const lock = (yield* keeperPaths({ provider: "fake", name: info.name }))
+        .startLock;
+      const live = lockOwnerText({
+        pid: process.pid,
+        token: "live",
+        started: "",
+      });
       yield* fs.makeDirectory(lock);
-      yield* fs.writeFileString(
-        join(lock, "owner"),
-        `${process.pid}\nlive\n\n`,
-      );
+      yield* fs.writeFileString(lockOwnerFile(lock), live);
       // When
-      yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
+      const error = yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
+      const owner = yield* fs.readFileString(lockOwnerFile(lock));
       // Then
-      expect(yield* fs.readFileString(join(lock, "owner"))).toBe(
-        `${process.pid}\nlive\n\n`,
-      );
+      expect({ error, owner }).toMatchObject({
+        error: {
+          _tag: "ProviderError",
+          reason: `another Keeper of this Sandbox is still starting; delete ${lock} if it is stale`,
+        },
+        owner: live,
+      });
     }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
+
+  it.scopedLive(
+    "a start lock that cannot be read gives the file error, not a busy Keeper",
+    () => {
+      const env = makeEnv();
+      return Effect.gen(function* () {
+        // Given: a Sandbox, and a plain file where its start lock goes
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const lock = (yield* keeperPaths({ provider: "fake", name: info.name }))
+          .startLock;
+        yield* fs.writeFileString(lock, "");
+        // When
+        const error = yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
+        // Then
+        expect(error).toMatchObject({
+          _tag: "ProviderError",
+          provider: "fake",
+          reason: expect.stringContaining("ENOTDIR"),
+        });
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
+    },
+  );
 
   it.scoped(
     "the pid file names the Keeper and its start time once its socket exists",

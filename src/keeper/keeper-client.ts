@@ -16,7 +16,7 @@ import { runCommand } from "../command-checks.ts";
 import {
   AnswerTimeoutError,
   KeeperLostError,
-  LinkDroppedError,
+  type LinkDroppedError,
   localFailure,
   ProviderError,
   platformReason,
@@ -24,6 +24,7 @@ import {
   type UploadFailedError,
   type WorkFileGrewError,
 } from "../errors.ts";
+import { parsePidFile, stillRuns } from "../process-owner.ts";
 import { Progress } from "../progress.ts";
 import {
   type ExecEvent,
@@ -40,19 +41,14 @@ import {
 } from "../sandbox-id.ts";
 import { spawnDetached } from "../spawn-detached.ts";
 import { removeKeeperFiles } from "./lifecycle.ts";
-import {
-  type KeeperPaths,
-  keeperPathsOf,
-  parsePidFile,
-  stillRuns,
-} from "./paths.ts";
+import { type KeeperPaths, keeperPathsOf } from "./paths.ts";
 import {
   connectKeeper,
-  encodeInput,
-  encodeRequest,
-  type RequestFrame,
-  readReplies,
-  writeFrame,
+  type KeeperRequest,
+  readExecEvents,
+  readInfo,
+  sendInput,
+  sendRequest,
 } from "./protocol.ts";
 
 // The Sandbox as the Provider reads it once the Keeper is lost: a gone
@@ -293,14 +289,14 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
       // starts, since losing a Keeper changes nothing.
       const reach = Effect.fn("KeeperClient.reach")(function* (
         id: ResolvedSandboxId,
-        request: RequestFrame,
+        request: KeeperRequest,
       ) {
         const paths = yield* keeperPathsOf(id);
         // The Keeper never read a request it dropped, so after a new Keeper
         // starts the request goes again.
         const connect = connectKeeper(paths.socket, id.provider.name).pipe(
           Effect.tap((socket) =>
-            writeFrame(socket, id.provider.name, encodeRequest(request)),
+            sendRequest(socket, id.provider.name, request),
           ),
         );
         return yield* connect.pipe(
@@ -410,12 +406,11 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
         ) {
           const id = yield* resolveSandboxId(rawId, providers);
           const provider = id.provider;
-          const reached = yield* reach(
-            id,
-            options?.stdin === undefined
-              ? { exec: [...argv] }
-              : { exec: [...argv], stdin: true },
-          );
+          const reached = yield* reach(id, {
+            _tag: "Exec",
+            argv,
+            stdin: options?.stdin !== undefined,
+          });
           if (Either.isLeft(reached)) {
             yield* warnNotStarted("Keeper did not start; running without it");
             return yield* execDirect(provider, id, argv, options);
@@ -428,18 +423,13 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
             const stdin = options.stdin;
             yield* Effect.forkScoped(
               Stream.runForEach(stdin, (chunk) =>
-                writeFrame(
-                  socket,
-                  id.provider.name,
-                  encodeInput({ in: Buffer.from(chunk).toString("base64") }),
-                ),
+                sendInput(socket, id.provider.name, {
+                  _tag: "Stdin",
+                  bytes: chunk,
+                }),
               ).pipe(
                 Effect.zipRight(
-                  writeFrame(
-                    socket,
-                    id.provider.name,
-                    encodeInput({ end: true }),
-                  ),
+                  sendInput(socket, id.provider.name, { _tag: "End" }),
                 ),
                 Effect.catchAll((error) =>
                   Effect.zipRight(
@@ -458,92 +448,36 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
                 new ProviderError({ provider: provider.name, reason }),
               ),
             );
-          const events: Stream.Stream<ExecEvent, KeeperExecError> = readReplies(
-            socket,
-            id.provider.name,
-          ).pipe(
-            Stream.mapEffect(
-              (
-                frame,
-              ): Effect.Effect<
-                ExecEvent,
-                ProviderError | SandboxGoneError | LinkDroppedError
-              > => {
-                if ("out" in frame) {
-                  return Effect.succeed({
-                    _tag: "Stdout",
-                    bytes: new Uint8Array(Buffer.from(frame.out, "base64")),
-                  });
-                }
-                if ("err" in frame) {
-                  return Effect.succeed({
-                    _tag: "Stderr",
-                    bytes: new Uint8Array(Buffer.from(frame.err, "base64")),
-                  });
-                }
-                if ("exit" in frame) {
-                  return Effect.succeed(
-                    frame.kills === undefined
-                      ? { _tag: "Exit", code: frame.exit }
-                      : {
-                          _tag: "Exit",
-                          code: frame.exit,
-                          kills: {
-                            before: frame.kills[0],
-                            after: frame.kills[1],
-                          },
-                        },
-                  );
-                }
-                if ("gone" in frame) {
-                  return Effect.fail(new SandboxGoneError({ id: frame.gone }));
-                }
-                if ("dropped" in frame) {
-                  return Effect.fail(
-                    new LinkDroppedError({ reason: frame.dropped }),
-                  );
-                }
-                return Effect.fail(
-                  new ProviderError({
-                    provider: provider.name,
-                    reason:
-                      "fail" in frame
-                        ? frame.fail
-                        : "the Keeper sent Sandbox info for a command",
-                  }),
-                );
-              },
-            ),
-            Stream.catchAll((frameError) =>
-              Stream.unwrap(
-                Ref.get(feederError).pipe(
-                  Effect.map(
-                    (fed): Stream.Stream<never, KeeperExecError> =>
-                      fed !== undefined
-                        ? Stream.fail(fed)
-                        : frameError instanceof KeeperLostError
-                          ? Stream.fromEffect(
-                              lostOnCommand(
-                                frameError.reason ??
-                                  "Keeper closed the connection before the command exited",
-                              ),
-                            )
-                          : Stream.fail(frameError),
+          const events: Stream.Stream<ExecEvent, KeeperExecError> =
+            readExecEvents(socket, id.provider.name).pipe(
+              Stream.catchAll((frameError) =>
+                Stream.unwrap(
+                  Ref.get(feederError).pipe(
+                    Effect.map(
+                      (fed): Stream.Stream<never, KeeperExecError> =>
+                        fed !== undefined
+                          ? Stream.fail(fed)
+                          : frameError instanceof KeeperLostError
+                            ? Stream.fromEffect(
+                                lostOnCommand(
+                                  frameError.reason ??
+                                    "Keeper closed the connection before the command exited",
+                                ),
+                              )
+                            : Stream.fail(frameError),
+                    ),
                   ),
                 ),
               ),
-            ),
-          );
+            );
           // The give-up frame leaves before the stream's release destroys
           // the socket, so the Keeper knows the Caller gave up, not left.
           return withAnswerLimit(
             events,
             options?.limit,
-            writeFrame(
-              socket,
-              id.provider.name,
-              encodeInput({ giveUp: true }),
-            ).pipe(Effect.ignore),
+            sendInput(socket, id.provider.name, { _tag: "GiveUp" }).pipe(
+              Effect.ignore,
+            ),
           );
         },
         Effect.provideService(FileSystem.FileSystem, fs),
@@ -562,48 +496,26 @@ export class KeeperClient extends Effect.Service<KeeperClient>()(
       const info = Effect.fn("KeeperClient.info")(
         function* (rawId: string) {
           const id = yield* resolveSandboxId(rawId, providers);
-          const reached = yield* reach(id, { info: true });
+          const reached = yield* reach(id, { _tag: "Info" });
           if (Either.isLeft(reached)) {
             return reached.left;
           }
-          const socket = reached.right;
-          // The reader never ends before a last frame, so an empty reply
-          // counts as a close.
-          const reply = yield* readReplies(socket, id.provider.name).pipe(
-            Stream.runHead,
-            Effect.flatMap(
-              Option.match({
-                onNone: () => Effect.fail(new KeeperLostError({})),
-                onSome: (frame) => Effect.succeed(frame),
-              }),
-            ),
+          return yield* readInfo(reached.right, id.provider.name).pipe(
             Effect.catchTag("KeeperLostError", (lost) =>
-              Effect.map(
-                readAfterLost(
-                  id.provider,
-                  id,
-                  lost.reason ??
-                    "Keeper closed the connection before it answered",
-                ),
-                (info) => ({ info }),
+              readAfterLost(
+                id.provider,
+                id,
+                lost.reason ??
+                  "Keeper closed the connection before it answered",
               ),
             ),
+            // A Keeper from an older build cannot read the request and would
+            // run commands with no Deadline push: stop it, so the next
+            // command starts a new one.
+            Effect.catchTag("BadRequestError", () =>
+              Effect.zipRight(endKeeper(id), id.provider.get(id)),
+            ),
           );
-          if ("info" in reply) {
-            return reply.info;
-          }
-          // A Keeper from an older build cannot read the request and would
-          // run commands with no Deadline push: stop it, so the next command
-          // starts a new one.
-          if ("fail" in reply && reply.fail === "bad request") {
-            yield* endKeeper(id);
-            return yield* id.provider.get(id);
-          }
-          return yield* new ProviderError({
-            provider: id.provider.name,
-            reason:
-              "fail" in reply ? reply.fail : "the Keeper sent no Sandbox info",
-          });
         },
         Effect.provideService(FileSystem.FileSystem, fs),
       );
