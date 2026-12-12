@@ -1,74 +1,7 @@
-import { FileSystem } from "@effect/platform";
 import { NodeContext, NodeRuntime } from "@effect/platform-node";
-import { Clock, Duration, Effect, Option, Schedule } from "effect";
-import { deadlineSeconds, parseDeadline } from "../deadline.ts";
-import { SandboxGoneError } from "../errors.ts";
-import { hostFiles } from "../host-files.ts";
+import { Effect } from "effect";
 import { hostJob } from "./host-job.ts";
 
-// Why: see docs/adr/0027-expire-destroys-at-the-recorded-deadline.md
-const SLACK_SECONDS = 15;
-
-hostJob(({ region, instanceId, value: at, api }) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const paths = yield* hostFiles({
-      prefix: "ns",
-      region,
-      name: instanceId,
-    });
-    const capFile = paths.maxLife;
-    const epoch = (file: string) =>
-      fs.readFileString(file).pipe(
-        Effect.map((text) =>
-          Option.match(parseDeadline(text), {
-            onNone: () => Number.NaN,
-            onSome: (deadline) => deadlineSeconds(deadline),
-          }),
-        ),
-        Effect.orElseSucceed(() => Number.NaN),
-      );
-    const exists = fs.exists(capFile).pipe(Effect.orElseSucceed(() => false));
-    // Sleep until the earlier of the recorded Sandbox Deadline (with a
-    // short slack for the container's own watchdog) and the Max life,
-    // waking each minute to exit early when the Sandbox was deleted: its
-    // cap file is gone, so the timer is no longer needed.
-    yield* Effect.iterate(true, {
-      while: (waiting) => waiting,
-      body: () =>
-        Effect.gen(function* () {
-          if (!(yield* exists)) return false;
-          const deadline = yield* epoch(paths.deadline);
-          const destroyAt = Math.min(
-            Number.isFinite(deadline)
-              ? deadline + SLACK_SECONDS
-              : Number.POSITIVE_INFINITY,
-            at,
-          );
-          const left = Math.floor(
-            destroyAt - (yield* Clock.currentTimeMillis) / 1000,
-          );
-          if (left > 0) {
-            yield* Effect.sleep(Duration.seconds(Math.min(left, 60)));
-            return true;
-          }
-          // A failed destroy at the Deadline must not leave the host
-          // running: keep retrying until the host is gone (or the
-          // request is hopeless for long enough that the host's own
-          // Deadline is the backstop).
-          yield* api.destroy(region, instanceId).pipe(
-            Effect.retry(
-              Schedule.spaced(Duration.seconds(15)).pipe(
-                Schedule.upTo(Duration.minutes(30)),
-                Schedule.whileInput(
-                  (error) => !(error instanceof SandboxGoneError),
-                ),
-              ),
-            ),
-            Effect.ignore,
-          );
-          return false;
-        }),
-    });
-  }),
+hostJob(({ ref, value, life }) =>
+  life.expire(ref, new Date(value * 1000)),
 ).pipe(Effect.provide(NodeContext.layer), NodeRuntime.runMain);

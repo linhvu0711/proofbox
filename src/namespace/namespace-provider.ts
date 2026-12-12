@@ -22,7 +22,7 @@ import type {
   UnfinishedSandbox,
 } from "../provider.ts";
 import { fileStem } from "../sandbox-id.ts";
-import { pushHostLife } from "./host-life.ts";
+import { makeHostLife } from "./host-life.ts";
 import type { LinuxHost } from "./linux-host.ts";
 import type {
   ApiError,
@@ -59,6 +59,7 @@ export const makeNamespaceProvider = (deps: {
 }): Provider => {
   const api = deps.api;
   const forward = deps.forward;
+  const life = makeHostLife({ api, fs: deps.fs });
   const filesOf = (ref: SandboxRef) =>
     hostFiles({ prefix: "ns", region: ref.region, name: ref.name }).pipe(
       Effect.provideService(FileSystem.FileSystem, deps.fs),
@@ -117,11 +118,7 @@ export const makeNamespaceProvider = (deps: {
     const files = yield* filesOf(ref);
     yield* reachSshd(ref, files);
     if (owner === "keeper") {
-      yield* Effect.forkScoped(
-        pushHostLife(api, ref, Duration.seconds(120)).pipe(
-          Effect.provideService(FileSystem.FileSystem, deps.fs),
-        ),
-      );
+      yield* Effect.forkScoped(life.push(ref, Duration.seconds(120)));
     } else {
       yield* deps.spawnDetached("namespace", "namespace/extend-main", [
         ref.region ?? "",
@@ -167,14 +164,6 @@ export const makeNamespaceProvider = (deps: {
     return yield* getAs(yield* hostOf(ref), ref);
   });
 
-  // The local record of the Deadline, which the detached host-expiry reads.
-  const recordDeadline = (file: string, deadline: Date) =>
-    deps.fs
-      .writeFileString(file, String(Math.ceil(deadline.getTime() / 1000)), {
-        mode: 0o600,
-      })
-      .pipe(Effect.ignore);
-
   const checkWritten = (
     ref: SandboxRef,
     written: { readonly exitCode: number; readonly stderr: string },
@@ -197,7 +186,7 @@ export const makeNamespaceProvider = (deps: {
     // The detached host-expiry destroys the host at this instant: the
     // record lands before the push so a link that is slow or dead cannot
     // leave the host living past the Sandbox's Deadline.
-    yield* recordDeadline((yield* filesOf(ref)).deadline, deadline);
+    yield* life.record(ref, deadline);
     // The host side first and detached: the API call needs no link, and the
     // link write below can spend a while in bring-up.
     yield* deps.spawnDetached("namespace", "namespace/extend-main", [
@@ -409,6 +398,7 @@ export const makeNamespaceProvider = (deps: {
     openLink: deps.openLink,
     spawnDetached: deps.spawnDetached,
     hostFor,
+    life,
   });
 
   const connect = Effect.fn("NamespaceProvider.connect")(function* (
@@ -419,7 +409,6 @@ export const makeNamespaceProvider = (deps: {
     if (ready !== undefined) {
       yield* ready;
     }
-    const deadlineFile = (yield* filesOf(ref)).deadline;
     const scope = yield* Effect.scope;
     const lastHostPush = yield* Ref.make(
       Option.none<Fiber.RuntimeFiber<void>>(),
@@ -434,12 +423,10 @@ export const makeNamespaceProvider = (deps: {
       const seconds = Math.ceil(
         (deadline.getTime() - (yield* Clock.currentTimeMillis)) / 1000,
       );
-      yield* recordDeadline(deadlineFile, deadline);
+      yield* life.record(ref, deadline);
       if (seconds > 0) {
         const pushing = yield* Effect.forkIn(
-          pushHostLife(api, ref, Duration.seconds(seconds)).pipe(
-            Effect.provideService(FileSystem.FileSystem, deps.fs),
-          ),
+          life.push(ref, Duration.seconds(seconds)),
           scope,
         );
         const last = yield* Ref.getAndSet(lastHostPush, Option.some(pushing));

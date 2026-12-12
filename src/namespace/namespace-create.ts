@@ -10,16 +10,11 @@ import {
   Schedule,
 } from "effect";
 import { captureCommand } from "../command-events.ts";
-import {
-  deadlineSeconds,
-  deadlineText,
-  firstDeadline,
-  parseSpan,
-} from "../deadline.ts";
+import { deadlineSeconds, firstDeadline, parseSpan } from "../deadline.ts";
 import {
   causeText,
   isSystemError,
-  type ProviderError,
+  ProviderError,
   ProviderLimitError,
   ProviderUnavailableError,
   platformReason,
@@ -38,6 +33,7 @@ import type { Provider, ProviderLogin, SandboxRef } from "../provider.ts";
 import { makeSandboxName } from "../sandbox-id.ts";
 import { shellJoin } from "../shell.ts";
 import { formatSize, type Size } from "../size.ts";
+import type { HostLife } from "./host-life.ts";
 import type { NamespaceApi } from "./namespace-api.ts";
 import { fail, type NamespaceHost, sandboxId } from "./namespace-host.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
@@ -96,6 +92,7 @@ export const makeNamespaceCreate = (deps: {
     args: ReadonlyArray<string>,
   ) => Effect.Effect<unknown, ProviderError>;
   readonly hostFor: (os: string | undefined) => NamespaceHost;
+  readonly life: HostLife;
 }) => {
   const api = deps.api;
   const hostFor = deps.hostFor;
@@ -383,22 +380,15 @@ export const makeNamespaceCreate = (deps: {
         }
         const files = yield* filesOf(ref);
         yield* Effect.gen(function* () {
-          yield* deps.fs.writeFileString(
-            files.maxLife,
-            String(deadlineSeconds(maxLifeAt)),
-            { mode: 0o600 },
-          );
-          yield* deps.fs.writeFileString(
-            files.deadline,
-            deadlineText(deadline),
-            { mode: 0o600 },
-          );
+          yield* deps.life.start(ref, { maxLifeAt, deadline });
           yield* deps.fs.rename(staged.key, files.key);
           yield* deps.fs.rename(staged.publicKey, files.publicKey);
           yield* deps.fs.writeFileString(files.os, req.os, { mode: 0o600 });
         }).pipe(
           Effect.mapError((error) =>
-            fail(`could not store the host key: ${platformReason(error)}`),
+            error instanceof ProviderError
+              ? error
+              : fail(`could not store the host key: ${platformReason(error)}`),
           ),
         );
         // The host's own Deadline starts when Namespace finishes creating it, so
@@ -456,31 +446,7 @@ export const makeNamespaceCreate = (deps: {
           // moves with it — otherwise the host-expiry destroys a host that
           // is still being prepared once its initial allowance runs out.
           yield* Effect.forkScoped(
-            Effect.repeat(
-              Effect.gen(function* () {
-                const now = new Date(yield* Clock.currentTimeMillis);
-                if (now < maxLifeAt) {
-                  const pushed = firstDeadline({
-                    now,
-                    idle: req.idle,
-                    maxLifeAt,
-                  });
-                  yield* deps.fs
-                    .writeFileString(files.deadline, deadlineText(pushed), {
-                      mode: 0o600,
-                    })
-                    .pipe(Effect.ignore);
-                  yield* api
-                    .extend(
-                      region,
-                      ref.name,
-                      Math.ceil((pushed.getTime() - now.getTime()) / 1000),
-                    )
-                    .pipe(Effect.ignore);
-                }
-              }),
-              Schedule.spaced(Duration.seconds(15)),
-            ),
+            deps.life.keepAlive(ref, { idle: req.idle, maxLifeAt }),
           );
           // An early Keeper gives up when this create does.
           const giveUpAt = new Date(
