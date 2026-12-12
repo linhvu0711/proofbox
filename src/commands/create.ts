@@ -39,7 +39,7 @@ import { setupEnvNames } from "../setup-env.ts";
 import { runSetupScript } from "../setup-script.ts";
 import { formatSize, parseSize } from "../size.ts";
 import { MAX_SIZE_DEFAULT } from "../upload/max-size.ts";
-import { readWorkFolder, sendWorkFolder } from "./upload.ts";
+import { readWorkFolder, sendWorkFolder } from "../upload/work-folder.ts";
 
 export const createSandbox = Effect.fn("create.createSandbox")(
   function* (options: {
@@ -99,15 +99,17 @@ export const createSandbox = Effect.fn("create.createSandbox")(
                 ),
               ),
             );
-    const workLimit = options.maxSize ?? MAX_SIZE_DEFAULT;
     const secrets =
       options.secretsFile === undefined
         ? undefined
         : yield* readSecretsFile(options.secretsFile);
-    const files =
+    const work =
       options.work === undefined
         ? undefined
-        : yield* readWorkFolder(options.work, workLimit);
+        : yield* readWorkFolder(
+            options.work,
+            options.maxSize ?? MAX_SIZE_DEFAULT,
+          );
     const size =
       options.size === undefined ? undefined : yield* parseSize(options.size);
     if (size !== undefined && offer.sizes !== "any") {
@@ -126,12 +128,12 @@ export const createSandbox = Effect.fn("create.createSandbox")(
       ? provider.snapshots
       : undefined;
     const fp =
-      script === undefined || files === undefined || snapshots === undefined
+      script === undefined || work === undefined || snapshots === undefined
         ? undefined
         : fingerprint({
             baseVersion: yield* snapshots.baseVersion,
             script,
-            files,
+            files: work.files,
           });
     const keeper = yield* KeeperClient;
     const earlyKeeper = yield* Ref.make(Option.none<string>());
@@ -196,8 +198,8 @@ export const createSandbox = Effect.fn("create.createSandbox")(
     // behind: this deletes it when a step fails with an error, and says so
     // when the delete fails too.
     yield* Effect.gen(function* () {
-      if (options.work !== undefined && files !== undefined) {
-        yield* sendWorkFolder(id, options.work, files, workLimit);
+      if (work !== undefined) {
+        yield* sendWorkFolder(id, work);
       }
       if (reused) {
         yield* progress.note(`Snapshot reused, Fingerprint ${fp}`);
