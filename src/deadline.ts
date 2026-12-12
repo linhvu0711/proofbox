@@ -166,6 +166,17 @@ export const firstDeadline = (options: {
 export const pushInterval = (idle: Duration.Duration): Duration.Duration =>
   Duration.unsafeDivide(idle, 3);
 
+// Pushes the Deadline every third of the idle time, the first push one
+// interval in, for as long as it runs. It never ends on its own; a failed
+// push fails it, so a run raced or streamed against it ends with that error.
+export const pushLoop = Effect.fn("deadline.pushLoop")(function* <E, R>(
+  push: Effect.Effect<void, E, R>,
+  idle: Duration.Duration,
+) {
+  yield* Effect.schedule(push, Schedule.spaced(pushInterval(idle)));
+  return yield* Effect.never;
+});
+
 // The Deadline one push sets now: idle from now, capped at max life.
 export const pushedDeadline = Effect.fn("deadline.pushedDeadline")(
   (info: SandboxInfo): Effect.Effect<Date> =>
@@ -198,17 +209,11 @@ export const withDeadlinePush = (
   Effect.fn("deadline.withDeadlinePush")(function* <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) {
-    const idle = Duration.seconds(info.idleSeconds);
     const push = deadlinePush(provider, sandbox, info);
     yield* push;
-    // The repeated push never ends (Effect.never after it), so the race
-    // gives the raced effect's value.
-    const result = yield* effect.pipe(
-      Effect.raceFirst(
-        Effect.repeat(push, Schedule.spaced(pushInterval(idle))).pipe(
-          Effect.zipRight(Effect.never),
-        ),
-      ),
+    const result = yield* Effect.raceFirst(
+      effect,
+      pushLoop(push, Duration.seconds(info.idleSeconds)),
     );
     yield* push;
     return result;

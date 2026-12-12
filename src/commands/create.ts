@@ -7,20 +7,21 @@ import {
   parseSpan,
   withDeadlinePush,
 } from "../deadline.ts";
+import { checkEnvClash } from "../env-file.ts";
 import {
   causeText,
   isSystemError,
-  keptSandbox,
   localFailure,
   MissingCapabilityError,
+  NextStepError,
   platformReason,
-  SetupEnvClashError,
   SetupNeedsWorkError,
   SetupScriptMissingError,
   SizeNotOfferedError,
 } from "../errors.ts";
 import { fingerprint } from "../fingerprint.ts";
 import { formatClock } from "../format-time.ts";
+import { heldSandbox } from "../held-sandbox.ts";
 import { KeeperClient } from "../keeper/keeper-client.ts";
 import { withCreateMark } from "../local-sandboxes.ts";
 import { Progress } from "../progress.ts";
@@ -32,14 +33,13 @@ import {
   type SandboxRef,
 } from "../provider.ts";
 import { providerForOs } from "../provider-config.ts";
-import { sandboxFiles } from "../sandbox-file.ts";
 import { formatSandboxId } from "../sandbox-id.ts";
 import { readSecretsFile, sendSecrets } from "../secrets.ts";
 import { setupEnvNames } from "../setup-env.ts";
 import { runSetupScript } from "../setup-script.ts";
 import { formatSize, parseSize } from "../size.ts";
 import { MAX_SIZE_DEFAULT } from "../upload/max-size.ts";
-import { readWorkFolder, sendWorkFolder } from "./upload.ts";
+import { readWorkFolder, sendWorkFolder } from "../upload/work-folder.ts";
 
 export const createSandbox = Effect.fn("create.createSandbox")(
   function* (options: {
@@ -99,15 +99,17 @@ export const createSandbox = Effect.fn("create.createSandbox")(
                 ),
               ),
             );
-    const workLimit = options.maxSize ?? MAX_SIZE_DEFAULT;
     const secrets =
       options.secretsFile === undefined
         ? undefined
         : yield* readSecretsFile(options.secretsFile);
-    const files =
+    const work =
       options.work === undefined
         ? undefined
-        : yield* readWorkFolder(options.work, workLimit);
+        : yield* readWorkFolder(
+            options.work,
+            options.maxSize ?? MAX_SIZE_DEFAULT,
+          );
     const size =
       options.size === undefined ? undefined : yield* parseSize(options.size);
     if (size !== undefined && offer.sizes !== "any") {
@@ -126,12 +128,12 @@ export const createSandbox = Effect.fn("create.createSandbox")(
       ? provider.snapshots
       : undefined;
     const fp =
-      script === undefined || files === undefined || snapshots === undefined
+      script === undefined || work === undefined || snapshots === undefined
         ? undefined
         : fingerprint({
             baseVersion: yield* snapshots.baseVersion,
             script,
-            files,
+            files: work.files,
           });
     const keeper = yield* KeeperClient;
     const earlyKeeper = yield* Ref.make(Option.none<string>());
@@ -177,11 +179,8 @@ export const createSandbox = Effect.fn("create.createSandbox")(
     // script's work in it.
     const reused = fp !== undefined && info.snapshot === fp;
     const output = yield* CliOutput;
-    const id = formatSandboxId({
-      provider: provider.idPrefix,
-      region: info.region,
-      name: info.name,
-    });
+    const held = heldSandbox(provider, info);
+    const id = held.id;
     const progress = yield* Progress;
     yield* progress
       .step("starting Keeper", keeper.start(id))
@@ -192,34 +191,30 @@ export const createSandbox = Effect.fn("create.createSandbox")(
           ),
         ),
       );
-    // A failed upload or Setup script must not leave the made Sandbox
-    // behind: this deletes it when a step fails with an error, and says so
-    // when the delete fails too.
+    // A failed step must not leave the made Sandbox behind: this deletes
+    // it, says so when the delete fails too, and adds to the step's error
+    // whether the Sandbox was deleted.
     yield* Effect.gen(function* () {
-      if (options.work !== undefined && files !== undefined) {
-        yield* sendWorkFolder(id, options.work, files, workLimit);
+      if (work !== undefined) {
+        yield* sendWorkFolder(held, work);
       }
       if (reused) {
         yield* progress.note(`Snapshot reused, Fingerprint ${fp}`);
       } else if (script !== undefined) {
-        yield* runSetupScript(id, script);
+        yield* runSetupScript(held, script);
       }
-      // A Secret must not hide a Setup env value (ADR 0023). The check runs
-      // before the Snapshot save, so a clash saves no Snapshot.
+      // The clash check runs before the Snapshot save, so a clash saves no
+      // Snapshot.
       if (secrets !== undefined && options.secretsFile !== undefined) {
-        const names = yield* setupEnvNames(
-          id,
-          sandboxFiles(provider, info.name, options.os),
-        );
-        const clash = secrets.find((secret) => names.includes(secret.name));
-        if (clash !== undefined) {
-          return yield* new SetupEnvClashError({
-            name: clash.name,
-            path: options.secretsFile,
-          });
-        }
+        yield* checkEnvClash({
+          setupEnv: yield* setupEnvNames(held),
+          secrets,
+          secretsPath: options.secretsFile,
+        });
       }
       // The Snapshot is saved before the Secrets go in, so it holds none.
+      // The Snapshot save goes through the Provider, not the Keeper, so it
+      // pushes the Deadline itself (ADR 0029).
       if (!reused && fp !== undefined && snapshots !== undefined) {
         // A Snapshot only saves time later; a failed save must not fail
         // the create.
@@ -242,7 +237,7 @@ export const createSandbox = Effect.fn("create.createSandbox")(
           );
       }
       if (secrets !== undefined) {
-        yield* sendSecrets(id, secrets);
+        yield* sendSecrets(held, secrets);
       }
     }).pipe(
       Effect.catchAll((error) =>
@@ -260,7 +255,12 @@ export const createSandbox = Effect.fn("create.createSandbox")(
           // A stop that fails needs no word: the Keeper's gone-watch ends
           // it once the Sandbox goes.
           yield* Effect.ignore(keeper.stop(id));
-          return yield* Effect.fail(deleted ? error : keptSandbox(error));
+          return yield* new NextStepError({
+            error,
+            next: deleted
+              ? "This Sandbox was deleted; fix it and create again."
+              : "This Sandbox was not deleted; fix it and create again.",
+          });
         }),
       ),
     );

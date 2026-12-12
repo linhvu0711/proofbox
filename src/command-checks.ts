@@ -1,5 +1,5 @@
-import { Clock, Duration, Effect, Fiber, Schedule, Stream } from "effect";
-import { pushedDeadline, pushInterval } from "./deadline.ts";
+import { Clock, Duration, Effect, Fiber, Stream } from "effect";
+import { pushedDeadline, pushLoop } from "./deadline.ts";
 import type {
   LinkDroppedError,
   ProviderError,
@@ -235,16 +235,15 @@ const splitChecks = <E>(
     );
   });
 
-// Keeps the Deadline pushed while a command runs, every third of the idle
-// time. The command's own call pushes before and after it, so this only
-// covers a long run; it stops with the command, never on a timer of its
-// own. A failed push ends the run.
+// Keeps the Deadline pushed while a command runs, with the push loop of
+// `src/deadline.ts`. The command's own call pushes before and after it, so
+// this only covers a long run; it stops with the command. A failed push
+// ends the run.
 const withRunningPush =
   (connection: Connection) =>
   <A, E, R>(
     events: Stream.Stream<A, E, R>,
   ): Stream.Stream<A, E | SandboxCallError, R> => {
-    const every = pushInterval(Duration.seconds(connection.info.idleSeconds));
     const push = Effect.flatMap(pushedDeadline(connection.info), (deadline) =>
       connection.extend(deadline),
     );
@@ -252,7 +251,9 @@ const withRunningPush =
     // that drains after the command exits depends on that.
     return Stream.unwrapScoped(
       Effect.map(
-        Effect.forkScoped(Effect.schedule(push, Schedule.spaced(every))),
+        Effect.forkScoped(
+          pushLoop(push, Duration.seconds(connection.info.idleSeconds)),
+        ),
         (pushing) => Stream.interruptWhen(events, Fiber.join(pushing)),
       ),
     );

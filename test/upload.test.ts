@@ -15,9 +15,9 @@ import { Chunk, ConfigProvider, Effect, Layer, Ref, Stream } from "effect";
 import { afterEach, describe, expect } from "vitest";
 import { callerArgv } from "../src/command-checks.ts";
 import { createSandbox } from "../src/commands/create.ts";
-import { readWorkFolder, sendWorkFolder } from "../src/commands/upload.ts";
 import { ProviderUnavailableError } from "../src/errors.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
+import { holdSandbox } from "../src/held-sandbox.ts";
 import { KeeperClient } from "../src/keeper/keeper-client.ts";
 import { Progress } from "../src/progress.ts";
 import {
@@ -26,6 +26,7 @@ import {
   Providers,
 } from "../src/provider.ts";
 import { Style } from "../src/style.ts";
+import { readWorkFolder, sendWorkFolder } from "../src/upload/work-folder.ts";
 import {
   type CliEnv,
   cleanupEnvs,
@@ -100,12 +101,12 @@ const grownFolder = Effect.gen(function* () {
   const folder = makeGitFolder({
     committed: { "a.txt": "a\n", "big.bin": "x".repeat(500_000) },
   });
-  const files = yield* readWorkFolder(folder, 1_000_000);
+  const work = yield* readWorkFolder(folder, 1_000_000);
   yield* (yield* FileSystem.FileSystem).writeFileString(
     join(folder, "big.bin"),
     "x".repeat(5_000_000),
   );
-  return { folder, files };
+  return work;
 });
 
 describe("upload", () => {
@@ -490,6 +491,9 @@ describe("upload", () => {
       expect(
         existsSync(join(env.root, name, "state", "work-hashes.json")),
       ).toBe(false);
+      expect(
+        result.stderr.endsWith(" Run upload again; it sends every file.\n"),
+      ).toBe(true);
     } finally {
       chmodSync(home, 0o700);
     }
@@ -566,13 +570,12 @@ describe("upload", () => {
         // size check
         const env = makeEnv();
         const id = yield* Effect.tryPromise(() => makeSandbox(env, "fake"));
-        const { folder, files } = yield* grownFolder;
+        const work = yield* grownFolder;
         // When
         const error = yield* Effect.flip(
-          sendWorkFolder(id, folder, files, 1_000_000).pipe(
-            Effect.provide(uploadLayers(env, "socket")),
-            withRuntime(env),
-          ),
+          Effect.flatMap(holdSandbox(id), (held) =>
+            sendWorkFolder(held, work),
+          ).pipe(Effect.provide(uploadLayers(env, "socket")), withRuntime(env)),
         );
         // Then
         expect(error.message).toBe(grewMessage);
@@ -596,16 +599,15 @@ describe("upload", () => {
         expect(first.exitCode).toBe(0);
         const fs = yield* FileSystem.FileSystem;
         yield* fs.writeFileString(join(folder, "big.bin"), "x".repeat(500_000));
-        const files = yield* readWorkFolder(folder, 1_000_000);
+        const work = yield* readWorkFolder(folder, 1_000_000);
         yield* fs.writeFileString(
           join(folder, "big.bin"),
           "x".repeat(5_000_000),
         );
         yield* Effect.flip(
-          sendWorkFolder(id, folder, files, 1_000_000).pipe(
-            Effect.provide(uploadLayers(env, "socket")),
-            withRuntime(env),
-          ),
+          Effect.flatMap(holdSandbox(id), (held) =>
+            sendWorkFolder(held, work),
+          ).pipe(Effect.provide(uploadLayers(env, "socket")), withRuntime(env)),
         );
         // When
         const result = yield* Effect.promise(() =>
@@ -629,10 +631,10 @@ describe("upload", () => {
           yield* createSandbox({ os: "linux", provider: "fake" });
           const output = yield* CapturedOutput;
           const id = Chunk.join(yield* Ref.get(output.out), "").trim();
-          const { folder, files } = yield* grownFolder;
+          const work = yield* grownFolder;
           // When
           return yield* Effect.flip(
-            sendWorkFolder(id, folder, files, 1_000_000),
+            sendWorkFolder(yield* holdSandbox(id), work),
           );
         }).pipe(Effect.provide(uploadLayers(env, "direct")), withRuntime(env));
         // Then
@@ -675,10 +677,10 @@ describe("upload", () => {
           const output = yield* CapturedOutput;
           const id = Chunk.join(yield* Ref.get(output.out), "").trim();
           const folder = makeGitFolder({ committed: { "a.txt": "a\n" } });
-          const files = yield* readWorkFolder(folder, 1_000_000);
+          const work = yield* readWorkFolder(folder, 1_000_000);
           // When
           return yield* Effect.flip(
-            sendWorkFolder(id, folder, files, 1_000_000),
+            sendWorkFolder(yield* holdSandbox(id), work),
           );
         }).pipe(
           Effect.provide(uploadLayers(env, "direct", hashListDown)),

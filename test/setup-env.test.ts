@@ -258,7 +258,7 @@ describe("Setup env", () => {
       exitCode: 125,
       stdout: "",
       lastLine:
-        "$PROOFBOX_ENV line 2 is not NAME=VALUE; fix the Setup script and create again. This Sandbox was deleted.",
+        "$PROOFBOX_ENV line 2 is not NAME=VALUE. This Sandbox was deleted; fix it and create again.",
       listed: "",
       made: [],
     });
@@ -316,7 +316,7 @@ describe("Setup env", () => {
       made: existsSync(env.root) ? readdirSync(env.root) : [],
     }).toEqual({
       exitCode: 125,
-      lastLine: `API_KEY is in both the Setup env and the Secrets file ${path}; remove it from one and create again. This Sandbox was deleted.`,
+      lastLine: `API_KEY is in both the Setup env and the Secrets file ${path}. This Sandbox was deleted; fix it and create again.`,
       secretShown: false,
       setupValueShown: false,
       made: [],
@@ -361,7 +361,7 @@ describe("Setup env", () => {
     }).toEqual({
       exitCode: 125,
       reused: true,
-      lastLine: `API_KEY is in both the Setup env and the Secrets file ${path}; remove it from one and create again. This Sandbox was deleted.`,
+      lastLine: `API_KEY is in both the Setup env and the Secrets file ${path}. This Sandbox was deleted; fix it and create again.`,
     });
   });
 });

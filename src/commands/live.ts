@@ -1,6 +1,6 @@
-import { Duration, Effect, Schedule } from "effect";
+import { Duration, Effect } from "effect";
 import { CliOutput } from "../cli-output.ts";
-import { deadlinePush, pushInterval } from "../deadline.ts";
+import { deadlinePush, pushLoop } from "../deadline.ts";
 import { Progress } from "../progress.ts";
 import { lacksFeature, liveViewOn, Providers } from "../provider.ts";
 import { resolveSandboxId } from "../sandbox-id.ts";
@@ -28,6 +28,9 @@ export const openLive = Effect.fn("live.openLive")(function* (
   // Live setup holds the link for a while; push the Deadline first.
   yield* push;
   const view = yield* liveView(id);
+  // Setup pushes nothing, and the push loop waits one interval before its
+  // first push, so push again now that setup is done.
+  yield* push;
   yield* output.out(
     options.json
       ? `${JSON.stringify({ address: view.address, password: view.password })}\n`
@@ -37,8 +40,5 @@ export const openLive = Effect.fn("live.openLive")(function* (
   yield* progress.note("Live view open; press Ctrl-C to close");
   // The Live view stays open until Ctrl-C interrupts the loop or the
   // port-forward dies — a dead forward means the address is useless.
-  yield* Effect.raceFirst(
-    Effect.repeat(push, Schedule.spaced(pushInterval(idle))),
-    view.gone,
-  );
+  yield* Effect.raceFirst(pushLoop(push, idle), view.gone);
 }, Effect.scoped);

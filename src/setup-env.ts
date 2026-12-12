@@ -1,11 +1,12 @@
 import { Effect } from "effect";
-import { SetupEnvLineError, UploadFailedError } from "./errors.ts";
+import { envBody, envBodyNames, parseEnvLines } from "./env-file.ts";
+import { SetupEnvLineError } from "./errors.ts";
+import type { HeldSandbox } from "./held-sandbox.ts";
 import {
   readSandboxFile,
   type SandboxFiles,
   writeSandboxFile,
 } from "./sandbox-file.ts";
-import { envBody, envBodyNames, parseEnvLines } from "./secrets.ts";
 
 // The Setup script gets $PROOFBOX_ENV, an empty file it may add NAME=value
 // lines to, the way GitHub Actions gives a step $GITHUB_ENV.
@@ -24,50 +25,26 @@ export const withProofboxEnv = (
 // Reads what the Setup script wrote once, checks it with the Secrets file
 // rules, and keeps a quoted copy that every exec loads (ADR 0023).
 export const keepSetupEnv = Effect.fn("setupEnv.keepSetupEnv")(function* (
-  rawId: string,
-  files: Pick<SandboxFiles, "setupEnvRaw" | "setupEnv">,
+  held: HeldSandbox,
 ) {
-  const read = yield* readSandboxFile(rawId, files.setupEnvRaw);
-  if (read.code !== 0) {
-    return yield* new UploadFailedError({
-      id: rawId,
-      command: "sh",
-      code: read.code,
-    });
-  }
-  const entries = yield* parseEnvLines("$PROOFBOX_ENV", read.text).pipe(
-    Effect.catchTag("SecretsFileLineError", (error) =>
+  const raw = yield* readSandboxFile(held.id, held.files.setupEnvRaw);
+  const entries = yield* parseEnvLines(raw).pipe(
+    Effect.catchTag("EnvLineError", (error) =>
       Effect.fail(new SetupEnvLineError({ line: error.line })),
     ),
   );
-  const written = yield* writeSandboxFile(
-    rawId,
-    files.setupEnv,
+  yield* writeSandboxFile(
+    held.id,
+    held.files.setupEnv,
     new TextEncoder().encode(envBody(entries)),
     { executable: false },
   );
-  if (written !== 0) {
-    return yield* new UploadFailedError({
-      id: rawId,
-      command: "sh",
-      code: written,
-    });
-  }
 });
 
 // The names in the Setup env the Sandbox holds, from a Setup script that
 // just ran or from a reused Snapshot; none when it has no Setup env.
 export const setupEnvNames = Effect.fn("setupEnv.setupEnvNames")(function* (
-  rawId: string,
-  files: Pick<SandboxFiles, "setupEnv">,
+  held: HeldSandbox,
 ) {
-  const read = yield* readSandboxFile(rawId, files.setupEnv);
-  if (read.code !== 0) {
-    return yield* new UploadFailedError({
-      id: rawId,
-      command: "sh",
-      code: read.code,
-    });
-  }
-  return envBodyNames(read.text);
+  return envBodyNames(yield* readSandboxFile(held.id, held.files.setupEnv));
 });
