@@ -722,6 +722,40 @@ describe("Namespace Provider", () => {
     );
   }
 
+  it.effect.each([
+    {
+      why: "went",
+      stderr:
+        "Error response from daemon: No such container: proofbox-abc123\n",
+    },
+  ])(
+    "extend on a Linux Sandbox whose container $why fails as gone",
+    ({ stderr }) =>
+      Effect.gen(function* () {
+        // Given: the container is gone when the Deadline write runs
+        const { run } = yield* dockerRun({
+          exec: (commandLine, usual) =>
+            commandLine.includes("/run/proofbox/.deadline.")
+              ? Effect.succeed(exited(1, stderr))
+              : usual,
+        });
+        const { provider } = yield* makeProvider({ run });
+        // When
+        const error = yield* Effect.flip(
+          provider.extend(
+            { name: "abc123def4567", region: "us" },
+            new Date("1970-01-01T00:25:00Z"),
+          ),
+        );
+        // Then
+        expect({ _tag: error._tag, message: error.message }).toEqual({
+          _tag: "SandboxGoneError",
+          message:
+            "Sandbox ns:us:abc123def4567 is gone. Make a new one: proofbox create",
+        });
+      }).pipe(runtimeConfig("us:abc123def4567")),
+  );
+
   it.effect(
     "a Linux Live view starts x11vnc in the container and forwards port 5900",
     () =>
