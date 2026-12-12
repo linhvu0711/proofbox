@@ -1,6 +1,6 @@
-import { Duration, Effect, Schedule } from "effect";
+import { Duration, Effect } from "effect";
 import { CliOutput } from "../cli-output.ts";
-import { deadlinePush, pushInterval } from "../deadline.ts";
+import { deadlinePush, pushLoop } from "../deadline.ts";
 import { Progress } from "../progress.ts";
 import { lacksFeature, liveViewOn, Providers } from "../provider.ts";
 import { resolveSandboxId } from "../sandbox-id.ts";
@@ -37,8 +37,5 @@ export const openLive = Effect.fn("live.openLive")(function* (
   yield* progress.note("Live view open; press Ctrl-C to close");
   // The Live view stays open until Ctrl-C interrupts the loop or the
   // port-forward dies — a dead forward means the address is useless.
-  yield* Effect.raceFirst(
-    Effect.repeat(push, Schedule.spaced(pushInterval(idle))),
-    view.gone,
-  );
+  yield* Effect.raceFirst(pushLoop(push, idle), view.gone);
 }, Effect.scoped);
