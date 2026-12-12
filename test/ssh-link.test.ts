@@ -31,15 +31,18 @@ const askedSshConfig = Effect.fn("sshLink.askedSshConfig")(
     ),
 );
 
-// An `ssh` that exits 0 on every call, so the link comes back without a
-// real handshake.
-const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* () {
+// An `ssh` that logs its argv and exits 0 on every call, so the link comes
+// back without a real handshake.
+const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* (log: string) {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");
   const binDir = join(dir, "bin");
   yield* fs.makeDirectory(binDir);
   const path = join(binDir, "ssh");
-  yield* fs.writeFileString(path, "#!/bin/sh\nexit 0\n");
+  yield* fs.writeFileString(
+    path,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexit 0\n`,
+  );
   yield* fs.chmod(path, 0o755);
   return { binDir, path };
 });
@@ -89,9 +92,10 @@ describe("ssh link", () => {
   it.effect(
     "the link dials the GetSSHConfig endpoint with its key and pinned host keys",
     () => {
-      return inRuntime(() =>
+      return inRuntime((runtime) =>
         Effect.gen(function* () {
-          const fake = yield* fakeSsh();
+          const log = join(runtime, "ssh.log");
+          const fake = yield* fakeSsh(log);
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
           const files = yield* hostFiles({
@@ -110,20 +114,24 @@ describe("ssh link", () => {
             yield* keeperOwner,
             { to: "gateway" },
           );
+          yield* link.run("true");
           // Then: GetSSHConfig was asked in the id's region for its instance
           expect(yield* askedSshConfig(calls)).toEqual([
             ["us", "abc123def4567"],
           ]);
           // ... and the ssh argv holds the key, the pinned host keys, and the
           // endpoint target
-          expect(link.ssh).toContain("-i");
-          expect(link.ssh).toContain(sshKey);
-          expect(link.ssh).toContain("abc123def4567@ssh.iad4.namespace.so");
-          expect(link.ssh).toContain("StrictHostKeyChecking=yes");
-          expect(link.ssh).toContain(`UserKnownHostsFile=${files.knownHosts}`);
-          expect(link.ssh).not.toContain("StrictHostKeyChecking=no");
-          // The key file holds the returned key, owner-only
           const fs = yield* FileSystem.FileSystem;
+          const argv = (yield* fs.readFileString(log))
+            .trim()
+            .split("\n")
+            .at(-1);
+          expect(argv).toContain(` -i ${sshKey} `);
+          expect(argv).toContain("abc123def4567@ssh.iad4.namespace.so");
+          expect(argv).toContain("StrictHostKeyChecking=yes");
+          expect(argv).toContain(`UserKnownHostsFile=${files.knownHosts}`);
+          expect(argv).not.toContain("StrictHostKeyChecking=no");
+          // The key file holds the returned key, owner-only
           expect(yield* fs.readFileString(sshKey)).toBe(
             new TextDecoder().decode(PEM),
           );
@@ -256,10 +264,11 @@ describe("ssh link", () => {
     ],
   ] as const) {
     it.effect(name, () => {
-      return inRuntime(() =>
+      return inRuntime((runtime) =>
         Effect.gen(function* () {
           // Given
-          const fake = yield* fakeSsh();
+          const log = join(runtime, "ssh.log");
+          const fake = yield* fakeSsh(log);
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
           const files = yield* hostFiles({
@@ -281,31 +290,30 @@ describe("ssh link", () => {
             ride ? { by: "cli" } : yield* keeperOwner,
             { to: "sshd", user },
           );
+          yield* link.run("true");
           // Then
           expect(yield* askedSshConfig(calls)).toEqual(
             ride ? [] : [["us", "abc123def4567"]],
           );
-          expect(link.ssh.slice(0, 4)).toEqual([
-            "-S",
-            files.control,
-            "-i",
-            files.key,
-          ]);
-          expect(link.ssh).toContain(
-            `UserKnownHostsFile=${files.sshdKnownHosts}`,
-          );
-          expect(link.ssh).toContain("StrictHostKeyChecking=yes");
-          expect(link.ssh.at(-1)).toBe(
-            user === "root" ? "root@127.0.0.1" : "runner@127.0.0.1",
-          );
-          expect(link.ssh).toContain(
+          const argv =
+            (yield* (yield* FileSystem.FileSystem).readFileString(log))
+              .trim()
+              .split("\n")
+              .at(-1) ?? "";
+          const start = `-S ${files.control} -i ${files.key} `;
+          expect(argv.slice(0, start.length)).toBe(start);
+          expect(argv).toContain(`UserKnownHostsFile=${files.sshdKnownHosts}`);
+          expect(argv).toContain("StrictHostKeyChecking=yes");
+          const end = ` ${user}@127.0.0.1 true`;
+          expect(argv.slice(-end.length)).toBe(end);
+          expect(argv).toContain(
             `ProxyCommand='${fake.path}' '-i' '${sshKey}' '-o' 'BatchMode=yes' '-o' 'StrictHostKeyChecking=yes' '-o' 'UserKnownHostsFile=${files.knownHosts}' '-o' 'LogLevel=ERROR' '-o' 'ServerAliveInterval=10' '-o' 'ServerAliveCountMax=3' '-W' '127.0.0.1:22' 'abc123def4567@ssh.iad4.namespace.so'`,
           );
           // ... and the master carries keep-alive, so a stalled link ends in
           // 30 to 40 s, not at the 120 s helper limit
-          expect(link.ssh).toContain("ServerAliveInterval=10");
-          expect(link.ssh).toContain("ServerAliveCountMax=3");
-          expect(link.ssh).not.toContain("abc123def4567@ssh.iad4.namespace.so");
+          expect(argv).toContain("ServerAliveInterval=10");
+          expect(argv).toContain("ServerAliveCountMax=3");
+          expect(argv).not.toContain(" abc123def4567@ssh.iad4.namespace.so");
         }),
       );
     });

@@ -46,12 +46,10 @@ export interface HostResult {
   readonly stderr: string;
 }
 
-// A Link is one ssh connection to the host: `ssh` is the argument tail for
-// `ssh <...> <command line>` (reusing the ControlMaster when one is up),
-// `run` runs a remote shell line over it and collects its text, and
-// `stream` runs one with stdin and streams its raw bytes.
+// A Link is one ssh connection to the host: `run` runs a remote shell line
+// over it and collects its text, and `stream` runs one with stdin and
+// streams its raw bytes.
 export interface Link {
-  readonly ssh: ReadonlyArray<string>;
   readonly run: (
     commandLine: string,
   ) => Effect.Effect<
@@ -319,7 +317,6 @@ export const makeOpenLink = (
       // command on a dead master falls back to a new double ssh
       // connection, 5 to 14 s each (#259).
       const linkOver = (ssh: ReadonlyArray<string>, up: LinkUp): Link => ({
-        ssh,
         run: (commandLine) =>
           Effect.zipRight(
             up,

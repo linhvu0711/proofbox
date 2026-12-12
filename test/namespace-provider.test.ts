@@ -302,7 +302,7 @@ const lastArgs = (lines: ReadonlyArray<string>, subcommand: DockerSubcommand) =>
 const liveLink =
   (run: Link["run"], events: ExecStream): OpenLink =>
   () =>
-    Effect.succeed<Link>({ ssh: [], stream: () => events, run });
+    Effect.succeed<Link>({ stream: () => events, run });
 
 // x11vnc's start, which prints the settled password.
 const X11VNC_STARTS = Stream.fromIterable<ExecEvent>([
@@ -336,7 +336,6 @@ const routedLinks = Effect.fn("namespaceProviderTest.routedLinks")(function* (
               }),
             )
           : Effect.succeed<Link>({
-              ssh: [],
               stream: () => Stream.empty,
               run: (line) =>
                 Ref.update(routed, (all) => [
@@ -377,7 +376,6 @@ const makeProvider = Effect.fn("namespaceProviderTest.makeProvider")(function* (
     options.openLink ??
     (() =>
       Effect.succeed<Link>({
-        ssh: [],
         stream: () => Stream.empty,
         run,
       }));
@@ -670,7 +668,6 @@ describe("Namespace Provider", () => {
           // Given
           const commands = yield* Ref.make<ReadonlyArray<string>>([]);
           const link: Link = {
-            ssh: [],
             stream: () => Stream.empty,
             run: (commandLine) =>
               Ref.update(commands, (all) => [...all, commandLine]).pipe(
@@ -2282,7 +2279,6 @@ const warmNamespace = (
     });
     const openLink = () =>
       Effect.succeed<Link>({
-        ssh: [],
         stream: () =>
           Stream.unwrap(
             Ref.update(streams, (n) => n + 1).pipe(
@@ -2430,7 +2426,6 @@ describe("Namespace Provider through the Keeper", () => {
           openLink: () =>
             note("open").pipe(
               Effect.as<Link>({
-                ssh: [],
                 stream: () => Stream.empty,
                 run: host.run,
               }),

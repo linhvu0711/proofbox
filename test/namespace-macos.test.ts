@@ -112,7 +112,6 @@ const makeMac = Effect.fn("namespaceMacosTest.makeMac")(function* (
     };
   };
   const link = (via: LinkRoute["to"]): Link => ({
-    ssh: [],
     run: (line) =>
       note(commands, line).pipe(
         Effect.zipRight(
