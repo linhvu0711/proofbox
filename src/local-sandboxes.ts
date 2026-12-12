@@ -1,23 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { FileSystem } from "@effect/platform";
-import {
-  ConfigProvider,
-  Duration,
-  Effect,
-  Either,
-  Option,
-  Schedule,
-} from "effect";
+import { Duration, Effect, Either, Option, Schedule } from "effect";
 import { causeText, ProviderError, platformReason } from "./errors.ts";
 import { KeeperClient } from "./keeper/keeper-client.ts";
 import { runtimeDir } from "./keeper/paths.ts";
-import {
-  readLogins,
-  rewriteLogins,
-  withLoginsLock,
-} from "./login/logins-file.ts";
-import { envToken, envTokenName } from "./login/provider-login.ts";
+import { rewriteLogins, withLoginsLock } from "./login/logins-file.ts";
+import { findLogin, savedLoginOnly } from "./login/provider-login.ts";
 import {
   ownStart,
   parsePidFile,
@@ -149,28 +138,26 @@ const liveCreates = Effect.fn("localSandboxes.liveCreates")(function* (
 // A create that may act with the saved login marks itself while the
 // Provider makes the host, and writes the mark under the logins lock: a
 // logout either waits for this create or has removed the login already,
-// and then the Provider finds none (ADR 0016). The env token wins over the
-// saved login, and logout never removes it, so a create with one needs no
-// mark; nor does a Provider with no login, or a run with no HOME. The mark
-// goes once `create` ends.
+// and then the Provider finds none (ADR 0016). A create that acts with the
+// env token needs no mark, since logout never removes it; nor does a
+// Provider with no login, or a run with no HOME. The mark goes once
+// `create` ends.
 export const withCreateMark = Effect.fn("localSandboxes.withCreateMark")(
   function* <A, E, R>(provider: Provider, create: Effect.Effect<A, E, R>) {
     const mark = Effect.gen(function* () {
       if (provider.login._tag === "None") {
         return Option.none<string>();
       }
-      // A redacted string can never fail to load, so `option` yields None
-      // for a missing variable and anything else is a defect.
-      if (Option.isSome(yield* Effect.orDie(envToken(provider.name)))) {
+      const login = yield* findLogin(provider.name);
+      if (Option.isSome(login) && login.value.source === "env") {
         return Option.none<string>();
       }
-      return yield* withLoginsLock(markCreate(provider.idPrefix)).pipe(
-        Effect.map((path) => Option.some(path)),
-        Effect.catchTag("HomeNotSetError", () =>
-          Effect.succeed(Option.none<string>()),
-        ),
-      );
-    });
+      return Option.some(yield* withLoginsLock(markCreate(provider.idPrefix)));
+    }).pipe(
+      Effect.catchTag("HomeNotSetError", () =>
+        Effect.succeed(Option.none<string>()),
+      ),
+    );
     return yield* Effect.acquireUseRelease(
       mark,
       () => create,
@@ -220,28 +207,18 @@ type LogoutResult =
 // host-expiry needs the login it is about to remove (ADR 0016), then
 // removes the saved slot. `onWaiting` hears how many creates still run
 // before logout waits for them.
+// Logout acts with the saved login it removes, never the env token: a
+// token for another account would not see this machine's Sandboxes, and
+// delete would take them for gone.
 export const logOut = Effect.fn("localSandboxes.logOut")(function* (
   provider: Provider,
   onWaiting: (creates: number) => Effect.Effect<void>,
 ) {
-  const logins = yield* readLogins;
-  if (logins[provider.name] === undefined) {
+  const login = yield* findLogin(provider.name);
+  if (Option.isNone(login)) {
     return { _tag: "NoLogin" } as const satisfies LogoutResult;
   }
-  // Logout acts with the saved login it removes, never the env token: a
-  // token for another account would not see this machine's Sandboxes,
-  // and delete would take them for gone.
-  const hidden = envTokenName(provider.name);
-  const withSavedLogin = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.configProviderWith((current) =>
-      Effect.withConfigProvider(
-        effect,
-        ConfigProvider.mapInputPath(current, (path) =>
-          path === hidden ? `${hidden}_HIDDEN_BY_LOGOUT` : path,
-        ),
-      ),
-    );
-  const listed = yield* Effect.either(withSavedLogin(provider.list));
+  const listed = yield* Effect.either(provider.list);
   const keeper = yield* KeeperClient;
   const idOf = (ref: {
     readonly name: string;
@@ -290,7 +267,7 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
       localIds.add(id);
       // "gone" counts too: the host is already down, and delete dropped
       // its files.
-      const result = yield* Effect.either(withSavedLogin(provider.delete(ref)));
+      const result = yield* Effect.either(provider.delete(ref));
       yield* keeper.stop(id);
       if (Either.isRight(result)) {
         deleted.push(id);
@@ -390,4 +367,4 @@ export const logOut = Effect.fn("localSandboxes.logOut")(function* (
     unfinishedElsewhere,
     failures,
   } as const satisfies LogoutResult;
-});
+}, savedLoginOnly);

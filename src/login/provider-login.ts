@@ -1,12 +1,12 @@
 import type { FileSystem } from "@effect/platform";
-import { Clock, Config, Effect, Option, type Redacted } from "effect";
+import { Clock, Config, Context, Effect, Option, type Redacted } from "effect";
 import {
   LoginExpiredError,
   NotLoggedInError,
   type ProviderError,
   type ProviderUnavailableError,
 } from "../errors.ts";
-import { readLogins } from "./logins-file.ts";
+import { readLogins, type SavedLogin } from "./logins-file.ts";
 
 export const envTokenName = (provider: string) =>
   `PROOFBOX_${provider.toUpperCase()}_TOKEN`;
@@ -20,9 +20,81 @@ export const envToken = (provider: string) =>
 export const envRegion = (provider: string) =>
   Config.option(Config.string(envRegionName(provider)));
 
+// A command run inside it acts with the saved login only, never the env
+// token: logout and `auth token` use it. It reaches each login call the
+// Provider makes for that command.
+class SavedLoginOnly extends Context.Reference<SavedLoginOnly>()(
+  "proofbox/SavedLoginOnly",
+  { defaultValue: () => false },
+) {}
+
+export const savedLoginOnly = Effect.fn("providerLogin.savedLoginOnly")(
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.provideService(effect, SavedLoginOnly, true),
+);
+
+// The login a command acts with, where it came from, and whether a saved
+// one is past its time.
+export type Login =
+  | {
+      readonly source: "env";
+      readonly env: string;
+      readonly token: Redacted.Redacted<string>;
+      readonly region: Option.Option<string>;
+    }
+  | {
+      readonly source: "saved";
+      readonly state: "ok";
+      readonly saved: SavedLogin;
+      readonly region: Option.Option<string>;
+    }
+  | {
+      readonly source: "saved";
+      readonly state: "expired";
+      readonly expiresAt: Date;
+      readonly saved: SavedLogin;
+      readonly region: Option.Option<string>;
+    };
+
 // The env token wins over the saved login; a saved login past its
-// expiresAt is an expired one. A browser login holds a session, which
-// `trade` turns into the token commands act with.
+// expiresAt is an expired one. None when the Provider has neither.
+export const findLogin = Effect.fn("providerLogin.findLogin")(function* (
+  provider: string,
+) {
+  if (!(yield* SavedLoginOnly)) {
+    // A redacted string can never fail to load, so `option` yields None
+    // for a missing variable and anything else is a defect.
+    const env = yield* Effect.orDie(envToken(provider));
+    if (Option.isSome(env)) {
+      return Option.some<Login>({
+        source: "env",
+        env: envTokenName(provider),
+        token: env.value,
+        region: yield* Effect.orDie(envRegion(provider)),
+      });
+    }
+  }
+  const logins = yield* readLogins;
+  const saved = logins[provider];
+  if (saved === undefined) {
+    return Option.none<Login>();
+  }
+  const region = Option.fromNullable(saved.region);
+  const now = yield* Clock.currentTimeMillis;
+  if (saved.expiresAt !== undefined && saved.expiresAt.getTime() <= now) {
+    return Option.some<Login>({
+      source: "saved",
+      state: "expired",
+      expiresAt: saved.expiresAt,
+      saved,
+      region,
+    });
+  }
+  return Option.some<Login>({ source: "saved", state: "ok", saved, region });
+});
+
+// The token and region a Provider acts with. A browser login holds a
+// session, which `trade` turns into that token.
 export const loginFor = Effect.fn("providerLogin.loginFor")(function* (
   provider: string,
   trade?: (
@@ -33,31 +105,24 @@ export const loginFor = Effect.fn("providerLogin.loginFor")(function* (
     FileSystem.FileSystem
   >,
 ) {
-  // A redacted string can never fail to load, so `option` yields None
-  // for a missing variable and anything else is a defect.
-  const env = yield* Effect.orDie(envToken(provider));
-  if (Option.isSome(env)) {
-    const region = yield* Effect.orDie(envRegion(provider));
-    return { token: env.value, region };
-  }
-  const logins = yield* readLogins;
-  const saved = logins[provider];
-  if (saved === undefined) {
+  const found = yield* findLogin(provider);
+  if (Option.isNone(found)) {
     return yield* new NotLoggedInError({ provider });
   }
-  const now = yield* Clock.currentTimeMillis;
-  if (saved.expiresAt !== undefined && saved.expiresAt.getTime() <= now) {
+  const login = found.value;
+  if (login.source === "env") {
+    return { token: login.token, region: login.region };
+  }
+  if (login.state === "expired") {
     return yield* new LoginExpiredError({ provider });
   }
+  const saved = login.saved;
   if (saved.way === "browser") {
     // A browser slot is no token yet; without a trade it logs in nowhere.
     if (trade === undefined) {
       return yield* new NotLoggedInError({ provider });
     }
-    return {
-      token: yield* trade(saved.session),
-      region: Option.fromNullable(saved.region),
-    };
+    return { token: yield* trade(saved.session), region: login.region };
   }
-  return { token: saved.token, region: Option.fromNullable(saved.region) };
+  return { token: saved.token, region: login.region };
 });
