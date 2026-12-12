@@ -28,6 +28,9 @@ export const openLive = Effect.fn("live.openLive")(function* (
   // Live setup holds the link for a while; push the Deadline first.
   yield* push;
   const view = yield* liveView(id);
+  // Setup pushes nothing, and the push loop waits one interval before its
+  // first push, so push again now that setup is done.
+  yield* push;
   yield* output.out(
     options.json
       ? `${JSON.stringify({ address: view.address, password: view.password })}\n`

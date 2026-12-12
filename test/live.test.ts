@@ -2,7 +2,16 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it as effectIt } from "@effect/vitest";
-import { Chunk, Duration, Effect, Fiber, Ref, Stream } from "effect";
+import {
+  Chunk,
+  Clock,
+  Duration,
+  Effect,
+  Fiber,
+  Ref,
+  Stream,
+  TestClock,
+} from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { openLive } from "../src/commands/live.ts";
 import { makeFakeProvider } from "../src/fake/fake-provider.ts";
@@ -20,8 +29,12 @@ import { nodeFs } from "./support/node-fs.ts";
 import { CapturedOutput } from "./support/output.ts";
 
 // A fake Provider that offers a Live view on Linux. Only Namespace has a
-// real one, so `openLive` is tested here with this stub.
-const withLiveView = (root: string): Provider => {
+// real one, so `openLive` is tested here with this stub. `setup` runs
+// before the view opens.
+const withLiveView = (
+  root: string,
+  setup: Effect.Effect<void> = Effect.void,
+): Provider => {
   const base = makeFakeProvider({ fs: nodeFs, root, watch: "none" });
   const linux = base.offers.linux;
   if (linux === undefined) {
@@ -34,21 +47,27 @@ const withLiveView = (root: string): Provider => {
       linux: { ...linux, features: new Set([...linux.features, "live-view"]) },
     },
     liveView: () =>
-      Effect.succeed({
-        address: "127.0.0.1:5901",
-        password: "pw1234",
-        gone: Effect.never,
-      }),
+      setup.pipe(
+        Effect.as({
+          address: "127.0.0.1:5901",
+          password: "pw1234",
+          gone: Effect.never,
+        }),
+      ),
   };
 };
 
 // Opens the Live view, waits for its stdout, then interrupts it as Ctrl-C
 // does, and gives back what it printed.
-const liveOutput = (provider: Provider, json: boolean) =>
+const liveOutput = (
+  provider: Provider,
+  json: boolean,
+  idle: Duration.Duration = Duration.minutes(5),
+) =>
   Effect.gen(function* () {
     const info = yield* provider.create({
       os: "linux",
-      idle: Duration.minutes(5),
+      idle,
       maxLife: Duration.hours(1),
     });
     const output = yield* CapturedOutput;
@@ -126,5 +145,30 @@ describe("live", () => {
           expect(stdout).toBe("127.0.0.1:5901\npassword pw1234\n");
         }),
       ),
+  );
+
+  effectIt.scoped("live pushes the Deadline again once its setup ends", () =>
+    // Given: a 15 s idle time and a Live view whose setup takes 11 s on the
+    // test clock, on a fake that keeps the time of each Deadline push
+    Effect.flatMap(scopedTempDir("proofbox-fake-"), (root) =>
+      Effect.gen(function* () {
+        const pushes = yield* Ref.make<ReadonlyArray<number>>([]);
+        const live = withLiveView(root, TestClock.adjust(Duration.seconds(11)));
+        const provider: Provider = {
+          ...live,
+          extend: (sandbox, deadline) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.flatMap((millis) =>
+                Ref.update(pushes, (all) => [...all, millis]),
+              ),
+              Effect.zipRight(live.extend(sandbox, deadline)),
+            ),
+        };
+        // When: the view prints its address
+        yield* liveOutput(provider, false, Duration.seconds(15));
+        // Then: one push before setup, one when it ends
+        expect(yield* Ref.get(pushes)).toEqual([0, 11_000]);
+      }),
+    ),
   );
 });
