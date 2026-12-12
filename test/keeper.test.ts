@@ -848,13 +848,45 @@ describe("Keeper", () => {
         `${process.pid}\nlive\n\n`,
       );
       // When
-      yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
+      const error = yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
+      const owner = yield* fs.readFileString(join(lock, "owner"));
       // Then
-      expect(yield* fs.readFileString(join(lock, "owner"))).toBe(
-        `${process.pid}\nlive\n\n`,
-      );
+      expect({ error, owner }).toMatchObject({
+        error: {
+          _tag: "ProviderError",
+          reason: `another Keeper of this Sandbox is still starting; delete ${lock} if it is stale`,
+        },
+        owner: `${process.pid}\nlive\n\n`,
+      });
     }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
   });
+
+  it.scopedLive(
+    "a start lock that cannot be read gives the file error, not a busy Keeper",
+    () => {
+      const env = makeEnv();
+      return Effect.gen(function* () {
+        // Given: a Sandbox, and a plain file where its start lock goes
+        const { fake, info } = yield* fakeSandbox(
+          env.root,
+          Duration.minutes(5),
+          Duration.hours(1),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const lock = (yield* keeperPaths({ provider: "fake", name: info.name }))
+          .startLock;
+        yield* fs.writeFileString(lock, "");
+        // When
+        const error = yield* fakeKeeper(fake, info.name).pipe(Effect.flip);
+        // Then
+        expect(error).toMatchObject({
+          _tag: "ProviderError",
+          provider: "fake",
+          reason: expect.stringContaining("ENOTDIR"),
+        });
+      }).pipe(Effect.provide(NodeContext.layer), runtimeConfig(env));
+    },
+  );
 
   it.scoped(
     "the pid file names the Keeper and its start time once its socket exists",
