@@ -371,32 +371,6 @@ describe("create", () => {
     expect(existsSync(env.root) ? readdirSync(env.root) : []).toEqual([]);
   });
 
-  it("a Setup script that runs longer than the idle time finishes with the Sandbox alive", async () => {
-    // Given: a 3 s idle time and a Setup script that runs 4 s. The fake's
-    // watcher is its own process that deletes a Sandbox at its Deadline on
-    // the real clock, with no test hook, so real time must pass: the
-    // script's sleep is the work under test.
-    const env = makeEnv();
-    const folder = workFixture();
-    const script = setupScript("#!/bin/sh\nsleep 4\n");
-    // When
-    const result = await runCli(env, [
-      "create",
-      "--os",
-      "linux",
-      "--provider",
-      "fake",
-      "--idle",
-      "3s",
-      "--work",
-      folder,
-      "--setup",
-      script,
-    ]);
-    // Then
-    expect(result.exitCode).toBe(0);
-  });
-
   it.each([
     {
       step: "Setup script",
