@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { ActionLogLine } from "../src/pixel.ts";
+import { ActionLogLine } from "../src/recording-helper.ts";
 import { cleanupEnvs, makeEnv, runCli } from "./support/cli.ts";
 import { removeContainers, sandboxUptime } from "./support/docker.ts";
 import { startFlicker } from "./support/noise.ts";

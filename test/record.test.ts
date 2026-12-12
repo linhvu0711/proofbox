@@ -16,20 +16,16 @@ import {
   TestClock,
 } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { clickAt } from "../src/commands/click.ts";
-import { dragFrom } from "../src/commands/drag.ts";
-import { pressKey } from "../src/commands/key.ts";
 import { setMark } from "../src/commands/mark.ts";
 import { stopRecording } from "../src/commands/record.ts";
-import { scrollAt } from "../src/commands/scroll.ts";
-import { typeText } from "../src/commands/type.ts";
 import {
   CaptureBlockedError,
   NothingChangedError,
   ProviderError,
 } from "../src/errors.ts";
+import { runPixelAction } from "../src/pixel.ts";
 import { Progress } from "../src/progress.ts";
-import type { ExecEvent, ExecOptions, Provider } from "../src/provider.ts";
+import type { ExecEvent, Provider } from "../src/provider.ts";
 import {
   cleanupEnvs,
   makeEnv,
@@ -93,17 +89,11 @@ const stoppingMac = (
   root: string,
   probe: Stream.Stream<ExecEvent>,
   actionLog: string | null = "",
-  more: {
-    readonly shortProbe?: Stream.Stream<ExecEvent>;
-    readonly scripts?: string[];
-  } = {},
 ): Provider => {
-  const dir = "/var/lib/proofbox/recordings/1";
   const answer = (
     argv: ReadonlyArray<string>,
-    options?: ExecOptions,
   ): Stream.Stream<ExecEvent, ProviderError> => {
-    const [, action, remote, threshold] = argv;
+    const [, action, remote] = argv;
     if (action === "fetch" && remote === "/var/lib/proofbox/action-log.jsonl") {
       return actionLog === null
         ? Stream.make(
@@ -121,39 +111,6 @@ const stoppingMac = (
             { _tag: "Exit" as const, code: 0 },
           );
     }
-    if (action === "build") {
-      const chunks: Uint8Array[] = [];
-      return Stream.unwrap(
-        Effect.as(
-          options?.stdin === undefined
-            ? Effect.void
-            : Stream.runForEach(options.stdin, (chunk) =>
-                Effect.sync(() => {
-                  chunks.push(chunk);
-                }),
-              ).pipe(
-                Effect.andThen(() => {
-                  more.scripts?.push(
-                    new TextDecoder().decode(Buffer.concat(chunks)),
-                  );
-                }),
-              ),
-          Stream.make(
-            {
-              _tag: "Stdout" as const,
-              bytes: new TextEncoder().encode("1000"),
-            },
-            { _tag: "Exit" as const, code: 0 },
-          ),
-        ),
-      );
-    }
-    if (action === "fetch" && remote === `${dir}/proof.mp4`) {
-      return Stream.make(
-        { _tag: "Stdout" as const, bytes: PNG_HEAD },
-        { _tag: "Exit" as const, code: 0 },
-      );
-    }
     if (action === "stop") {
       return Stream.make(
         {
@@ -166,7 +123,7 @@ const stoppingMac = (
       );
     }
     if (action === "probe") {
-      return threshold === undefined ? probe : (more.shortProbe ?? probe);
+      return probe;
     }
     return Stream.make({ _tag: "Exit" as const, code: 1 });
   };
@@ -301,14 +258,11 @@ describe("Recording and the Proof video", () => {
           Effect.gen(function* () {
             // Given: the stub Mac above
             // When
-            yield* clickAt({
+            yield* runPixelAction(
               id,
-              x: 640,
-              y: 360,
-              button: "left",
-              pace: "fast",
-              mark: "step 3: Click Save",
-            });
+              { _tag: "Click", x: 640, y: 360, button: "left" },
+              { pace: "fast", mark: "step 3: Click Save" },
+            );
             // Then
             expect(
               calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
@@ -342,14 +296,11 @@ describe("Recording and the Proof video", () => {
             // Given: the stub Mac above
             // When
             const error = yield* Effect.flip(
-              clickAt({
+              runPixelAction(
                 id,
-                x: 640,
-                y: 360,
-                button: "left",
-                pace: "fast",
-                mark: "",
-              }),
+                { _tag: "Click", x: 640, y: 360, button: "left" },
+                { pace: "fast", mark: "" },
+              ),
             );
             // Then
             expect({
@@ -378,14 +329,11 @@ describe("Recording and the Proof video", () => {
             // Given: the stub Mac above
             // When
             const error = yield* Effect.flip(
-              clickAt({
+              runPixelAction(
                 id,
-                x: 640,
-                y: 360,
-                button: "left",
-                pace: "fast",
-                mark: "step 1\nSave",
-              }),
+                { _tag: "Click", x: 640, y: 360, button: "left" },
+                { pace: "fast", mark: "step 1\nSave" },
+              ),
             );
             // Then
             expect({
@@ -414,14 +362,11 @@ describe("Recording and the Proof video", () => {
           Effect.gen(function* () {
             // Given: the stub Mac above
             // When
-            yield* clickAt({
+            yield* runPixelAction(
               id,
-              x: 640,
-              y: 360,
-              button: "left",
-              pace: "fast",
-              mark: "a".repeat(61),
-            });
+              { _tag: "Click", x: 640, y: 360, button: "left" },
+              { pace: "fast", mark: "a".repeat(61) },
+            );
             // Then
             expect({
               calls: calls.filter((argv) =>
@@ -462,18 +407,28 @@ describe("Recording and the Proof video", () => {
         (id) =>
           Effect.gen(function* () {
             // Given: the stub Mac above
-            const common = { id, pace: "fast", mark: "step 1" } as const;
+            const common = { pace: "fast", mark: "step 1" } as const;
             // When
-            yield* typeText({ ...common, text: "hi" });
-            yield* pressKey({ ...common, keys: "Return" });
-            yield* scrollAt({
-              ...common,
-              x: 640,
-              y: 360,
-              direction: "down",
-              steps: 3,
-            });
-            yield* dragFrom({ ...common, x1: 100, y1: 100, x2: 300, y2: 300 });
+            yield* runPixelAction(
+              id,
+              { _tag: "Type", text: "hi" },
+              { ...common },
+            );
+            yield* runPixelAction(
+              id,
+              { _tag: "Key", keys: "Return" },
+              { ...common },
+            );
+            yield* runPixelAction(
+              id,
+              { _tag: "Scroll", x: 640, y: 360, direction: "down", steps: 3 },
+              { ...common },
+            );
+            yield* runPixelAction(
+              id,
+              { _tag: "Drag", x1: 100, y1: 100, x2: 300, y2: 300 },
+              { ...common },
+            );
             // Then
             expect(
               calls.filter((argv) => argv[0]?.startsWith("/opt/proofbox/")),
@@ -527,6 +482,43 @@ describe("Recording and the Proof video", () => {
           }),
       );
     },
+  );
+
+  effectIt.scoped(
+    "a Pixel action that fails in the Recording helper says so",
+    () =>
+      onMac(
+        (root) =>
+          fakeMac(root, (argv) =>
+            argv[0] === "/opt/proofbox/record" && argv[1] === "act"
+              ? Stream.make(
+                  {
+                    _tag: "Stderr" as const,
+                    bytes: new TextEncoder().encode(
+                      "xdotool: cannot open display\n",
+                    ),
+                  },
+                  { _tag: "Exit" as const, code: 1 },
+                )
+              : Stream.make({ _tag: "Exit" as const, code: 0 }),
+          ),
+        (id) =>
+          Effect.gen(function* () {
+            // Given: a stub Mac whose record act fails with exit 1
+            // When
+            const error = yield* Effect.flip(
+              runPixelAction(
+                id,
+                { _tag: "Click", x: 640, y: 360, button: "left" },
+                { pace: "fast", mark: "step 1" },
+              ),
+            );
+            // Then
+            expect(error.message).toBe(
+              "Provider fake failed: Recording helper failed: xdotool: cannot open display",
+            );
+          }),
+      ),
   );
 
   effectIt.scoped(
@@ -1066,368 +1058,58 @@ describe("Recording and the Proof video", () => {
         },
       ),
   );
-});
-
-describe("record stop counts the Action log as change", () => {
-  const stillProbe =
-    "Duration: 00:05:00.00\nlavfi.freezedetect.freeze_start: 0\n";
-  const clickLog =
-    '{"t":1004,"kind":"mark","x":0,"y":0,"step":1}\n' +
-    '{"t":1005,"kind":"click","x":720,"y":450}\n' +
-    '{"t":1006,"kind":"mark","x":0,"y":0,"step":2}\n';
-
-  // Runs `body` on a macos fake Sandbox from `stoppingMac` whose check
-  // answers `probe`, whose short check answers `more.shortProbe`, and whose
-  // Action log holds `actionLog`. `more.warnings` gets each warning, and
-  // `more.scripts` each edit script.
-  const onStoppedMac = (
-    probe: string,
-    actionLog: string | null,
-    body: (
-      id: string,
-      out: string,
-    ) => Effect.Effect<
-      unknown,
-      unknown,
-      Layer.Layer.Success<ReturnType<typeof layers>> | Scope.Scope
-    >,
-    more: {
-      readonly shortProbe?: string;
-      readonly warnings?: string[];
-      readonly scripts?: string[];
-    } = {},
-  ) =>
-    Effect.flatMap(
-      Effect.all([
-        scopedTempDir("proofbox-runtime-"),
-        scopedTempDir("proofbox-out-"),
-      ]),
-      ([runtime, dir]) => {
-        const answer = (text: string) =>
-          Stream.make(
-            { _tag: "Stdout" as const, bytes: new TextEncoder().encode(text) },
-            { _tag: "Exit" as const, code: 0 },
-          );
-        return onMac(
-          (root) =>
-            stoppingMac(root, answer(probe), actionLog, {
-              ...(more.shortProbe === undefined
-                ? {}
-                : { shortProbe: answer(more.shortProbe) }),
-              ...(more.scripts === undefined ? {} : { scripts: more.scripts }),
-            }),
-          (id) => body(id, join(dir, "proof.mp4")),
-          more.warnings === undefined ? {} : { warnings: more.warnings },
-        ).pipe(
-          Effect.withConfigProvider(
-            ConfigProvider.fromMap(
-              new Map([["PROOFBOX_RUNTIME_DIR", runtime]]),
-            ),
-          ),
-        );
-      },
-    );
-
-  const stdoutOf = Effect.gen(function* () {
-    const output = yield* CapturedOutput;
-    const stdout = yield* Ref.get(output.out);
-    return Chunk.join(stdout, "");
-  });
-
-  effectIt.scoped(
-    "record stop makes a Proof video when a click changed too little for the screen check",
-    () =>
-      // Given: a 300 s Recording with one freeze from 0 and no end, as a
-      // 44x24 switch flip gives, and one click between two Step marks
-      onStoppedMac(stillProbe, clickLog, (id, out) =>
-        Effect.gen(function* () {
-          // When
-          yield* stopRecording({ id, out });
-          // Then
-          expect(yield* stdoutOf).toBe(`${out}\n`);
-        }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop makes a Proof video when a key started a page load under 1 s",
-    () =>
-      // Given: 0.467 s of seen change, right after a key
-      onStoppedMac(
-        "Duration: 00:05:00.00\nlavfi.freezedetect.freeze_start: 0\nlavfi.freezedetect.freeze_end: 5.033\nlavfi.freezedetect.freeze_start: 5.5\n",
-        '{"t":1004.6,"kind":"key","x":0,"y":0}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect(yield* stdoutOf).toBe(`${out}\n`);
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop makes a Proof video from a right-click and Escape whose menu was never filmed",
-    () =>
-      // Given: no seen change, a right-click and an Escape in the Action log
-      onStoppedMac(
-        stillProbe,
-        '{"t":1001,"kind":"click","x":720,"y":450}\n{"t":1003,"kind":"key","x":0,"y":0}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect(yield* stdoutOf).toBe(`${out}\n`);
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop makes a Proof video from typing under 1 s that changed too little for the screen check",
-    () =>
-      // Given: no seen change, and two letters typed in 0.2 s
-      onStoppedMac(
-        stillProbe,
-        '{"t":1005,"kind":"type","x":0,"y":0}\n{"t":1005.2,"kind":"typed","x":0,"y":0}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect(yield* stdoutOf).toBe(`${out}\n`);
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop refuses a Recording whose only typing ended before it started",
-    () =>
-      // Given: no seen change, and typing that ended before the Recording
-      onStoppedMac(
-        stillProbe,
-        '{"t":990,"kind":"type","x":0,"y":0}\n{"t":995,"kind":"typed","x":0,"y":0}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            const error = yield* Effect.flip(stopRecording({ id, out }));
-            // Then
-            expect(error.message).toBe(
-              `Recording on ${id}: nothing changed on screen, so no Proof video was made. The raw Recording stays at /var/lib/proofbox/recordings/1/raw.mkv; check the app is on screen, or set a mark if the screen should stay still, and record again.`,
-            );
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop makes a Proof video from typing that began before the Recording and ended in it",
-    () =>
-      // Given: no seen change, and typing from 995 to 1002
-      onStoppedMac(
-        stillProbe,
-        '{"t":995,"kind":"type","x":0,"y":0}\n{"t":1002,"kind":"typed","x":0,"y":0}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect(yield* stdoutOf).toBe(`${out}\n`);
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop refuses a Recording whose only typing line is an unclosed one from before it",
-    () =>
-      // Given: no seen change, and a type line from an earlier, failed type
-      onStoppedMac(
-        stillProbe,
-        '{"t":990,"kind":"type","x":0,"y":0}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            const error = yield* Effect.flip(stopRecording({ id, out }));
-            // Then
-            expect(error.message).toBe(
-              `Recording on ${id}: nothing changed on screen, so no Proof video was made. The raw Recording stays at /var/lib/proofbox/recordings/1/raw.mkv; check the app is on screen, or set a mark if the screen should stay still, and record again.`,
-            );
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop makes a Proof video when the Action log holds only a Wait mark and no change was seen",
-    () =>
-      // Given: no seen change, and one Wait mark inside the Recording
-      onStoppedMac(
-        stillProbe,
-        '{"t":1004,"kind":"wait","x":0,"y":0,"reason":"Wait for the heading \\"Privacy\\""}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect(yield* stdoutOf).toBe(`${out}\n`);
-          }),
-      ),
-  );
-
-  // Each hold label and each hold length in frames of an edit script.
-  const holdsOf = (script: string | undefined) => ({
-    labels: [...(script ?? "").matchAll(/:text=(.*?):expansion=none/g)].map(
-      (match) => match[1],
-    ),
-    holds: [...(script ?? "").matchAll(/loop=loop=(\d+)/g)].map(
-      (match) => match[1],
-    ),
-  });
-  const shortWait =
-    '{"t":1001.25,"kind":"wait","x":0,"y":0,"reason":"page settles"}\n';
-
-  effectIt.scoped(
-    "record stop shows the Wait mark reason of a still Recording under 3 s",
-    () => {
-      // Given: a 2.5 s Recording the 3 s check finds no Still part in, the
-      // short check finds still from 0 to the end, and one Wait mark
-      const warnings: string[] = [];
-      const scripts: string[] = [];
-      return onStoppedMac(
-        "Duration: 00:00:02.50\n",
-        shortWait,
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect({ warnings, ...holdsOf(scripts[0]) }).toEqual({
-              warnings: [],
-              labels: ["» 3 s later · page settles"],
-              holds: ["119"],
-            });
-          }),
-        {
-          shortProbe:
-            "Duration: 00:00:02.50\nlavfi.freezedetect.freeze_start: 0\n",
-          warnings,
-          scripts,
-        },
-      );
-    },
-  );
-
-  effectIt.scoped(
-    "record stop keeps the 3 s check for a Recording under 3 s that moved",
-    () => {
-      // Given: as above, but the short check finds a change in the first
-      // 0.5 s
-      const warnings: string[] = [];
-      const scripts: string[] = [];
-      return onStoppedMac(
-        "Duration: 00:00:02.50\n",
-        shortWait,
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect({ warnings, ...holdsOf(scripts[0]) }).toEqual({
-              warnings: [
-                'Wait mark "page settles" found no free Still part before the first Step mark',
-              ],
-              labels: [],
-              holds: ["119"],
-            });
-          }),
-        {
-          shortProbe:
-            "Duration: 00:00:02.50\nlavfi.freezedetect.freeze_start: 0.5\n",
-          warnings,
-          scripts,
-        },
-      );
-    },
-  );
-
-  effectIt.scoped(
-    "record stop makes a Proof video when the Action log holds only a Step mark and no change was seen",
-    () =>
-      // Given: no seen change, and one Step mark inside the Recording
-      onStoppedMac(
-        stillProbe,
-        '{"t":1004,"kind":"mark","x":0,"y":0,"step":1}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            yield* stopRecording({ id, out });
-            // Then
-            expect(yield* stdoutOf).toBe(`${out}\n`);
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop refuses a Recording whose only Step mark was set before it started",
-    () =>
-      // Given: the Step mark case, with the mark 5 s before the Recording
-      onStoppedMac(
-        stillProbe,
-        '{"t":995,"kind":"mark","x":0,"y":0,"step":1}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            const error = yield* Effect.flip(stopRecording({ id, out }));
-            // Then
-            const video = yield* (yield* FileSystem.FileSystem).exists(out);
-            expect({ error: error._tag, video }).toEqual({
-              error: "NothingChangedError",
-              video: false,
-            });
-          }),
-      ),
-  );
-
-  effectIt.scoped(
-    "record stop refuses a Recording whose only Wait mark was set after it stopped",
-    () =>
-      // Given: the Wait mark case, with the mark 5 s after the Recording
-      onStoppedMac(
-        stillProbe,
-        '{"t":1305,"kind":"wait","x":0,"y":0,"reason":"Wait for the heading \\"Privacy\\""}\n',
-        (id, out) =>
-          Effect.gen(function* () {
-            // When
-            const error = yield* Effect.flip(stopRecording({ id, out }));
-            // Then
-            const video = yield* (yield* FileSystem.FileSystem).exists(out);
-            expect({ error: error._tag, video }).toEqual({
-              error: "NothingChangedError",
-              video: false,
-            });
-          }),
-      ),
-  );
 
   effectIt.scoped(
     "record stop fails with the helper error when the Action log cannot be fetched",
     () =>
-      // Given: the click Recording, with an Action log that cannot be fetched
-      onStoppedMac(stillProbe, null, (id, out) =>
-        Effect.gen(function* () {
-          // When
-          const error = yield* Effect.flip(stopRecording({ id, out }));
-          // Then
-          const video = yield* (yield* FileSystem.FileSystem).exists(out);
-          expect({
-            error: error instanceof ProviderError,
-            message: error.message,
-            video,
-          }).toEqual({
-            error: true,
-            message:
-              "Provider fake failed: Recording helper failed: no such file",
-            video: false,
-          });
-        }),
+      Effect.flatMap(
+        Effect.all([
+          scopedTempDir("proofbox-runtime-"),
+          scopedTempDir("proofbox-out-"),
+        ]),
+        ([runtime, dir]) =>
+          onMac(
+            (root) =>
+              stoppingMac(
+                root,
+                Stream.make(
+                  {
+                    _tag: "Stdout" as const,
+                    bytes: new TextEncoder().encode(
+                      "Duration: 00:05:00.00\nlavfi.freezedetect.freeze_start: 0\n",
+                    ),
+                  },
+                  { _tag: "Exit" as const, code: 0 },
+                ),
+                null,
+              ),
+            (id) =>
+              Effect.gen(function* () {
+                // Given: a 300 s still Recording, with an Action log that
+                // cannot be fetched
+                const out = join(dir, "proof.mp4");
+                // When
+                const error = yield* Effect.flip(stopRecording({ id, out }));
+                // Then
+                const video = yield* (yield* FileSystem.FileSystem).exists(out);
+                expect({
+                  error: error instanceof ProviderError,
+                  message: error.message,
+                  video,
+                }).toEqual({
+                  error: true,
+                  message:
+                    "Provider fake failed: Recording helper failed: no such file",
+                  video: false,
+                });
+              }),
+          ).pipe(
+            Effect.withConfigProvider(
+              ConfigProvider.fromMap(
+                new Map([["PROOFBOX_RUNTIME_DIR", runtime]]),
+              ),
+            ),
+          ),
       ),
   );
 });

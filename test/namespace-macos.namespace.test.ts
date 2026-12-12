@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ActionLogLine } from "../src/pixel.ts";
+import { ActionLogLine } from "../src/recording-helper.ts";
 import {
   type CliEnv,
   cleanupEnvs,
@@ -1159,7 +1159,7 @@ describe("Namespace macOS Recording", () => {
     const { out, folder } = await startRecording(env, id);
     await runCli(env, ["mark", id, "step 1: open the menu"]);
     // Real time: a Still part of 3 s or more for the Wait mark to name
-    // (src/commands/record.ts:224, :236-238).
+    // (src/proof/proof-edit.ts, shortCheck and the still choice).
     await setTimeout(6000);
     await runCli(env, ["mark", id, "waiting for the menu", "--wait"]);
     await rightClickMenu(env, id);

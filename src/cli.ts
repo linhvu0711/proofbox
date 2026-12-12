@@ -13,19 +13,14 @@ import {
   makeRobotToken,
   showAuthStatus,
 } from "./commands/auth.ts";
-import { clickAt } from "./commands/click.ts";
 import { createSandbox } from "./commands/create.ts";
 import { deleteSandbox } from "./commands/delete.ts";
-import { dragFrom } from "./commands/drag.ts";
 import { execInSandbox } from "./commands/exec.ts";
-import { pressKey } from "./commands/key.ts";
 import { listSandboxes } from "./commands/list.ts";
 import { openLive } from "./commands/live.ts";
 import { setMark } from "./commands/mark.ts";
 import { startRecording, stopRecording } from "./commands/record.ts";
 import { takeScreenshot } from "./commands/screenshot.ts";
-import { scrollAt } from "./commands/scroll.ts";
-import { typeText } from "./commands/type.ts";
 import { updateProofbox } from "./commands/update.ts";
 import { uploadWorkFolder } from "./commands/upload.ts";
 import {
@@ -36,7 +31,7 @@ import {
 } from "./deadline.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./namespace/regions.ts";
 import { DEFAULT_LINUX_SIZE, DEFAULT_MACOS_SIZE } from "./namespace/sizes.ts";
-import { PACE_FAST, PACE_HUMAN, type Pace } from "./pixel.ts";
+import { PACE_FAST, PACE_HUMAN, type Pace, runPixelAction } from "./pixel.ts";
 import { PROOF_SIZE_DEFAULT } from "./proof/size-limit.ts";
 import { DEFAULT_PROVIDER } from "./provider-config.ts";
 import { formatSize } from "./size.ts";
@@ -367,17 +362,17 @@ const click = Command.make(
     settle,
   },
   ({ id, x, y, button, screenshot, pace, mark, glide, settle }) =>
-    clickAt({
+    runPixelAction(
       id,
-      x,
-      y,
-      button,
-      screenshot: Option.getOrUndefined(screenshot),
-      pace,
-      mark: Option.getOrUndefined(mark),
-      glide: Option.getOrUndefined(glide),
-      settle: Option.getOrUndefined(settle),
-    }),
+      { _tag: "Click", x, y, button },
+      {
+        screenshot: Option.getOrUndefined(screenshot),
+        pace,
+        mark: Option.getOrUndefined(mark),
+        glide: Option.getOrUndefined(glide),
+        settle: Option.getOrUndefined(settle),
+      },
+    ),
 ).pipe(Command.withDescription("click at a spot on the Sandbox screen"));
 
 const type = Command.make(
@@ -393,16 +388,18 @@ const type = Command.make(
     settle,
   },
   ({ id, text, screenshot, pace, mark, letter, typeMax, settle }) =>
-    typeText({
+    runPixelAction(
       id,
-      text,
-      screenshot: Option.getOrUndefined(screenshot),
-      pace,
-      mark: Option.getOrUndefined(mark),
-      letter: Option.getOrUndefined(letter),
-      typeMax: Option.getOrUndefined(typeMax),
-      settle: Option.getOrUndefined(settle),
-    }),
+      { _tag: "Type", text },
+      {
+        screenshot: Option.getOrUndefined(screenshot),
+        pace,
+        mark: Option.getOrUndefined(mark),
+        letter: Option.getOrUndefined(letter),
+        typeMax: Option.getOrUndefined(typeMax),
+        settle: Option.getOrUndefined(settle),
+      },
+    ),
 ).pipe(Command.withDescription("type text on the Sandbox screen"));
 
 const key = Command.make(
@@ -418,14 +415,16 @@ const key = Command.make(
     settle,
   },
   ({ id, keys, screenshot, pace, mark, settle }) =>
-    pressKey({
+    runPixelAction(
       id,
-      keys,
-      screenshot: Option.getOrUndefined(screenshot),
-      pace,
-      mark: Option.getOrUndefined(mark),
-      settle: Option.getOrUndefined(settle),
-    }),
+      { _tag: "Key", keys },
+      {
+        screenshot: Option.getOrUndefined(screenshot),
+        pace,
+        mark: Option.getOrUndefined(mark),
+        settle: Option.getOrUndefined(settle),
+      },
+    ),
 ).pipe(Command.withDescription("press keys on the Sandbox screen"));
 
 const scroll = Command.make(
@@ -448,18 +447,17 @@ const scroll = Command.make(
     settle,
   },
   ({ id, x, y, direction, steps, screenshot, pace, mark, glide, settle }) =>
-    scrollAt({
+    runPixelAction(
       id,
-      x,
-      y,
-      direction,
-      steps,
-      screenshot: Option.getOrUndefined(screenshot),
-      pace,
-      mark: Option.getOrUndefined(mark),
-      glide: Option.getOrUndefined(glide),
-      settle: Option.getOrUndefined(settle),
-    }),
+      { _tag: "Scroll", x, y, direction, steps },
+      {
+        screenshot: Option.getOrUndefined(screenshot),
+        pace,
+        mark: Option.getOrUndefined(mark),
+        glide: Option.getOrUndefined(glide),
+        settle: Option.getOrUndefined(settle),
+      },
+    ),
 ).pipe(Command.withDescription("scroll at a spot on the Sandbox screen"));
 
 const drag = Command.make(
@@ -491,18 +489,17 @@ const drag = Command.make(
     settle,
   },
   ({ id, x1, y1, x2, y2, screenshot, pace, mark, glide, settle }) =>
-    dragFrom({
+    runPixelAction(
       id,
-      x1,
-      y1,
-      x2,
-      y2,
-      screenshot: Option.getOrUndefined(screenshot),
-      pace,
-      mark: Option.getOrUndefined(mark),
-      glide: Option.getOrUndefined(glide),
-      settle: Option.getOrUndefined(settle),
-    }),
+      { _tag: "Drag", x1, y1, x2, y2 },
+      {
+        screenshot: Option.getOrUndefined(screenshot),
+        pace,
+        mark: Option.getOrUndefined(mark),
+        glide: Option.getOrUndefined(glide),
+        settle: Option.getOrUndefined(settle),
+      },
+    ),
 ).pipe(
   Command.withDescription(
     "drag from one spot on the Sandbox screen to another",

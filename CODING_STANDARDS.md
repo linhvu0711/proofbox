@@ -47,7 +47,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 
 ## Structure
 
-- A command's handler goes in `src/commands/<command>.ts`. Its args and options are in `src/cli.ts`.
+- A command's handler goes in `src/commands/<command>.ts`. Its args and options are in `src/cli.ts`. The Pixel actions click, drag, scroll, key and type share one handler, `runPixelAction` in `src/pixel.ts`, which takes a tagged action.
   `src/main.ts` calls the `exec` handler without the parser, so a handler never imports `@effect/cli`.
 - A subsystem with more than one file gets its own folder, like `src/keeper/` and `src/fake/`.
 - The entry file of a process that proofbox spawns is `<name>-main.ts`. `pnpm build` bundles each one as its own entry, `dist/<path>-main.js`.

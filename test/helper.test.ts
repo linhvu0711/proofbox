@@ -15,20 +15,16 @@ import {
 } from "effect";
 import { describe, expect } from "vitest";
 import type { CliOutput } from "../src/cli-output.ts";
-import { clickAt } from "../src/commands/click.ts";
-import { dragFrom } from "../src/commands/drag.ts";
-import { pressKey } from "../src/commands/key.ts";
 import { setMark } from "../src/commands/mark.ts";
 import { startRecording, stopRecording } from "../src/commands/record.ts";
 import { takeScreenshot } from "../src/commands/screenshot.ts";
-import { scrollAt } from "../src/commands/scroll.ts";
-import { typeText } from "../src/commands/type.ts";
 import { LinkDroppedError } from "../src/errors.ts";
 import { fetchHelper } from "../src/helper.ts";
 import type { KeeperClient } from "../src/keeper/keeper-client.ts";
-import { RECORD_HELPER } from "../src/pixel.ts";
+import { runPixelAction } from "../src/pixel.ts";
 import { Progress } from "../src/progress.ts";
 import type { ExecEvent, Providers } from "../src/provider.ts";
+import { RECORD_HELPER } from "../src/recording-helper.ts";
 import type { Style } from "../src/style.ts";
 import { scopedTempDir } from "./support/cli.ts";
 import { fakeMac } from "./support/fake-mac.ts";
@@ -257,33 +253,43 @@ describe("Helper call time limits", () => {
     {
       name: "click",
       run: (id: string) =>
-        clickAt({ id, x: 1, y: 1, button: "left", pace: "fast" }),
+        runPixelAction(
+          id,
+          { _tag: "Click", x: 1, y: 1, button: "left" },
+          { pace: "fast" },
+        ),
     },
     {
       name: "type",
       run: (id: string) =>
-        typeText({ id, text: "a", pace: "fast", letter: "0ms" }),
+        runPixelAction(
+          id,
+          { _tag: "Type", text: "a" },
+          { pace: "fast", letter: "0ms" },
+        ),
     },
     {
       name: "key",
-      run: (id: string) => pressKey({ id, keys: "Return", pace: "fast" }),
+      run: (id: string) =>
+        runPixelAction(id, { _tag: "Key", keys: "Return" }, { pace: "fast" }),
     },
     {
       name: "scroll",
       run: (id: string) =>
-        scrollAt({
+        runPixelAction(
           id,
-          x: 1,
-          y: 1,
-          direction: "down",
-          steps: 1,
-          pace: "fast",
-        }),
+          { _tag: "Scroll", x: 1, y: 1, direction: "down", steps: 1 },
+          { pace: "fast" },
+        ),
     },
     {
       name: "drag",
       run: (id: string) =>
-        dragFrom({ id, x1: 1, y1: 1, x2: 2, y2: 2, pace: "fast" }),
+        runPixelAction(
+          id,
+          { _tag: "Drag", x1: 1, y1: 1, x2: 2, y2: 2 },
+          { pace: "fast" },
+        ),
     },
     {
       name: "mark",
@@ -370,13 +376,11 @@ describe("Helper call time limits", () => {
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(
             Effect.flip(
-              clickAt({
-                id: sandbox.id,
-                x: 1,
-                y: 1,
-                button: "left",
-                pace: "human",
-              }),
+              runPixelAction(
+                sandbox.id,
+                { _tag: "Click", x: 1, y: 1, button: "left" },
+                { pace: "human" },
+              ),
             ),
           );
           yield* Queue.take(sandbox.called);
@@ -402,16 +406,11 @@ describe("Helper call time limits", () => {
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(
             Effect.flip(
-              dragFrom({
-                id: sandbox.id,
-                x1: 1,
-                y1: 1,
-                x2: 2,
-                y2: 2,
-                pace: "human",
-                glide: "10s",
-                settle: "5s",
-              }),
+              runPixelAction(
+                sandbox.id,
+                { _tag: "Drag", x1: 1, y1: 1, x2: 2, y2: 2 },
+                { pace: "human", glide: "10s", settle: "5s" },
+              ),
             ),
           );
           yield* Queue.take(sandbox.called);
@@ -437,12 +436,11 @@ describe("Helper call time limits", () => {
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(
             Effect.flip(
-              pressKey({
-                id: sandbox.id,
-                keys: "Return",
-                pace: "human",
-                settle: "5s",
-              }),
+              runPixelAction(
+                sandbox.id,
+                { _tag: "Key", keys: "Return" },
+                { pace: "human", settle: "5s" },
+              ),
             ),
           );
           yield* Queue.take(sandbox.called);
@@ -468,16 +466,11 @@ describe("Helper call time limits", () => {
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(
               Effect.flip(
-                scrollAt({
-                  id: sandbox.id,
-                  x: 1,
-                  y: 1,
-                  direction: "down",
-                  steps: 100,
-                  pace: "human",
-                  glide: "10s",
-                  settle: "5s",
-                }),
+                runPixelAction(
+                  sandbox.id,
+                  { _tag: "Scroll", x: 1, y: 1, direction: "down", steps: 100 },
+                  { pace: "human", glide: "10s", settle: "5s" },
+                ),
               ),
             );
             yield* Queue.take(sandbox.called);
@@ -505,11 +498,14 @@ describe("Helper call time limits", () => {
           Effect.gen(function* () {
             const fiber = yield* Effect.fork(
               Effect.flip(
-                typeText({
-                  id: sandbox.id,
-                  text: "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456",
-                  pace: "human",
-                }),
+                runPixelAction(
+                  sandbox.id,
+                  {
+                    _tag: "Type",
+                    text: "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz0123456",
+                  },
+                  { pace: "human" },
+                ),
               ),
             );
             yield* Queue.take(sandbox.called);
@@ -538,13 +534,11 @@ describe("Helper call time limits", () => {
       const err = yield* sandbox.provide(
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(
-            typeText({
-              id: sandbox.id,
-              text: "abcdef",
-              pace: "fast",
-              letter: "25s",
-              typeMax: "200s",
-            }),
+            runPixelAction(
+              sandbox.id,
+              { _tag: "Type", text: "abcdef" },
+              { pace: "fast", letter: "25s", typeMax: "200s" },
+            ),
           );
           yield* Queue.take(sandbox.called);
           yield* TestClock.adjust(Duration.seconds(151));

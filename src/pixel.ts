@@ -2,14 +2,19 @@ import { FileSystem } from "@effect/platform";
 import { Duration, Effect, Schema } from "effect";
 import { PACE_SPAN, parseSpan } from "./deadline.ts";
 import {
-  NoRecordingError,
+  BadStepsError,
   OutFileError,
-  OutsideScreenError,
   ProviderError,
   platformReason,
 } from "./errors.ts";
-import { type HelperLimit, type HelperTable, runHelper } from "./helper.ts";
-import type { Os } from "./provider.ts";
+import {
+  type HelperLimit,
+  type HelperTable,
+  outsideScreen,
+  runHelper,
+} from "./helper.ts";
+import { Progress } from "./progress.ts";
+import { runRecording } from "./recording-helper.ts";
 import { checkMarkLabel, reportMark } from "./step-mark.ts";
 
 const PIXEL_HELPER: HelperTable = {
@@ -17,44 +22,146 @@ const PIXEL_HELPER: HelperTable = {
   paths: { linux: "/opt/proofbox/pixel", macos: "/opt/proofbox/pixel" },
 };
 
-export const RECORD_HELPER: HelperTable = {
-  feature: "recording",
-  paths: { linux: "/opt/proofbox/record", macos: "/opt/proofbox/record" },
+const CLICK_BUTTONS = { left: "1", middle: "2", right: "3" } as const;
+
+const SCROLL_BUTTONS = { up: "4", down: "5", left: "6", right: "7" } as const;
+
+// The pixel helper turns the wheel once per step, this far apart.
+const WHEEL_STEP = Duration.millis(50);
+
+const ScrollSteps = Schema.Number.pipe(Schema.int(), Schema.positive());
+
+export type PixelAction =
+  | {
+      readonly _tag: "Click";
+      readonly x: number;
+      readonly y: number;
+      readonly button: keyof typeof CLICK_BUTTONS;
+    }
+  | {
+      readonly _tag: "Drag";
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    }
+  | {
+      readonly _tag: "Scroll";
+      readonly x: number;
+      readonly y: number;
+      readonly direction: keyof typeof SCROLL_BUTTONS;
+      readonly steps: number;
+    }
+  | { readonly _tag: "Key"; readonly keys: string }
+  | { readonly _tag: "Type"; readonly text: string };
+
+// Each Pixel action's row: the pixel helper's argv after the action name,
+// the time the action takes on top of the wait, the points it must find on
+// the screen, the letters the Pace caps, and the line it prints when done.
+interface ActionRow {
+  readonly name: string;
+  readonly argv: (pace: Pace, shot: "0" | "1") => ReadonlyArray<string>;
+  readonly extra: (pace: Pace) => Duration.Duration;
+  readonly points: ReadonlyArray<readonly [number, number]>;
+  readonly letters: number;
+  readonly done: string;
+}
+
+const actionRow = (action: PixelAction): ActionRow => {
+  const glideAndSettle = (pace: Pace) =>
+    Duration.millis(pace.glideMs + pace.settleMs);
+  switch (action._tag) {
+    case "Click":
+      return {
+        name: "click",
+        argv: (pace: Pace, shot: "0" | "1") => [
+          String(action.x),
+          String(action.y),
+          CLICK_BUTTONS[action.button],
+          String(pace.glideMs),
+          String(pace.settleMs),
+          shot,
+        ],
+        extra: glideAndSettle,
+        points: [[action.x, action.y]],
+        letters: 0,
+        done: `clicked ${action.x},${action.y}`,
+      };
+    case "Drag":
+      return {
+        name: "drag",
+        argv: (pace: Pace, shot: "0" | "1") => [
+          String(action.x1),
+          String(action.y1),
+          String(action.x2),
+          String(action.y2),
+          String(pace.glideMs),
+          String(pace.settleMs),
+          shot,
+        ],
+        // The pointer glides twice: to the start, then to the end.
+        extra: (pace: Pace) =>
+          Duration.millis(2 * pace.glideMs + pace.settleMs),
+        points: [
+          [action.x1, action.y1],
+          [action.x2, action.y2],
+        ],
+        letters: 0,
+        done: `dragged ${action.x1},${action.y1} to ${action.x2},${action.y2}`,
+      };
+    case "Scroll":
+      return {
+        name: "scroll",
+        argv: (pace: Pace, shot: "0" | "1") => [
+          String(action.x),
+          String(action.y),
+          SCROLL_BUTTONS[action.direction],
+          String(action.steps),
+          String(pace.glideMs),
+          String(pace.settleMs),
+          shot,
+        ],
+        extra: (pace: Pace) =>
+          Duration.sum(
+            glideAndSettle(pace),
+            Duration.times(WHEEL_STEP, action.steps),
+          ),
+        points: [[action.x, action.y]],
+        letters: 0,
+        done: `scrolled ${action.direction} ${action.steps} at ${action.x},${action.y}`,
+      };
+    case "Key":
+      return {
+        name: "key",
+        argv: (pace: Pace, shot: "0" | "1") => [
+          action.keys,
+          String(pace.settleMs),
+          shot,
+        ],
+        extra: (pace: Pace) => Duration.millis(pace.settleMs),
+        points: [],
+        letters: 0,
+        done: `pressed ${action.keys}`,
+      };
+    case "Type": {
+      const letters = Array.from(action.text).length;
+      return {
+        name: "type",
+        argv: (pace: Pace, shot: "0" | "1") => [
+          String(pace.letterMs),
+          String(pace.settleMs),
+          shot,
+          action.text,
+        ],
+        extra: (pace: Pace) =>
+          Duration.millis(action.text.length * pace.letterMs + pace.settleMs),
+        points: [],
+        letters: action.text.length,
+        done: `typed ${letters} ${letters === 1 ? "letter" : "letters"}`,
+      };
+    }
+  }
 };
-
-export const ACTION_LOG_PATHS: Readonly<Record<Os, string>> = {
-  linux: "/run/proofbox/action-log.jsonl",
-  macos: "/var/lib/proofbox/action-log.jsonl",
-};
-
-const ActionLine = Schema.Struct({
-  t: Schema.Number,
-  kind: Schema.Literal(
-    "screenshot",
-    "click",
-    "type",
-    "typed",
-    "key",
-    "scroll",
-    "drag",
-    "mark",
-  ),
-  x: Schema.Number.pipe(Schema.int()),
-  y: Schema.Number.pipe(Schema.int()),
-  toX: Schema.optional(Schema.Number.pipe(Schema.int())),
-  toY: Schema.optional(Schema.Number.pipe(Schema.int())),
-  step: Schema.optional(Schema.Number.pipe(Schema.int(), Schema.positive())),
-});
-
-const WaitLine = Schema.Struct({
-  t: Schema.Number,
-  kind: Schema.Literal("wait"),
-  x: Schema.Number.pipe(Schema.int()),
-  y: Schema.Number.pipe(Schema.int()),
-  reason: Schema.String,
-});
-
-export const ActionLogLine = Schema.Union(ActionLine, WaitLine);
 
 export const PACE_HUMAN = {
   glideMs: 400,
@@ -139,43 +246,16 @@ export const runPixel = Effect.fn("pixel.runPixel")(function* (
   rawId: string,
   helperArgv: ReadonlyArray<string>,
   options: {
-    readonly screenshot?: string | undefined;
     readonly points?: ReadonlyArray<readonly [number, number]> | undefined;
-    readonly mark?: string | undefined;
     readonly limit: HelperLimit;
   },
 ) {
-  const collected = yield* runHelper(
-    rawId,
-    options.mark === undefined ? PIXEL_HELPER : RECORD_HELPER,
-    options.mark === undefined
-      ? helperArgv
-      : ["act", options.mark, ...helperArgv],
-    { outcome: "no action was taken", limit: options.limit },
-  );
-  if (options.mark !== undefined && collected.code === 5) {
-    return yield* new NoRecordingError({ id: rawId });
-  }
+  const collected = yield* runHelper(rawId, PIXEL_HELPER, helperArgv, {
+    outcome: "no action was taken",
+    limit: options.limit,
+  });
   if (collected.code === 3) {
-    const [width, height] = collected.stdout
-      .toString("utf8")
-      .trim()
-      .split(" ")
-      .map(Number);
-    const points = options.points ?? [];
-    const [x, y] = points.find(
-      ([px, py]) =>
-        width !== undefined &&
-        height !== undefined &&
-        (px < 0 || py < 0 || px >= width || py >= height),
-    ) ??
-      points[0] ?? [0, 0];
-    return yield* new OutsideScreenError({
-      x,
-      y,
-      width: width ?? 0,
-      height: height ?? 0,
-    });
+    return yield* outsideScreen(collected.stdout, options.points ?? []);
   }
   if (collected.code !== 0) {
     return yield* new ProviderError({
@@ -183,17 +263,13 @@ export const runPixel = Effect.fn("pixel.runPixel")(function* (
       reason: `input helper failed: ${collected.stderr}`,
     });
   }
-  if (options.screenshot !== undefined) {
-    yield* writeOut(options.screenshot, collected.stdout);
-  }
   return collected.stdout;
 });
 
-// A Pixel action: the Pace, the screenshot flag, and the time limit are the
-// same for each; the action gives its own argv and the time it takes.
-export const runAction = Effect.fn("pixel.runAction")(function* (
+export const runPixelAction = Effect.fn("pixel.runPixelAction")(function* (
+  id: string,
+  action: PixelAction,
   options: {
-    readonly id: string;
     readonly screenshot?: string | undefined;
     readonly pace: "human" | "fast";
     readonly glide?: string | undefined;
@@ -202,31 +278,39 @@ export const runAction = Effect.fn("pixel.runAction")(function* (
     readonly settle?: string | undefined;
     readonly mark?: string | undefined;
   },
-  action: {
-    readonly name: string;
-    readonly textLength?: number | undefined;
-    readonly points?: ReadonlyArray<readonly [number, number]> | undefined;
-    readonly args: (pace: Pace, shot: "0" | "1") => ReadonlyArray<string>;
-    readonly extraMs: (pace: Pace) => number;
-  },
 ) {
+  if (action._tag === "Scroll") {
+    yield* Schema.decodeUnknown(ScrollSteps)(action.steps).pipe(
+      Effect.mapError(() => new BadStepsError({ steps: action.steps })),
+    );
+  }
+  const row = actionRow(action);
   const mark =
     options.mark === undefined
       ? undefined
       : yield* checkMarkLabel(options.mark);
-  const pace = yield* resolvePace(options, action.textLength ?? 0);
+  const pace = yield* resolvePace(options, row.letters);
   const shot = options.screenshot === undefined ? "0" : "1";
-  yield* runPixel(options.id, [action.name, ...action.args(pace, shot)], {
-    screenshot: options.screenshot,
-    points: action.points,
-    mark,
-    limit: {
-      _tag: "Act",
-      name: action.name,
-      extra: Duration.millis(action.extraMs(pace)),
-    },
-  });
+  const argv = [row.name, ...row.argv(pace, shot)];
+  const limit: HelperLimit = {
+    _tag: "Act",
+    name: row.name,
+    extra: row.extra(pace),
+  };
+  const stdout =
+    mark === undefined
+      ? yield* runPixel(id, argv, { points: row.points, limit })
+      : (yield* runRecording(
+          id,
+          { _tag: "Act", label: mark, argv, points: row.points },
+          { outcome: "no action was taken", limit },
+        )).stdout;
+  if (options.screenshot !== undefined) {
+    yield* writeOut(options.screenshot, stdout);
+  }
   if (options.mark !== undefined && mark !== undefined) {
     yield* reportMark({ label: mark, given: options.mark, wait: false });
   }
-});
+  const progress = yield* Progress;
+  yield* progress.done(row.done);
+}, Effect.scoped);

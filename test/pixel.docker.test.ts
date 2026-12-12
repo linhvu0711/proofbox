@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { ActionLogLine } from "../src/pixel.ts";
+import { ActionLogLine } from "../src/recording-helper.ts";
 import {
   type CliEnv,
   cleanupEnvs,
