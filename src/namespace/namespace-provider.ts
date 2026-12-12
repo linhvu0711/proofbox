@@ -454,6 +454,7 @@ export const makeNamespaceProvider = (deps: {
         shell: host.checks,
         call: host.call(link, ref),
         gone: () => gone(ref),
+        isGone: host.isGone,
         fail: (reason: string) => fail(reason),
         pushHost: (deadline: Date) => Effect.asVoid(pushHost(deadline)),
       },

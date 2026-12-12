@@ -41,6 +41,10 @@ export interface Transport {
     options?: ExecOptions,
   ) => ExecStream;
   readonly gone: () => SandboxGoneError;
+  // Whether the runtime's own stderr, before the checks start, says the
+  // Sandbox is gone, as Docker's does once the container went. A Transport
+  // whose runtime never says so leaves it out.
+  readonly isGone?: ((stderr: string) => boolean) | undefined;
   readonly fail: (reason: string) => ProviderError;
   // The host side of each Deadline push, for a Provider whose Sandbox lives
   // on a host with a life of its own. The command run gives it the pushed
@@ -99,8 +103,6 @@ const checksArgv = (
 // a fake that answers by the Caller's command.
 export const callerArgv = (argv: ReadonlyArray<string>) => argv.slice(6);
 
-// What Docker prints when the container is not there; `splitChecks` matches it.
-const GONE = /no such container|no such object|is not running/i;
 const TRAILER_HEAD = "\n\x1fproofbox-checks ";
 const FAIL_HEAD = "\n\x1fproofbox-fail ";
 
@@ -149,13 +151,14 @@ const stderr = (bytes: Uint8Array): ExecEvent => ({ _tag: "Stderr", bytes });
 // mark and the trailer go, and the two counts land on the Exit event. A
 // fail trailer fails with `pushFailed()` and the push's own error.
 // Stderr before the start mark is the runtime's own: with no mark (the
-// script never started), a gone container there fails with `gone()`; any
-// other text goes out as it is. After the mark, only a stderr tail that
+// script never started), stderr the Transport says means gone fails with
+// `gone()`; any other text goes out as it is. After the mark, only a stderr tail that
 // could start the trailer is held back, until the next chunk or the Exit.
 const splitChecks = <E>(
   events: Stream.Stream<ExecEvent, E>,
   on: {
     readonly gone: () => SandboxGoneError;
+    readonly isGone: (stderr: string) => boolean;
     readonly pushFailed: (detail: string) => ProviderError;
   },
 ): Stream.Stream<ExecEvent, E | SandboxGoneError | ProviderError> =>
@@ -194,7 +197,7 @@ const splitChecks = <E>(
           const rest = held;
           held = Buffer.alloc(0);
           if (!started) {
-            if (GONE.test(rest.toString("utf8"))) {
+            if (on.isGone(rest.toString("utf8"))) {
               return Effect.fail(on.gone());
             }
             return Effect.succeed(
@@ -286,6 +289,7 @@ export const runCommand = (
           ),
           {
             gone: () => transport.gone(),
+            isGone: (stderr) => transport.isGone?.(stderr) ?? false,
             pushFailed: (detail) =>
               transport.fail(`could not write the Deadline: ${detail}`),
           },

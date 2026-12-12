@@ -10,7 +10,7 @@ import {
 } from "effect";
 import { collectEvents } from "../command-events.ts";
 import { baseImage } from "../docker/base-image.ts";
-import type { DockerClient } from "../docker/docker-client.ts";
+import { containerGone, type DockerClient } from "../docker/docker-client.ts";
 import { createDockerSandbox } from "../docker/docker-provider.ts";
 import { dockerSandbox, LINUX_CHECKS } from "../docker/docker-sandbox.ts";
 import {
@@ -413,6 +413,7 @@ export const makeLinuxHost = (deps: {
     writeDeadline,
     checks: LINUX_CHECKS,
     call: (link, ref) => sandboxOn(link, ref).call,
+    isGone: containerGone,
     livePassword,
     offer: {
       sizes: LINUX_SIZES,

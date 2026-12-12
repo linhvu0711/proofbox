@@ -54,6 +54,9 @@ export interface NamespaceHost {
   readonly checks: ChecksShell;
   // How one argv reaches the Sandbox over the host's link.
   readonly call: (link: Link, ref: SandboxRef) => Transport["call"];
+  // Whether the runtime's stderr before the checks start says the Sandbox
+  // is gone; a host whose runtime never says so leaves it out.
+  readonly isGone?: ((stderr: string) => boolean) | undefined;
   // Sets up VNC for one Live view and gives its password. Scoped: the
   // view's finalizer runs when the scope closes.
   readonly livePassword: (

@@ -29,7 +29,11 @@ import {
 } from "../sandbox-labels.ts";
 import type { Size } from "../size.ts";
 import { ensureBaseImage, type ToolBundleFile } from "./base-image.ts";
-import { type DockerClient, NameTakenError } from "./docker-client.ts";
+import {
+  containerGone,
+  type DockerClient,
+  NameTakenError,
+} from "./docker-client.ts";
 import {
   type DockerSandbox,
   dockerSandbox,
@@ -334,6 +338,7 @@ export const makeDockerProvider = (options: {
       transport: {
         shell: LINUX_CHECKS,
         call: dockerSandbox(client, brand, sandbox.name).call,
+        isGone: containerGone,
         gone: () => gone(sandbox.name),
         fail: (reason: string) => fail(reason),
       },
