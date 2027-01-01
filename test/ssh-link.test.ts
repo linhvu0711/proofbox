@@ -32,20 +32,32 @@ const askedSshConfig = Effect.fn("sshLink.askedSshConfig")(
     ),
 );
 
-// An `ssh` that logs its argv and exits 0 on every call, so the link comes
-// back without a real handshake.
-const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* (log: string) {
+// An `ssh` that notes its argv and exits 0 on every call, so the link comes
+// back without a real handshake. Each call writes a file of its own: calls
+// overlap, and the Mac's sh writes a long line in parts, so in one shared
+// log two lines can mix. `trueCall` is the call that ran the command `true`
+// on a session of its own.
+const fakeSsh = Effect.fn("sshLink.fakeSsh")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");
-  const binDir = join(dir, "bin");
-  yield* fs.makeDirectory(binDir);
-  const path = join(binDir, "ssh");
+  const calls = join(dir, "calls");
+  yield* fs.makeDirectory(calls);
+  const path = join(dir, "ssh");
   yield* fs.writeFileString(
     path,
-    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexit 0\n`,
+    `#!/bin/sh\nprintf '%s' "$*" > "${calls}/$$"\nexit 0\n`,
+    { mode: 0o755 },
   );
-  yield* fs.chmod(path, 0o755);
-  return { binDir, path };
+  return {
+    path,
+    trueCall: Effect.gen(function* () {
+      const argvs = yield* Effect.forEach(
+        yield* fs.readDirectory(calls),
+        (name) => fs.readFileString(join(calls, name)),
+      );
+      return argvs.find((argv) => argv.endsWith(" true"));
+    }),
+  };
 });
 
 // An `ssh` that logs its argv, reports a bound local port like a real
@@ -64,16 +76,6 @@ const fakeSshForward = Effect.fn("sshLink.fakeSshForward")(function* (
   );
   yield* fs.chmod(path, 0o755);
   return { binDir, path };
-});
-
-// The ssh call in `log` that ran the command `true` on a session of its own.
-// The call that opens the next waiting session can come after it.
-const trueCall = Effect.fn("sshLink.trueCall")(function* (log: string) {
-  const fs = yield* FileSystem.FileSystem;
-  return (yield* fs.readFileString(log))
-    .split("\n")
-    .filter((line) => line.endsWith(" true"))
-    .at(-1);
 });
 
 // An `ssh` that answers every ctl probe (`-O`) with exit 0 and runs any
@@ -112,10 +114,9 @@ describe("ssh link", () => {
   it.effect(
     "the link dials the GetSSHConfig endpoint with its key and pinned host keys",
     () => {
-      return inRuntime((runtime) =>
+      return inRuntime(() =>
         Effect.gen(function* () {
-          const log = join(runtime, "ssh.log");
-          const fake = yield* fakeSsh(log);
+          const fake = yield* fakeSsh();
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
           const files = yield* hostFiles({
@@ -142,7 +143,7 @@ describe("ssh link", () => {
           // ... and the ssh argv holds the key, the pinned host keys, and the
           // endpoint target
           const fs = yield* FileSystem.FileSystem;
-          const argv = yield* trueCall(log);
+          const argv = yield* fake.trueCall;
           expect(argv).toContain(` -i ${sshKey} `);
           expect(argv).toContain("abc123def4567@ssh.iad4.namespace.so");
           expect(argv).toContain("StrictHostKeyChecking=yes");
@@ -345,11 +346,10 @@ end'; cat; echo warn >&2; exit 7`,
     ],
   ] as const) {
     it.effect(name, () => {
-      return inRuntime((runtime) =>
+      return inRuntime(() =>
         Effect.gen(function* () {
           // Given
-          const log = join(runtime, "ssh.log");
-          const fake = yield* fakeSsh(log);
+          const fake = yield* fakeSsh();
           const { api, calls } = yield* sandboxApi();
           const executor = yield* CommandExecutor.CommandExecutor;
           const files = yield* hostFiles({
@@ -376,7 +376,7 @@ end'; cat; echo warn >&2; exit 7`,
           expect(yield* askedSshConfig(calls)).toEqual(
             ride ? [] : [["us", "abc123def4567"]],
           );
-          const argv = (yield* trueCall(log)) ?? "";
+          const argv = (yield* fake.trueCall) ?? "";
           const start = `-S ${files.control} -i ${files.key} `;
           expect(argv.slice(0, start.length)).toBe(start);
           expect(argv).toContain(`UserKnownHostsFile=${files.sshdKnownHosts}`);
