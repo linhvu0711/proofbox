@@ -10,6 +10,7 @@ import {
   Effect,
   Fiber,
   Layer,
+  Queue,
   Ref,
   type Scope,
   Stream,
@@ -130,20 +131,24 @@ const stoppingMac = (
   return fakeMac(root, answer);
 };
 
-// A fake Mac with one Step mark, whose Recording builds and downloads but
-// whose Step label cannot be read.
-const labelLessMac = (root: string): Provider => {
+// A fake Mac with `steps` Step marks, whose Recording builds and whose Proof
+// video downloads; `fetch` answers the download of each other file of it.
+const builtMac = (
+  root: string,
+  steps: number,
+  fetch: (file: string) => Stream.Stream<ExecEvent>,
+): Provider => {
   const dir = "/var/lib/proofbox/recordings/1";
+  const text = (body: string) =>
+    Stream.make(
+      { _tag: "Stdout" as const, bytes: new TextEncoder().encode(body) },
+      { _tag: "Exit" as const, code: 0 },
+    );
   const answer = (argv: ReadonlyArray<string>): Stream.Stream<ExecEvent> => {
     const [, action, remote] = argv;
-    const text = (body: string) =>
-      Stream.make(
-        { _tag: "Stdout" as const, bytes: new TextEncoder().encode(body) },
-        { _tag: "Exit" as const, code: 0 },
-      );
     if (action === "stop") {
       return text(
-        `{"dir":"${dir}","start":1000,"stop":1010,"steps":1,"width":1440,"height":900}`,
+        `{"dir":"${dir}","start":1000,"stop":1010,"steps":${steps},"width":1440,"height":900}`,
       );
     }
     if (action === "probe") {
@@ -152,26 +157,34 @@ const labelLessMac = (root: string): Provider => {
     if (action === "build") {
       return text("1000");
     }
-    if (action === "fetch" && remote === `${dir}/caption-1.txt`) {
-      return Stream.make(
-        {
-          _tag: "Stderr" as const,
-          bytes: new TextEncoder().encode("no such file"),
-        },
-        { _tag: "Exit" as const, code: 1 },
-      );
-    }
     if (action === "fetch" && remote?.startsWith(`${dir}/`) === true) {
-      return Stream.make(
-        { _tag: "Stdout" as const, bytes: PNG_HEAD },
-        { _tag: "Exit" as const, code: 0 },
-      );
+      const file = remote.slice(dir.length + 1);
+      return file === "proof.mp4" ? PNG : fetch(file);
     }
     // The Action log: no actions.
     return text("");
   };
   return fakeMac(root, answer);
 };
+
+const PNG: Stream.Stream<ExecEvent> = Stream.make(
+  { _tag: "Stdout" as const, bytes: PNG_HEAD },
+  { _tag: "Exit" as const, code: 0 },
+);
+
+// A fake Mac with one Step mark, whose Step label cannot be read.
+const labelLessMac = (root: string): Provider =>
+  builtMac(root, 1, (file) =>
+    file === "caption-1.txt"
+      ? Stream.make(
+          {
+            _tag: "Stderr" as const,
+            bytes: new TextEncoder().encode("no such file"),
+          },
+          { _tag: "Exit" as const, code: 1 },
+        )
+      : PNG,
+  );
 
 // A fake Mac whose record helper takes every call with exit 0; `calls` gets
 // the argv of each one.
@@ -912,6 +925,47 @@ describe("Recording and the Proof video", () => {
         { terminal: true, hints },
       );
     },
+  );
+
+  effectIt.scoped("record stop downloads at most six files at once", () =>
+    Effect.gen(function* () {
+      // Given: a Mac with 4 Steps, so 8 files, whose downloads wait for the
+      // gate
+      const gate = yield* Deferred.make<void>();
+      const started = yield* Queue.unbounded<string>();
+      const running = yield* Ref.make(0);
+      const most = yield* Ref.make(0);
+      const gated = (file: string) =>
+        PNG.pipe(
+          Stream.onStart(
+            Ref.updateAndGet(running, (n) => n + 1).pipe(
+              Effect.flatMap((n) => Ref.update(most, (m) => Math.max(m, n))),
+              Effect.zipRight(Queue.offer(started, file)),
+              Effect.zipRight(Deferred.await(gate)),
+              Effect.zipRight(Ref.update(running, (n) => n - 1)),
+            ),
+          ),
+        );
+      yield* onMac(
+        (root) => builtMac(root, 4, gated),
+        (id) =>
+          Effect.gen(function* () {
+            const dir = yield* scopedTempDir("proofbox-out-");
+            // When
+            const stop = yield* Effect.fork(
+              stopRecording({ id, out: join(dir, "proof.mp4"), json: true }),
+            );
+            yield* Queue.takeN(started, 6);
+            // The clock moves once every fiber waits, so a seventh download
+            // that could start has started.
+            yield* TestClock.adjust(Duration.seconds(1));
+            yield* Deferred.succeed(gate, undefined);
+            yield* Fiber.join(stop);
+          }),
+      );
+      // Then
+      expect(yield* Ref.get(most)).toBe(6);
+    }),
   );
 
   effectIt.scoped(
