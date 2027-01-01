@@ -16,7 +16,7 @@ import {
   Scope,
   Stream,
 } from "effect";
-import { captureCommand, commandEvents } from "../command-events.ts";
+import { collectEvents, commandEvents } from "../command-events.ts";
 import { parseSpan } from "../deadline.ts";
 import {
   causeText,
@@ -39,6 +39,7 @@ import type {
   SshConfig,
 } from "./namespace-api.ts";
 import { gone, sandboxId } from "./namespace-host.ts";
+import { openWaitingSession, type WaitingSession } from "./waiting-session.ts";
 
 export interface HostResult {
   readonly exitCode: number;
@@ -59,8 +60,9 @@ export interface Link {
   readonly stream: (commandLine: string, options?: ExecOptions) => ExecStream;
 }
 
+// Makes sure the link is up, and gives its waiting session when it has one.
 type LinkUp = Effect.Effect<
-  void,
+  Option.Option<WaitingSession>,
   ProviderError | ProviderUnavailableError | SandboxGoneError
 >;
 
@@ -316,61 +318,63 @@ export const makeOpenLink = (
       // `up` makes sure the master is there before a command spawns: a
       // command on a dead master falls back to a new double ssh
       // connection, 5 to 14 s each (#259).
-      const linkOver = (ssh: ReadonlyArray<string>, up: LinkUp): Link => ({
-        run: (commandLine) =>
-          Effect.zipRight(
-            up,
-            captureCommand(
-              // An empty stdin, as in commandEvents: ssh forwards an open
-              // pipe, and a remote command that reads it would wait forever.
-              Command.stdin(
-                Command.make(sshBin, ...ssh, commandLine),
-                Stream.empty,
-              ),
-            ).pipe(
-              Effect.provideService(CommandExecutor.CommandExecutor, executor),
-              Effect.mapError((error) => sshError(error)),
-              Effect.flatMap((result) =>
-                result.exitCode !== 255
-                  ? Effect.succeed(result satisfies HostResult)
-                  : Effect.fail(
-                      result.stderr.includes("Host key verification failed")
-                        ? hostKeyRefused(ref)
-                        : linkLost(ref, lastLine(result.stderr)),
-                    ),
-              ),
-            ),
-          ),
-        stream: (commandLine, options) =>
+      const linkOver = (ssh: ReadonlyArray<string>, up: LinkUp): Link => {
+        const session = (
+          flags: ReadonlyArray<string>,
+          commandLine: string,
+          options?: ExecOptions,
+        ) =>
           Stream.unwrap(
-            Effect.as(
-              up,
-              commandEvents<
-                ProviderError | ProviderUnavailableError | LinkDroppedError
+            Effect.map(up, (waiting) => {
+              const own = commandEvents<
+                ProviderError | ProviderUnavailableError
               >(
                 executor,
-                Command.make(sshBin, "-T", ...ssh, commandLine),
+                Command.make(sshBin, ...flags, ...ssh, commandLine),
                 options,
                 {
                   spawn: sshError,
                   fail: (reason) =>
                     new ProviderError({ provider: "namespace", reason }),
-                  exit: (code) =>
-                    code === 255
-                      ? Effect.fail(
-                          new LinkDroppedError({
-                            reason: linkLost(
-                              ref,
-                              "the ssh link dropped mid-command",
-                            ).reason,
-                          }),
-                        )
-                      : Effect.succeed(code),
                 },
+              );
+              return Option.match(waiting, {
+                onNone: () => own,
+                onSome: (session) => session.run(commandLine, options, own),
+              });
+            }),
+          );
+        return {
+          run: (commandLine) =>
+            collectEvents(session([], commandLine)).pipe(
+              Effect.flatMap(({ exitCode, stdout, stderr }) =>
+                exitCode !== 255
+                  ? Effect.succeed({ exitCode, stdout, stderr })
+                  : Effect.fail(
+                      stderr.includes("Host key verification failed")
+                        ? hostKeyRefused(ref)
+                        : linkLost(ref, lastLine(stderr)),
+                    ),
               ),
             ),
-          ),
-      });
+          stream: (commandLine, options) =>
+            session(["-T"], commandLine, options).pipe(
+              Stream.mapEffect((event) =>
+                event._tag === "Exit" && event.code === 255
+                  ? Effect.fail(
+                      new LinkDroppedError({
+                        reason: linkLost(
+                          ref,
+                          "the ssh link dropped mid-command",
+                        ).reason,
+                      }),
+                    )
+                  : Effect.succeed(event),
+              ),
+            ),
+        };
+      };
+      const noWaiting = Effect.succeed(Option.none<WaitingSession>());
       // A CLI call rides the Keeper's link when it is up — the Keeper holds
       // the one long-lived connection, so a warm exec never pays for a new
       // handshake.
@@ -387,7 +391,7 @@ export const makeOpenLink = (
           (yield* checkCtl(files.control, targetOf(stored)))
         ) {
           const ssh = sshFor(files.control, keeperKey, stored);
-          return linkOver(ssh, Effect.void);
+          return linkOver(ssh, noWaiting);
         }
       }
       const answerKey = `${ref.region ?? ""}:${ref.name}`;
@@ -404,7 +408,7 @@ export const makeOpenLink = (
       const target = targetOf(gateway);
       if (owner.by === "cli" && (yield* checkCtl(files.control, target))) {
         const ssh = sshFor(files.control, keeperKey, gateway);
-        return linkOver(ssh, Effect.void);
+        return linkOver(ssh, noWaiting);
       }
       const ctl =
         owner.by === "keeper"
@@ -426,7 +430,37 @@ export const makeOpenLink = (
       // parked on the caller's scope so the master lives until then, and
       // held so a reopen can drop the dead one first.
       const outerScope = yield* Scope.Scope;
-      const held = yield* Ref.make(Option.none<Scope.CloseableScope>());
+      const held = yield* Ref.make(
+        Option.none<{
+          readonly scope: Scope.CloseableScope;
+          readonly waiting: Option.Option<WaitingSession>;
+        }>(),
+      );
+      const hold = (scope: Scope.CloseableScope) =>
+        Effect.gen(function* () {
+          const waiting =
+            owner.by === "keeper"
+              ? Option.some(
+                  yield* openWaitingSession({
+                    executor,
+                    // Over sshd's session limit ssh would open a connection
+                    // of its own; ssh takes the first ProxyCommand, and
+                    // this one ends that connection at once.
+                    ssh: (commandLine) =>
+                      Command.make(
+                        sshBin,
+                        "-T",
+                        "-o",
+                        "ProxyCommand=false",
+                        ...ssh,
+                        commandLine,
+                      ),
+                  }).pipe(Scope.extend(scope)),
+                )
+              : Option.none();
+          yield* Ref.set(held, Option.some({ scope, waiting }));
+          yield* Scope.addFinalizer(outerScope, Scope.close(scope, Exit.void));
+        });
       const bringup = Effect.gen(function* () {
         const attemptScope = yield* Scope.make();
         return yield* Effect.gen(function* () {
@@ -494,18 +528,9 @@ export const makeOpenLink = (
           );
         }).pipe(
           Scope.extend(attemptScope),
+          Effect.tap(() => hold(attemptScope)),
           Effect.onError(() =>
             Scope.close(attemptScope, Exit.fail("attempt failed")),
-          ),
-          Effect.tap(() =>
-            Ref.set(held, Option.some(attemptScope)).pipe(
-              Effect.zipRight(
-                Scope.addFinalizer(
-                  outerScope,
-                  Scope.close(attemptScope, Exit.void),
-                ),
-              ),
-            ),
           ),
         );
       });
@@ -558,16 +583,20 @@ export const makeOpenLink = (
       const reopenWait = Duration.min(linkWait, Duration.seconds(20));
       // One reopen at a time: two would each remove the other's socket.
       const permit = yield* Effect.makeSemaphore(1);
+      const heldWaiting = Effect.map(
+        Ref.get(held),
+        Option.flatMap((link) => link.waiting),
+      );
       const reopen: LinkUp = permit.withPermits(1)(
         Effect.gen(function* () {
           if (yield* checkCtl(ctl, target)) {
-            return;
+            return yield* heldWaiting;
           }
           // The old attempt's release sends `-O exit` on `ctl`, so it must
           // run before a new master binds there.
           const dead = yield* Ref.getAndSet(held, Option.none());
           if (Option.isSome(dead)) {
-            yield* Scope.close(dead.value, Exit.void);
+            yield* Scope.close(dead.value.scope, Exit.void);
           }
           const start = yield* Clock.currentTimeMillis;
           yield* open(reopenWait);
@@ -585,13 +614,17 @@ export const makeOpenLink = (
               ended: "done",
             }).pipe(Effect.provideService(FileSystem.FileSystem, fs));
           }
+          return yield* heldWaiting;
         }),
       );
       if (yield* checkCtl(ctl, target)) {
         // A master another process left on the Keeper's socket, as a Keeper
         // killed with SIGKILL leaves it.
-        const up = owner.by === "keeper" ? reopen : Effect.void;
-        return linkOver(ssh, up);
+        if (owner.by === "cli") {
+          return linkOver(ssh, noWaiting);
+        }
+        yield* hold(yield* Scope.make());
+        return linkOver(ssh, reopen);
       }
       yield* open(linkWait);
       return linkOver(ssh, reopen);

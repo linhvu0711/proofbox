@@ -4,11 +4,58 @@ import { Chunk, Effect, Stream } from "effect";
 import { causeText } from "./errors.ts";
 import type { ExecEvent, ExecOptions } from "./provider.ts";
 
-// Runs one process and streams it as ExecEvents: stdout and stderr as they
-// come, then the exit code. Given stdin is fed until it ends or the process
-// exits. With none given the process reads end of input at once, so a
-// command that reads stdin cannot wait forever on an open pipe (ssh -T
-// forwards one). `exit` may turn an exit code into a failure (ssh's 255).
+// The events of a process that already runs: stdout and stderr as they come,
+// then the exit code. `feed` writes its stdin, until that ends or the
+// process exits. `exit` may turn an exit code into a failure (ssh's 255).
+export const processEvents = <E>(
+  process: CommandExecutor.Process,
+  feed: Effect.Effect<void, E> | undefined,
+  errors: {
+    readonly fail: (reason: string) => E;
+    readonly exit?: (code: number) => Effect.Effect<number, E>;
+  },
+): Stream.Stream<ExecEvent, E> => {
+  const outputs = Stream.merge(
+    process.stdout.pipe(
+      Stream.map((bytes): ExecEvent => ({ _tag: "Stdout", bytes })),
+    ),
+    process.stderr.pipe(
+      Stream.map((bytes): ExecEvent => ({ _tag: "Stderr", bytes })),
+    ),
+  ).pipe(Stream.mapError((error) => errors.fail(causeText(error))));
+  const events =
+    feed === undefined
+      ? outputs
+      : Stream.merge(
+          outputs,
+          Stream.fromEffect(
+            // A command may exit before its stdin reports "finish"
+            // (tar -x stops at the end-of-archive marker); when the
+            // process is gone the feed is done by definition.
+            Effect.raceFirst(
+              feed,
+              process.exitCode.pipe(
+                Effect.asVoid,
+                Effect.orElseSucceed(() => {}),
+              ),
+            ),
+          ).pipe(Stream.drain),
+        );
+  const exit = Stream.fromEffect(
+    process.exitCode.pipe(
+      Effect.mapError((error) => errors.fail(causeText(error))),
+      Effect.flatMap((code) =>
+        errors.exit === undefined ? Effect.succeed(code) : errors.exit(code),
+      ),
+      Effect.map((code): ExecEvent => ({ _tag: "Exit", code })),
+    ),
+  );
+  return Stream.concat(events, exit);
+};
+
+// Runs one process and streams its processEvents. With no stdin given the
+// process reads end of input at once, so a command that reads stdin cannot
+// wait forever on an open pipe (ssh -T forwards one).
 export const commandEvents = <E>(
   executor: CommandExecutor.CommandExecutor,
   command: Command.Command,
@@ -29,42 +76,15 @@ export const commandEvents = <E>(
         Effect.provideService(CommandExecutor.CommandExecutor, executor),
         Effect.mapError((error) => errors.spawn(error)),
       );
-      const feed =
+      return processEvents(
+        process,
         options?.stdin === undefined
           ? undefined
           : Stream.run(options.stdin, process.stdin).pipe(
-              // A command may exit before its stdin reports "finish"
-              // (tar -x stops at the end-of-archive marker); when the
-              // process is gone the feed is done by definition.
-              Effect.raceFirst(
-                process.exitCode.pipe(Effect.orElseSucceed(() => {})),
-              ),
               Effect.mapError((error) => errors.fail(causeText(error))),
-            );
-      const outputs = Stream.merge(
-        process.stdout.pipe(
-          Stream.map((bytes): ExecEvent => ({ _tag: "Stdout", bytes })),
-        ),
-        process.stderr.pipe(
-          Stream.map((bytes): ExecEvent => ({ _tag: "Stderr", bytes })),
-        ),
-      ).pipe(Stream.mapError((error) => errors.fail(causeText(error))));
-      const events =
-        feed === undefined
-          ? outputs
-          : Stream.merge(outputs, Stream.fromEffect(feed).pipe(Stream.drain));
-      const exit = Stream.fromEffect(
-        process.exitCode.pipe(
-          Effect.mapError((error) => errors.fail(causeText(error))),
-          Effect.flatMap((code) =>
-            errors.exit === undefined
-              ? Effect.succeed(code)
-              : errors.exit(code),
-          ),
-          Effect.map((code): ExecEvent => ({ _tag: "Exit", code })),
-        ),
+            ),
+        errors,
       );
-      return Stream.concat(events, exit);
     }),
   );
 
