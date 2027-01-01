@@ -1,4 +1,4 @@
-import { globSync, rmSync } from "node:fs";
+import { existsSync, globSync, realpathSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -58,7 +58,8 @@ export const buildBundle = async (outdir: string): Promise<void> => {
 
 if (
   process.argv[1] !== undefined &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 ) {
   await buildBundle("dist");
 }
