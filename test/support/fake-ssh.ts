@@ -21,7 +21,11 @@ import { nodeFs } from "./node-fs.ts";
 // new master fail as an unreachable gateway does;
 // `hold` makes a new master wait for a line on the fifo `go`, which the
 // test makes, before it comes up; `cut` makes every command exit 255, as
-// a mux client does when its master dies.
+// a mux client does when its master dies. A waiting session, told by its
+// ProxyCommand=false, runs its line with `loginShell` as its $SHELL. `lost`
+// makes it exit 255 once it has read a command; `drop` does too, and drops
+// the master first; `deaf` makes it close its stdin and exit 255 once a
+// line comes on the fifo `go`.
 const sshScript = (dir: string) => `#!/bin/sh
 set -eu
 d='${dir}'
@@ -46,8 +50,23 @@ case " $* " in
     touch "$d/alive" "$ctl"
     exec sleep 600 ;;
 esac
-if [ -e "$d/cut" ]; then exit 255; fi
-cat > "$d/stdin"
+case " $* " in
+  *" -o ProxyCommand=false "*)
+    if [ -e "$d/deaf" ]; then exec 0<&-; echo deaf >> "$d/deaf.log"; read _ < "$d/go"; exit 255; fi
+    if [ -e "$d/drop" ]; then read _; rm "$d/alive"; exit 255; fi
+    if [ -e "$d/lost" ]; then read _; exit 255; fi
+    SHELL="$d/bin/login-shell" sh -c "$prev"
+    exit $? ;;
+esac
+exec "$d/bin/login-shell" -c "$prev"
+`;
+
+// What every command runs as: it notes the run, and answers `ok`.
+const loginShell = (dir: string) => `#!/bin/sh
+set -eu
+echo ran >> '${dir}/ran.log'
+if [ -e '${dir}/cut' ]; then exit 255; fi
+cat > '${dir}/stdin'
 echo ok
 `;
 
@@ -55,7 +74,7 @@ export interface FakeSsh {
   readonly binDir: string;
   readonly path: string;
   readonly log: string;
-  // The masters started and the plain commands run, read from the log.
+  // The masters started and the commands run, read from the logs.
   readonly masterStarts: Effect.Effect<number, PlatformError>;
   readonly plainCalls: Effect.Effect<number, PlatformError>;
 }
@@ -69,29 +88,29 @@ export const fakeSshMaster = Effect.fn("fakeSsh.fakeSshMaster")(function* (
   const path = join(binDir, "ssh");
   const log = join(dir, "ssh.log");
   yield* fs.writeFileString(path, sshScript(dir), { mode: 0o755 });
-  // No ssh call has run yet when the log is not made.
-  const lines = fs.readFileString(log).pipe(
-    Effect.map((text) => text.split("\n")),
-    Effect.catchIf(
-      (error) => isSystemError(error, "NotFound"),
-      () => Effect.succeed([]),
-    ),
-  );
+  yield* fs.writeFileString(join(binDir, "login-shell"), loginShell(dir), {
+    mode: 0o755,
+  });
+  // Nothing has run yet when a log is not made.
+  const linesOf = (file: string) =>
+    fs.readFileString(file).pipe(
+      Effect.map((text) => text.split("\n")),
+      Effect.catchIf(
+        (error) => isSystemError(error, "NotFound"),
+        () => Effect.succeed([]),
+      ),
+    );
   const fake: FakeSsh = {
     binDir,
     path,
     log,
     masterStarts: Effect.map(
-      lines,
+      linesOf(log),
       (all) => all.filter((line) => line.startsWith("-M ")).length,
     ),
     plainCalls: Effect.map(
-      lines,
-      (all) =>
-        all.filter(
-          (line) =>
-            line !== "" && !line.startsWith("-M ") && !line.includes(" -O "),
-        ).length,
+      linesOf(join(dir, "ran.log")),
+      (all) => all.filter((line) => line !== "").length,
     ),
   };
   return fake;
@@ -164,11 +183,13 @@ export const tempSshMaster = Effect.fn("fakeSsh.tempSshMaster")(function* () {
 // A Keeper link on `fake`, over sshd as root, to Sandbox
 // ns:us:abc123def4567, with the Namespace list answering `listed`.
 export const openKeeperLink = Effect.fn("fakeSsh.openKeeperLink")(function* (
-  fake: FakeSsh,
+  fake: Pick<FakeSsh, "path">,
   listed: ReadonlyArray<InstanceListed>,
+  // The link's executor, for a test that holds a process start.
+  on?: CommandExecutor.CommandExecutor,
 ) {
   const { api } = yield* sandboxApi(listed);
-  const executor = yield* CommandExecutor.CommandExecutor;
+  const executor = on ?? (yield* CommandExecutor.CommandExecutor);
   const paths = yield* keeperPaths({
     provider: "ns",
     name: "abc123def4567",
