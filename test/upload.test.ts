@@ -649,7 +649,7 @@ describe("upload", () => {
       Effect.gen(function* () {
         // Given: a.txt and b.txt uploaded; b.txt changed, then deleted after
         // the Work folder was read, so the local tar writes a whole archive
-        // and exits 2
+        // and exits 2 (GNU tar) or 1 (bsdtar, the Mac's)
         const env = makeEnv();
         const id = yield* Effect.promise(() => makeSandbox(env, "fake"));
         const name = id.replace("fake:", "");
@@ -677,7 +677,9 @@ describe("upload", () => {
         );
         // Then
         expect({ error: error.message, left, again: again.stderr }).toEqual({
-          error: `Upload to ${id} failed: tar -c exited 2.`,
+          error: expect.stringMatching(
+            new RegExp(`^Upload to ${id} failed: tar -c exited [12]\\.$`),
+          ),
           left: { sandbox: false, copy: false },
           again:
             "proofbox: uploading Work folder\nproofbox: sent 2 files, removed 0 files\n",
