@@ -621,6 +621,47 @@ describe("upload", () => {
   );
 
   it.scopedLive(
+    "a Work file deleted during an upload leaves no hash list",
+    () =>
+      Effect.gen(function* () {
+        // Given: a.txt and b.txt uploaded; b.txt changed, then deleted after
+        // the Work folder was read, so the local tar writes a whole archive
+        // and exits 2
+        const env = makeEnv();
+        const id = yield* Effect.promise(() => makeSandbox(env, "fake"));
+        const name = id.replace("fake:", "");
+        const folder = makeGitFolder({
+          committed: { "a.txt": "a\n", "b.txt": "b\n" },
+        });
+        yield* Effect.promise(() => runCli(env, ["upload", id, folder]));
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(join(folder, "b.txt"), "b2\n");
+        const work = yield* readWorkFolder(folder, 1_000_000);
+        yield* fs.remove(join(folder, "b.txt"));
+        // When: that send, then a second upload at once
+        const error = yield* Effect.flip(
+          Effect.flatMap(holdSandbox(id), (held) =>
+            sendWorkFolder(held, work),
+          ).pipe(Effect.provide(uploadLayers(env, "socket")), withRuntime(env)),
+        );
+        const left = yield* fs.exists(
+          join(env.root, name, "state", "work-hashes.json"),
+        );
+        yield* fs.writeFileString(join(folder, "b.txt"), "b2\n");
+        const again = yield* Effect.promise(() =>
+          runCli(env, ["upload", id, folder]),
+        );
+        // Then
+        expect({ error: error.message, left, again: again.stderr }).toEqual({
+          error: `Upload to ${id} failed: tar -c exited 2.`,
+          left: false,
+          again:
+            "proofbox: uploading Work folder\nproofbox: sent 2 files, removed 0 files\n",
+        });
+      }).pipe(Effect.provide(NodeContext.layer)),
+  );
+
+  it.scopedLive(
     "a grown Work file fails the upload with its own message without a Keeper",
     () =>
       Effect.gen(function* () {

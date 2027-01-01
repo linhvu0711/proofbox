@@ -5,3 +5,4 @@ proofbox sends the Caller's tracked and new files (minus git-ignored ones) into 
 ## Consequences
 
 - The Sandbox has no `.git` folder. Repo scripts that look for one act differently, for example a postinstall script that skips its work when it finds no git checkout.
+- One upload is one remote call. The Caller puts an end mark after the archive, and the Sandbox saves the new list only when the mark arrives, since a cut-off archive can look whole to `tar`. When a folder in the Sandbox was replaced by a symlink, the call drops the link and stops, and a second call sends every file under it.
