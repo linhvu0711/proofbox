@@ -38,13 +38,14 @@ export interface WaitingSession {
   ) => SessionStream;
 }
 
-const MARK = "\x1fproofbox-session\n";
+const READY = "\x1fproofbox-ready\n";
+const MARK = "\x1fproofbox-started\n";
 
-// What the remote shell runs: it reads the command line, prints the mark on
-// both streams, and becomes the shell sshd would have started for the
-// command. `read` takes no byte past the line, so the rest of stdin stays
-// for the command. A line cut short runs nothing.
-const WAIT = `IFS= read -r c && printf '\\037proofbox-session\\n' && printf '\\037proofbox-session\\n' >&2 && exec "$SHELL" -c "$(printf %b "$c")"`;
+// What the remote shell runs: it says it is ready, reads the command line,
+// prints the mark on both streams, and becomes the shell sshd would have
+// started for the command. `read` takes no byte past the line, so the rest
+// of stdin stays for the command. A line cut short runs nothing.
+const WAIT = `printf '\\037proofbox-ready\\n' && IFS= read -r c && printf '\\037proofbox-started\\n' && printf '\\037proofbox-started\\n' >&2 && exec "$SHELL" -c "$(printf %b "$c")"`;
 
 // The command line as one line of ASCII that `printf %b` turns back.
 const encodeLine = (commandLine: string) =>
@@ -66,6 +67,13 @@ class NeverStartedError extends Data.TaggedError("NeverStartedError") {}
 interface Session {
   readonly process: CommandExecutor.Process;
   readonly scope: Scope.CloseableScope;
+  // What the session gives after its ready mark.
+  readonly events: Stream.Stream<ExecEvent, ProviderError>;
+  // Ends once a mark says that the command runs.
+  readonly started: Deferred.Deferred<void>;
+  // What to write to the session, given once: the command line, then the
+  // command's input.
+  readonly stdin: Deferred.Deferred<Stream.Stream<Uint8Array, ProviderError>>;
 }
 
 type Slot =
@@ -78,20 +86,61 @@ type Slot =
 const closeSession = (session: Session) =>
   Scope.close(session.scope, Exit.void);
 
-// Gives each stream from its mark on, and succeeds `started` at the first
-// one. An end with no mark fails with NeverStartedError when `neverStarted`
-// says so; else what was held goes out before the exit.
-const fromMark = <E>(
-  events: Stream.Stream<ExecEvent, E>,
-  started: Deferred.Deferred<void>,
-  neverStarted: Effect.Effect<boolean>,
-): Stream.Stream<ExecEvent, E | NeverStartedError> =>
+const fail = (reason: string) =>
+  new ProviderError({ provider: "namespace", reason });
+
+// Starts a session in the caller's scope and waits for its ready mark. One
+// that ends first, as over sshd's session limit, gives none.
+const startSession = Effect.fn("waitingSession.startSession")(function* (
+  command: Command.Command,
+) {
+  const process = yield* Command.start(command);
+  const started = yield* Deferred.make<void>();
+  const stdin =
+    yield* Deferred.make<Stream.Stream<Uint8Array, ProviderError>>();
+  const feed = Deferred.await(stdin).pipe(
+    Effect.flatMap(Stream.run(process.stdin)),
+    // A dead session refuses the command line; its exit says what to do.
+    Effect.catchAll((error) =>
+      Effect.flatMap(Deferred.isDone(started), (running) =>
+        running ? Effect.fail(fail(causeText(error))) : Effect.void,
+      ),
+    ),
+  );
+  const pull = yield* Stream.toPull(processEvents(process, feed, { fail }));
+  const untilReady = (
+    seen: Buffer,
+  ): Effect.Effect<void, Option.Option<ProviderError>> =>
+    Effect.flatMap(pull, (events) => {
+      const all = Buffer.concat([
+        seen,
+        ...Array.from(events).flatMap((event) =>
+          event._tag === "Stdout" ? [event.bytes] : [],
+        ),
+      ]);
+      return all.includes(READY, 0, "latin1") ? Effect.void : untilReady(all);
+    });
+  yield* untilReady(Buffer.alloc(0));
+  return {
+    process,
+    events: Stream.fromPull(Effect.succeed(pull)),
+    started,
+    stdin,
+  } satisfies Omit<Session, "scope">;
+});
+
+// Gives each stream from its mark on, and ends `started` at the first one.
+// With no mark, only an exit code of the remote shell proves that the
+// command did not run: ssh's own 255 can mean that the mark was lost. The
+// first fails with NeverStartedError; else what was held goes out before the
+// exit.
+const fromMark = ({ events, started }: Session) =>
   Stream.suspend(() => {
     const marked = new Set<ExecEvent["_tag"]>();
     const held = new Map<"Stdout" | "Stderr", Buffer>();
     const step = Effect.fnUntraced(function* (event: ExecEvent) {
       if (event._tag === "Exit") {
-        if (marked.size === 0 && (yield* neverStarted)) {
+        if (marked.size === 0 && event.code !== 255) {
           return yield* new NeverStartedError();
         }
         const rest = Array.from(
@@ -124,6 +173,30 @@ const fromMark = <E>(
     );
   });
 
+const runOn = (
+  session: Session,
+  commandLine: string,
+  options: ExecOptions | undefined,
+) =>
+  Stream.unwrap(
+    Effect.as(
+      Deferred.succeed(
+        session.stdin,
+        Stream.concat(
+          Stream.make(encodeLine(commandLine)),
+          // Input can be read only once, so it waits until the command has
+          // surely started.
+          options?.stdin === undefined
+            ? Stream.empty
+            : Stream.unwrap(
+                Effect.as(Deferred.await(session.started), options.stdin),
+              ),
+        ),
+      ),
+      fromMark(session),
+    ),
+  );
+
 // Opens the waiting session of one link. It lives until the scope, the
 // link's own, closes.
 export const openWaitingSession = Effect.fn(
@@ -133,7 +206,6 @@ export const openWaitingSession = Effect.fn(
   // The ssh call that runs a remote line on this link, and on no other
   // connection.
   readonly ssh: (commandLine: string) => Command.Command;
-  readonly isUp: Effect.Effect<boolean>;
 }) {
   // Closes after the slot: a session still opening then finds the slot
   // closed.
@@ -147,31 +219,31 @@ export const openWaitingSession = Effect.fn(
       last._tag === "Waiting" ? closeSession(last.session) : Effect.void,
     ),
   );
-  // Not interruptible: a close waits for the start, then ends the process.
-  const open = Effect.gen(function* () {
-    const own = yield* Scope.make();
-    const process = yield* Command.start(link.ssh(WAIT)).pipe(
-      Effect.provideService(CommandExecutor.CommandExecutor, link.executor),
-      Scope.extend(own),
-      Effect.option,
-    );
-    const next: Slot = Option.match(process, {
-      onNone: () => ({ _tag: "Empty" }),
-      onSome: (process) => ({
-        _tag: "Waiting",
-        session: { process, scope: own },
-      }),
-    });
-    const last = yield* Ref.getAndUpdate(slot, (now) =>
-      now._tag === "Closed" ? now : next,
-    );
-    if (last._tag === "Closed") {
-      yield* Scope.close(own, Exit.void);
-    }
-  }).pipe(Effect.uninterruptible);
+  const open = Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const session = yield* restore(startSession(link.ssh(WAIT))).pipe(
+        Effect.provideService(CommandExecutor.CommandExecutor, link.executor),
+        Scope.extend(scope),
+        Effect.exit,
+      );
+      const last = yield* Ref.getAndUpdate(
+        slot,
+        (now): Slot =>
+          now._tag === "Closed"
+            ? now
+            : Exit.isSuccess(session)
+              ? { _tag: "Waiting", session: { ...session.value, scope } }
+              : { _tag: "Empty" },
+      );
+      if (last._tag === "Closed" || Exit.isFailure(session)) {
+        yield* Scope.close(scope, Exit.void);
+      }
+    }),
+  );
   yield* open;
 
-  // The waiting process, now the caller's: its scope closes it.
+  // The waiting session, now the caller's: its scope closes it.
   const take = Effect.gen(function* () {
     const last = yield* Ref.getAndUpdate(
       slot,
@@ -184,59 +256,15 @@ export const openWaitingSession = Effect.fn(
       yield* Effect.forkIn(open, openings);
     }
     if (last._tag !== "Waiting") {
-      return Option.none<CommandExecutor.Process>();
+      return Option.none<Session>();
     }
     const { session } = last;
     yield* Effect.addFinalizer(() => closeSession(session));
     const alive = yield* session.process.isRunning.pipe(
       Effect.orElseSucceed(() => false),
     );
-    return alive ? Option.some(session.process) : Option.none();
+    return alive ? Option.some(session) : Option.none();
   }).pipe(Effect.uninterruptible);
-
-  // With no mark, only a link that is still up proves that the command did
-  // not run: a dead link can lose the mark. The slot is read last, since a
-  // reopen closes it before the new link answers.
-  const neverStarted = Effect.zipWith(
-    link.isUp,
-    Ref.get(slot),
-    (up, now) => up && now._tag !== "Closed",
-  );
-
-  const runOn = (
-    process: CommandExecutor.Process,
-    commandLine: string,
-    options: ExecOptions | undefined,
-  ) =>
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const started = yield* Deferred.make<void>();
-        // Input can be read only once, so it waits until the command has
-        // surely started.
-        const input =
-          options?.stdin === undefined
-            ? Stream.empty
-            : Stream.unwrap(Effect.as(Deferred.await(started), options.stdin));
-        const fail = (reason: string) =>
-          new ProviderError({ provider: "namespace", reason });
-        const feed = Stream.make(encodeLine(commandLine)).pipe(
-          Stream.concat(input),
-          Stream.run(process.stdin),
-          // A dead session refuses the command line; its exit says what to
-          // do.
-          Effect.catchAll((error) =>
-            Effect.flatMap(Deferred.isDone(started), (running) =>
-              running ? Effect.fail(fail(causeText(error))) : Effect.void,
-            ),
-          ),
-        );
-        return fromMark(
-          processEvents(process, feed, { fail }),
-          started,
-          neverStarted,
-        );
-      }),
-    );
 
   return {
     run: (commandLine, options, own) =>
@@ -248,8 +276,8 @@ export const openWaitingSession = Effect.fn(
               take,
               Option.match({
                 onNone: () => own,
-                onSome: (process) =>
-                  runOn(process, commandLine, options).pipe(
+                onSome: (session) =>
+                  runOn(session, commandLine, options).pipe(
                     Stream.catchTag("NeverStartedError", () => own),
                   ),
               }),

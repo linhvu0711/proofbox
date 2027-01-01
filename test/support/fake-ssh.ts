@@ -14,6 +14,7 @@ import { makeOpenLink } from "../../src/namespace/ssh-link.ts";
 import { scopedTempDir } from "./cli.ts";
 import { fakeNamespaceApi } from "./namespace-api.ts";
 import { nodeFs } from "./node-fs.ts";
+import { untilFile } from "./wait.ts";
 
 // An `ssh` whose ControlMaster the test can drop. Files in `dir` steer it:
 // `alive` stands for every master's link, so `-O check` answers 0 only
@@ -22,10 +23,10 @@ import { nodeFs } from "./node-fs.ts";
 // `hold` makes a new master wait for a line on the fifo `go`, which the
 // test makes, before it comes up; `cut` makes every command exit 255, as
 // a mux client does when its master dies. A waiting session, told by its
-// ProxyCommand=false, runs its line with `loginShell` as its $SHELL. `lost`
-// makes it exit 255 once it has read a command; `drop` does too, and drops
-// the master first; `deaf` makes it close its stdin and exit 255 once a
-// line comes on the fifo `go`.
+// ProxyCommand=false, runs its line with `loginShell` as its $SHELL. `slow`
+// keeps it from ever getting ready; `lost` makes it exit 255 once it has read a command, as ssh does on a signal; `deaf`
+// makes it take no input, and exit 1, its shell's own code, once a line
+// comes on the fifo `go`.
 const sshScript = (dir: string) => `#!/bin/sh
 set -eu
 d='${dir}'
@@ -52,9 +53,10 @@ case " $* " in
 esac
 case " $* " in
   *" -o ProxyCommand=false "*)
-    if [ -e "$d/deaf" ]; then exec 0<&-; echo deaf >> "$d/deaf.log"; read _ < "$d/go"; exit 255; fi
-    if [ -e "$d/drop" ]; then read _; rm "$d/alive"; exit 255; fi
-    if [ -e "$d/lost" ]; then read _; exit 255; fi
+    ready() { printf '\\037proofbox-ready\\n'; }
+    if [ -e "$d/slow" ]; then while read _; do :; done; exit 255; fi
+    if [ -e "$d/lost" ]; then ready; read _; exit 255; fi
+    if [ -e "$d/deaf" ]; then exec 0<&-; ready; read _ < "$d/go"; exit 1; fi
     SHELL="$d/bin/login-shell" sh -c "$prev"
     exit $? ;;
 esac
@@ -77,6 +79,8 @@ export interface FakeSsh {
   // The masters started and the commands run, read from the logs.
   readonly masterStarts: Effect.Effect<number, PlatformError>;
   readonly plainCalls: Effect.Effect<number, PlatformError>;
+  // Ends once the link has opened `count` waiting sessions.
+  readonly untilSessions: (count: number) => Effect.Effect<void>;
 }
 
 export const fakeSshMaster = Effect.fn("fakeSsh.fakeSshMaster")(function* (
@@ -112,6 +116,11 @@ export const fakeSshMaster = Effect.fn("fakeSsh.fakeSshMaster")(function* (
       linesOf(join(dir, "ran.log")),
       (all) => all.filter((line) => line !== "").length,
     ),
+    untilSessions: (count) =>
+      untilFile(
+        log,
+        (text) => (text ?? "").split("ProxyCommand=false").length > count,
+      ),
   };
   return fake;
 });
@@ -185,11 +194,9 @@ export const tempSshMaster = Effect.fn("fakeSsh.tempSshMaster")(function* () {
 export const openKeeperLink = Effect.fn("fakeSsh.openKeeperLink")(function* (
   fake: Pick<FakeSsh, "path">,
   listed: ReadonlyArray<InstanceListed>,
-  // The link's executor, for a test that holds a process start.
-  on?: CommandExecutor.CommandExecutor,
 ) {
   const { api } = yield* sandboxApi(listed);
-  const executor = on ?? (yield* CommandExecutor.CommandExecutor);
+  const executor = yield* CommandExecutor.CommandExecutor;
   const paths = yield* keeperPaths({
     provider: "ns",
     name: "abc123def4567",

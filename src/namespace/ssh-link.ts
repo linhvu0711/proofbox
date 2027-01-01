@@ -455,7 +455,6 @@ export const makeOpenLink = (
                         ...ssh,
                         commandLine,
                       ),
-                    isUp: checkCtl(ctl, target),
                   }).pipe(Scope.extend(scope)),
                 )
               : Option.none();

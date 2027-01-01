@@ -78,7 +78,8 @@ const trueCall = Effect.fn("sshLink.trueCall")(function* (log: string) {
 
 // An `ssh` that answers every ctl probe (`-O`) with exit 0 and runs any
 // other call's remote line with sh on this machine. `own` counts the
-// commands that ran on a session of their own, not on the waiting one.
+// commands that ran on a session of their own, not on the waiting one. Once
+// the file `slow` is in `dir`, no new waiting session gets ready.
 const fakeSshRunning = Effect.fn("sshLink.fakeSshRunning")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* scopedTempDir("proofbox-ssh-");
@@ -87,46 +88,16 @@ const fakeSshRunning = Effect.fn("sshLink.fakeSshRunning")(function* () {
   yield* fs.writeFileString(log, "");
   yield* fs.writeFileString(
     path,
-    `#!/bin/sh\ncase " $* " in *" -O "*) exit 0 ;; *" ProxyCommand=false "*) ;; *) echo own >> "${log}" ;; esac\nfor line; do :; done\nSHELL=/bin/sh exec sh -c "$line"\n`,
+    `#!/bin/sh\ncase " $* " in *" -O "*) exit 0 ;; *" ProxyCommand=false "*) ;; *) echo own >> "${log}" ;; esac\ncase " $* " in *" ProxyCommand=false "*) if [ -e "${dir}/slow" ]; then while read _; do :; done; exit 255; fi ;; esac\nfor line; do :; done\nSHELL=/bin/sh exec sh -c "$line"\n`,
     { mode: 0o755 },
   );
   return {
+    dir,
     path,
     own: Effect.map(
       fs.readFileString(log),
       (text) => text.split("\n").length - 1,
     ),
-  };
-});
-
-// The real executor, but the start of every waiting session after the first
-// is held, its process running, until `release`. `held` ends at that start.
-const holdNextSession = Effect.fn("sshLink.holdNextSession")(function* () {
-  const real = yield* CommandExecutor.CommandExecutor;
-  const held = yield* Deferred.make<void>();
-  const gate = yield* Deferred.make<void>();
-  const starts = yield* Ref.make(0);
-  const executor = CommandExecutor.makeExecutor((command) =>
-    Effect.tap(real.start(command), () =>
-      command._tag === "StandardCommand" &&
-      command.args.includes("ProxyCommand=false")
-        ? Effect.flatMap(
-            Ref.getAndUpdate(starts, (n) => n + 1),
-            (before) =>
-              before === 0
-                ? Effect.void
-                : Effect.zipRight(
-                    Deferred.succeed(held, undefined),
-                    Deferred.await(gate),
-                  ),
-          )
-        : Effect.void,
-    ),
-  );
-  return {
-    executor,
-    held: Deferred.await(held),
-    release: Deferred.succeed(gate, undefined),
   };
 });
 
@@ -319,43 +290,46 @@ end'; cat; echo warn >&2; exit 7`,
     );
   });
 
-  for (const order of [
-    ["one", "two"],
-    ["two", "one"],
-  ]) {
-    it.live(
-      `two commands at once each get their own input and output, ${order[0]} first`,
-      () => {
-        return inRuntime(() =>
-          Effect.gen(function* () {
-            // Given: one waiting session, and no next one until both ran
-            const fake = yield* fakeSshRunning();
-            const next = yield* holdNextSession();
-            const { link } = yield* openKeeperLink(fake, [], next.executor);
-            // When
-            const results = yield* Effect.forEach(
-              order,
-              (word) =>
-                collectEvents(
-                  link.stream(`echo ${word}; cat`, {
-                    stdin: Stream.make(new TextEncoder().encode(`in ${word}`)),
-                  }),
-                ),
-              { concurrency: "unbounded" },
-            ).pipe(Effect.ensuring(next.release));
-            // Then
-            expect({
-              stdout: results.map((result) => result.stdout),
-              own: yield* fake.own,
-            }).toEqual({
-              stdout: order.map((word) => `${word}\nin ${word}`),
-              own: 1,
-            });
-          }),
+  it.live("two commands at once each get their own input and output", () => {
+    return inRuntime(() =>
+      Effect.gen(function* () {
+        // Given: one waiting session, and no next one
+        const fs = yield* FileSystem.FileSystem;
+        const fake = yield* fakeSshRunning();
+        const { link } = yield* openKeeperLink(fake, []);
+        yield* fs.writeFileString(join(fake.dir, "slow"), "");
+        // When: each command gets its input once both run
+        const one = yield* Deferred.make<void>();
+        const two = yield* Deferred.make<void>();
+        const both = Effect.zipRight(Deferred.await(one), Deferred.await(two));
+        const results = yield* Effect.forEach(
+          [
+            ["one", one],
+            ["two", two],
+          ] as const,
+          ([word, runs]) =>
+            collectEvents(
+              link
+                .stream(`echo ${word}; cat`, {
+                  stdin: Stream.unwrap(
+                    Effect.as(
+                      both,
+                      Stream.make(new TextEncoder().encode(`in ${word}`)),
+                    ),
+                  ),
+                })
+                .pipe(Stream.tap(() => Deferred.succeed(runs, undefined))),
+            ),
+          { concurrency: "unbounded" },
         );
-      },
+        // Then
+        expect({
+          stdout: results.map((result) => result.stdout),
+          own: yield* fake.own,
+        }).toEqual({ stdout: ["one\nin one", "two\nin two"], own: 1 });
+      }),
     );
-  }
+  });
 
   for (const [name, ride, user] of [
     [
@@ -578,11 +552,12 @@ describe("Keeper link reopen", () => {
   });
 
   // `cut`: the command's own ssh exits 255 while the master answers, as a
-  // mux client does when its master dies. `drop`: the master dies once the
-  // waiting session has the command, and no start mark comes back.
+  // mux client does when its master dies. `lost`: the waiting session's ssh
+  // does so before a start mark comes back, which does not prove that the
+  // command never ran.
   for (const [when, steer, plainCalls] of [
     ["after it started", "cut", 1],
-    ["before its start was seen", "drop", 0],
+    ["before its start was seen", "lost", 0],
   ] as const) {
     it.live(
       `a Keeper link command cut off mid-way fails as a dropped link, ${when}`,
@@ -615,50 +590,62 @@ describe("Keeper link reopen", () => {
     );
   }
 
-  // `lost`: the waiting session ends once it has read the command. `deaf`:
-  // it takes no input any more, and ends after the command was sent.
-  for (const steer of ["lost", "deaf"] as const) {
-    it.live(
-      `a command its waiting session never started runs once, with its input, ${steer}`,
-      () => {
-        return inSandbox(() =>
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            const { dir, fake } = yield* tempSshMaster();
-            // Given
-            const go = join(dir, "go");
-            yield* Command.exitCode(Command.make("mkfifo", go));
-            yield* fs.writeFileString(join(dir, steer), "");
-            const { link } = yield* openKeeperLink(fake, here);
-            if (steer === "deaf") {
-              yield* untilFile(
-                join(dir, "deaf.log"),
-                (text) => text !== undefined,
-              );
-            }
-            // When
-            const command = yield* Effect.fork(
-              collectEvents(
-                link.stream("true", {
-                  stdin: Stream.make(new TextEncoder().encode("in")),
-                }),
-              ),
-            );
-            if (steer === "deaf") {
-              yield* fs.writeFileString(go, "go\n");
-            }
-            const { stdout } = yield* Fiber.join(command);
-            // Then
-            expect({
-              stdout,
-              plainCalls: yield* fake.plainCalls,
-              input: yield* fs.readFileString(join(dir, "stdin")),
-            }).toEqual({ stdout: "ok\n", plainCalls: 1, input: "in" });
-          }),
-        );
-      },
+  it.live("a command does not wait for a session that is not ready", () => {
+    return inSandbox(() =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { dir, fake } = yield* tempSshMaster();
+        // Given: a command took the waiting session, and the next one never
+        // gets ready
+        const { link } = yield* openKeeperLink(fake, here);
+        yield* fs.writeFileString(join(dir, "slow"), "");
+        yield* link.run("true");
+        yield* fake.untilSessions(2);
+        // When
+        const { stdout } = yield* link.run("true");
+        // Then
+        expect({ stdout, plainCalls: yield* fake.plainCalls }).toEqual({
+          stdout: "ok\n",
+          plainCalls: 2,
+        });
+      }),
     );
-  }
+  });
+
+  it.live(
+    "a command its waiting session never started runs once, with its input",
+    () => {
+      return inSandbox(() =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { dir, fake } = yield* tempSshMaster();
+          // Given: a waiting session that takes no input any more
+          const go = join(dir, "go");
+          yield* Command.exitCode(Command.make("mkfifo", go));
+          yield* fs.writeFileString(join(dir, "deaf"), "");
+          const { link } = yield* openKeeperLink(fake, here);
+          // When: its shell ends once the command has taken it, which opens
+          // the next one
+          const command = yield* Effect.fork(
+            collectEvents(
+              link.stream("true", {
+                stdin: Stream.make(new TextEncoder().encode("in")),
+              }),
+            ),
+          );
+          yield* fake.untilSessions(2);
+          yield* fs.writeFileString(go, "go\n");
+          const { stdout } = yield* Fiber.join(command);
+          // Then
+          expect({
+            stdout,
+            plainCalls: yield* fake.plainCalls,
+            input: yield* fs.readFileString(join(dir, "stdin")),
+          }).toEqual({ stdout: "ok\n", plainCalls: 1, input: "in" });
+        }),
+      );
+    },
+  );
 
   // Each row gives the ssh processes of sessions its step should have
   // ended that still run.
@@ -668,15 +655,13 @@ describe("Keeper link reopen", () => {
     );
     return stdout.split("\n").filter((pid) => pid !== "");
   });
-  const openScoped = Effect.fn("sshLink.openScoped")(function* (
-    executor?: CommandExecutor.CommandExecutor,
-  ) {
+  const openScoped = Effect.fn("sshLink.openScoped")(function* () {
     const { dir, fake } = yield* tempSshMaster();
     const scope = yield* Scope.make();
-    const { link } = yield* openKeeperLink(fake, here, executor).pipe(
+    const { link } = yield* openKeeperLink(fake, here).pipe(
       Scope.extend(scope),
     );
-    return { dir, link, close: Scope.close(scope, Exit.void) };
+    return { dir, fake, link, close: Scope.close(scope, Exit.void) };
   });
   const leftBy = {
     "a reopened link": Effect.gen(function* () {
@@ -696,15 +681,13 @@ describe("Keeper link reopen", () => {
       return { before, left: yield* sessions(dir) };
     }),
     "a link closed while its next session opens": Effect.gen(function* () {
-      const next = yield* holdNextSession();
-      const { dir, link, close } = yield* openScoped(next.executor);
+      const fs = yield* FileSystem.FileSystem;
+      const { dir, fake, link, close } = yield* openScoped();
+      yield* fs.writeFileString(join(dir, "slow"), "");
       yield* link.run("true");
-      yield* next.held;
+      yield* fake.untilSessions(2);
       const before = yield* sessions(dir);
-      const closing = yield* Effect.fork(close);
-      yield* Effect.yieldNow();
-      yield* next.release;
-      yield* Fiber.join(closing);
+      yield* close;
       return { before, left: yield* sessions(dir) };
     }),
     "a command its Caller left": Effect.gen(function* () {
