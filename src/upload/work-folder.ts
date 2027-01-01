@@ -1,21 +1,24 @@
 import { dirname, join, resolve } from "node:path";
 import { CommandExecutor } from "@effect/platform";
-import { Duration, Effect, Schema, Stream } from "effect";
-import {
-  causeText,
-  ProviderError,
-  UploadFailedError,
-  type WorkFileGrewError,
-  WorkFolderTooBigError,
-} from "../errors.ts";
+import { Duration, Effect, Option, Schema, Stream } from "effect";
+import { collectEvents } from "../command-events.ts";
+import { causeText, ProviderError, WorkFolderTooBigError } from "../errors.ts";
 import { withFileLock } from "../file-lock.ts";
 import type { HeldSandbox } from "../held-sandbox.ts";
+import { type HostId, hostFiles } from "../host-files.ts";
 import { KeeperClient } from "../keeper/keeper-client.ts";
 import { runtimeDir } from "../keeper/paths.ts";
 import { Progress } from "../progress.ts";
 import { fileStem } from "../sandbox-id.ts";
-import { diffHashList, HashList, toHashList } from "./hash-list.ts";
+import {
+  diffHashList,
+  type HashDiff,
+  HashList,
+  toHashList,
+} from "./hash-list.ts";
+import { dropListCopy, readListCopy, saveListCopy } from "./list-copy.ts";
 import { packFiles } from "./pack.ts";
+import { unpackInSandbox } from "./unpack.ts";
 import { listWorkFiles, type WorkFile } from "./work-files.ts";
 
 // A Work folder read once: its files, checked against the size limit.
@@ -37,9 +40,8 @@ export const readWorkFolder = Effect.fn("workFolder.readWorkFolder")(function* (
   return { folder, files, limit: maxSize };
 });
 
-// A saved list lives in the Sandbox; check paths before they reach rm
-// and tar so a tampered one cannot point the sync outside the Work
-// folder.
+// Check the paths a saved list gives before they reach rm and tar, so a
+// tampered one cannot point the sync outside the Work folder.
 const pathOutsideWork = (path: string) =>
   path === "" ||
   path.startsWith("/") ||
@@ -68,48 +70,121 @@ const withUploadLock = Effect.fn("workFolder.withUploadLock")(function* <
   })(effect);
 });
 
-const runInSandbox = Effect.fn("workFolder.runInSandbox")(function* (
-  keeper: KeeperClient,
-  rawId: string,
-  argv: ReadonlyArray<string>,
-  stdin?: Stream.Stream<
-    Uint8Array,
-    ProviderError | UploadFailedError | WorkFileGrewError
-  >,
+// The list the Sandbox keeps of what it was last sent. A missing list, or
+// one that does not decode, is no list: both resend every file. A Keeper or
+// Provider failure fails the upload.
+const readSandboxList = Effect.fn("workFolder.readSandboxList")(function* (
+  held: HeldSandbox,
 ) {
-  const events = yield* keeper.exec(
-    rawId,
-    argv,
-    stdin === undefined ? undefined : { stdin },
+  const keeper = yield* KeeperClient;
+  const { exitCode, stdout } = yield* collectEvents(
+    yield* keeper.exec(held.id, ["cat", held.files.hashList]),
   );
-  const out: Array<Uint8Array> = [];
-  let code = 0;
-  yield* events.pipe(
-    Stream.runForEach((event) => {
-      switch (event._tag) {
-        case "Stdout":
-          return Effect.sync(() => {
-            out.push(event.bytes);
-          });
-        case "Stderr":
-          return Effect.void;
-        case "Exit":
-          return Effect.sync(() => {
-            code = event.code;
-          });
-      }
-    }),
+  return exitCode === 0
+    ? Option.getOrUndefined(
+        Schema.decodeUnknownOption(Schema.parseJson(HashList))(stdout),
+      )
+    : undefined;
+});
+
+const ancestorsOf = (paths: ReadonlyArray<string>) => {
+  const ancestors = new Set<string>();
+  for (const path of paths) {
+    for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) {
+      ancestors.add(dir);
+    }
+  }
+  return [...ancestors];
+};
+
+// Sends the changes, and gives what went: a symlink the Sandbox had in
+// place of a folder took every uploaded file under it, so those go again.
+const sendChanges = Effect.fn("workFolder.sendChanges")(function* (
+  held: HeldSandbox,
+  work: WorkFolder,
+  diff: HashDiff,
+  list: string,
+) {
+  const executor = yield* CommandExecutor.CommandExecutor;
+  const unpack = (
+    send: ReadonlyArray<string>,
+    ancestors: ReadonlyArray<string>,
+  ) =>
+    unpackInSandbox(held, {
+      ancestors,
+      remove: diff.remove,
+      list,
+      archive:
+        send.length === 0
+          ? undefined
+          : packFiles(work.folder, held.id, send, work.limit).pipe(
+              Stream.provideService(CommandExecutor.CommandExecutor, executor),
+            ),
+    });
+  const dropped = yield* unpack(
+    diff.send,
+    ancestorsOf([...diff.send, ...diff.remove]),
   );
-  if (code !== 0) {
-    return yield* new UploadFailedError({
-      id: rawId,
-      command: argv[0] ?? "",
-      code,
+  if (dropped.length === 0) {
+    return diff;
+  }
+  // Unchanged files are not in the send list, so add the Caller's own files
+  // below each link. A tracked link that gets dropped is sent anyway, since
+  // a kind change puts it in the send list.
+  const send = new Set(diff.send);
+  for (const { path } of work.files) {
+    if (dropped.some((dir) => path.startsWith(`${dir}/`))) {
+      send.add(path);
+    }
+  }
+  const resend = [...send].sort();
+  yield* unpack(resend, []);
+  return { send: resend, remove: diff.remove };
+});
+
+// Compares the Work folder with the list of what was last sent and sends
+// the changes. The list is this machine's copy; with none, the Sandbox's.
+const syncWorkFolder = Effect.fn("workFolder.syncWorkFolder")(function* (
+  held: HeldSandbox,
+  work: WorkFolder,
+  id: HostId,
+) {
+  const copy = yield* readListCopy(id);
+  const old = copy ?? (yield* readSandboxList(held));
+  const diff = diffHashList(old, work.files);
+  if ([...diff.send, ...diff.remove].some((path) => pathOutsideWork(path))) {
+    const where =
+      copy === undefined
+        ? `${held.files.hashList} in the Sandbox`
+        : `${(yield* hostFiles(id)).hashList} on this machine`;
+    return yield* new ProviderError({
+      provider: held.provider.name,
+      reason: `a Work file path is absolute or escapes the Work folder; delete ${where} to reset`,
     });
   }
-  return Buffer.concat([...out].map((chunk) => Buffer.from(chunk))).toString(
-    "utf8",
+  const same = diff.send.length === 0 && diff.remove.length === 0;
+  if (copy !== undefined && same) {
+    return diff;
+  }
+  const list = yield* Schema.encode(Schema.parseJson(HashList))(
+    toHashList(work.files),
+  ).pipe(
+    Effect.mapError(
+      (error) =>
+        new ProviderError({
+          provider: held.provider.name,
+          reason: causeText(error),
+        }),
+    ),
   );
+  if (old !== undefined && same) {
+    yield* saveListCopy(id, list);
+    return diff;
+  }
+  yield* dropListCopy(id);
+  const sent = yield* sendChanges(held, work, diff, list);
+  yield* saveListCopy(id, list);
+  return sent;
 });
 
 export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
@@ -117,135 +192,14 @@ export const sendWorkFolder = Effect.fn("workFolder.sendWorkFolder")(function* (
   work: WorkFolder,
 ) {
   const progress = yield* Progress;
-  const keeper = yield* KeeperClient;
-  const listPath = held.files.hashList;
+  const id = {
+    prefix: held.provider.idPrefix,
+    region: held.info.region,
+    name: held.info.name,
+  };
   const diff = yield* progress.step(
     "uploading Work folder",
-    withUploadLock(
-      held.provider.idPrefix,
-      fileStem({ name: held.info.name, region: held.info.region }),
-      Effect.gen(function* () {
-        const old = yield* runInSandbox(keeper, held.id, [
-          "cat",
-          listPath,
-        ]).pipe(
-          Effect.flatMap((raw) =>
-            Schema.decodeUnknown(Schema.parseJson(HashList))(raw),
-          ),
-          // `cat` exits non-zero on a missing list, and a list that does
-          // not decode is no list: both resend every file. A Keeper or
-          // Provider failure fails the upload.
-          Effect.catchTag("UploadFailedError", "ParseError", () =>
-            Effect.succeed(undefined),
-          ),
-        );
-        let diff = diffHashList(old, work.files);
-        if (
-          [...diff.send, ...diff.remove].some((path) => pathOutsideWork(path))
-        ) {
-          return yield* new ProviderError({
-            provider: held.provider.name,
-            reason:
-              "a Work file path is absolute or escapes the Work folder; delete the hash list in the state dir to reset",
-          });
-        }
-        if (diff.send.length !== 0 || diff.remove.length !== 0) {
-          yield* runInSandbox(keeper, held.id, ["rm", "-f", listPath]);
-        }
-        // A symlinked ancestor carries a remove or an extract outside the
-        // Work folder; drop any the Sandbox holds before touching paths
-        // under them. A tracked link that gets dropped is resent anyway,
-        // since a kind change puts it in the send list.
-        const ancestors = new Set<string>();
-        for (const path of [...diff.send, ...diff.remove]) {
-          for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) {
-            ancestors.add(dir);
-          }
-        }
-        if (ancestors.size !== 0) {
-          const cleared = yield* runInSandbox(
-            keeper,
-            held.id,
-            [
-              "xargs",
-              "-0",
-              "-I{}",
-              "sh",
-              "-c",
-              '[ -L "$1" ] && { printf "%s\\0" "$1"; rm -f -- "$1"; } || :',
-              "sh",
-              "{}",
-            ],
-            Stream.make(new TextEncoder().encode([...ancestors].join("\0"))),
-          );
-          // A cleared dir took every uploaded file under it; siblings
-          // that did not change are not in the send list, so add the
-          // Caller's own files below each cleared path.
-          if (cleared !== "") {
-            const dropped = cleared.split("\0").filter((dir) => dir !== "");
-            const send = new Set(diff.send);
-            for (const file of work.files) {
-              if (
-                !send.has(file.path) &&
-                dropped.some((dir) => file.path.startsWith(`${dir}/`))
-              ) {
-                send.add(file.path);
-              }
-            }
-            diff = { send: [...send].sort(), remove: diff.remove };
-          }
-        }
-        // Removal runs before extraction: a path that changed kind (a
-        // folder that became a file, or the reverse) blocks tar, and the
-        // old entry must be gone first. -rf also clears folder members of
-        // removed paths that the Caller never listed.
-        if (diff.remove.length !== 0) {
-          yield* runInSandbox(
-            keeper,
-            held.id,
-            ["xargs", "-0", "rm", "-rf", "--"],
-            Stream.make(new TextEncoder().encode(diff.remove.join("\0"))),
-          );
-        }
-        if (diff.send.length !== 0) {
-          const executor = yield* CommandExecutor.CommandExecutor;
-          yield* runInSandbox(
-            keeper,
-            held.id,
-            ["tar", "-x", "-f", "-"],
-            packFiles(work.folder, held.id, diff.send, work.limit).pipe(
-              Stream.provideService(CommandExecutor.CommandExecutor, executor),
-            ),
-          );
-        }
-        if (
-          diff.send.length !== 0 ||
-          diff.remove.length !== 0 ||
-          old === undefined
-        ) {
-          const list = new TextEncoder().encode(
-            yield* Schema.encode(Schema.parseJson(HashList))(
-              toHashList(work.files),
-            ).pipe(
-              Effect.mapError(
-                (error) =>
-                  new ProviderError({
-                    provider: held.provider.name,
-                    reason: causeText(error),
-                  }),
-              ),
-            ),
-          );
-          yield* runInSandbox(
-            keeper,
-            held.id,
-            ["sh", "-c", 'cat > "$1.tmp" && mv "$1.tmp" "$1"', "sh", listPath],
-            Stream.make(list),
-          );
-        }
-        return diff;
-      }),
-    ),
+    withUploadLock(id.prefix, fileStem(id), syncWorkFolder(held, work, id)),
   );
   yield* progress.note(
     `sent ${diff.send.length} ${diff.send.length === 1 ? "file" : "files"}, removed ${diff.remove.length} ${diff.remove.length === 1 ? "file" : "files"}`,

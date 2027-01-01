@@ -1,22 +1,37 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanupEnvs, makeEnv, makeSandbox, runCli } from "./support/cli.ts";
+import {
+  cleanupEnvs,
+  makeEnv,
+  makeGitFolder,
+  makeSandbox,
+  runCli,
+} from "./support/cli.ts";
 
 describe("delete", () => {
   afterEach(cleanupEnvs);
 
-  it("delete removes the Sandbox folder", async () => {
-    // Given
+  it("delete removes the Sandbox folder and this machine's copy of the hash list", async () => {
+    // Given: a Sandbox made with a Work folder, so the copy is there
     const env = makeEnv();
-    const id = await makeSandbox(env, "fake");
+    const id = await makeSandbox(env, "fake", [
+      "--work",
+      makeGitFolder({ committed: { "a.txt": "a\n" } }),
+    ]);
+    const name = id.slice("fake:".length);
+    const copy = join(env.runtime, `fake-${name}.work-hashes.json`);
+    expect(existsSync(copy)).toBe(true);
     // When
     const result = await runCli(env, ["delete", id]);
     // Then
     expect(result.stderr).toBe(`Deleted ${id}\n`);
     expect(result.stdout).toBe("");
     expect(result.exitCode).toBe(0);
-    expect(existsSync(join(env.root, id.slice("fake:".length)))).toBe(false);
+    expect({
+      folder: existsSync(join(env.root, name)),
+      copy: existsSync(copy),
+    }).toEqual({ folder: false, copy: false });
   });
 
   it("delete removes an Unfinished Sandbox", async () => {

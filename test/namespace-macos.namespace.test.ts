@@ -286,14 +286,14 @@ describe("Namespace macOS Provider", () => {
     expect(found.stdout).toBe("0\n");
   });
 
-  it("create shows keeping the screen awake before the test screenshot", () => {
+  it("create shows preparing the Mac before the test screenshot", () => {
     // Given: the create result from beforeAll
     // When
     const stderr = created.result.stderr;
     // Then
-    const awake = stderr.indexOf("proofbox: keeping the screen awake\n");
-    expect(awake).toBeGreaterThanOrEqual(0);
-    expect(awake).toBeLessThan(
+    const preparing = stderr.indexOf("proofbox: preparing the Mac\n");
+    expect(preparing).toBeGreaterThanOrEqual(0);
+    expect(preparing).toBeLessThan(
       stderr.indexOf("proofbox: taking a test screenshot and capture\n"),
     );
   });

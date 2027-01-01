@@ -19,9 +19,11 @@ export interface HostFiles {
   readonly deadline: string;
   // The OS of a host made by a Provider with more than one OS.
   readonly os: string;
+  // The copy of the Work folder's hash list, as last sent from here.
+  readonly hashList: string;
 }
 
-type HostId = {
+export type HostId = {
   readonly prefix: string;
   readonly region: string | undefined;
   readonly name: string;
@@ -41,6 +43,7 @@ export const hostFiles = Effect.fn("hostFiles.hostFiles")(function* (
     maxLife: join(dir, `${stem}.max-life`),
     deadline: join(dir, `${stem}.deadline`),
     os: join(dir, `${stem}.os`),
+    hashList: join(dir, `${stem}.work-hashes.json`),
   } satisfies HostFiles;
 });
 
@@ -108,6 +111,7 @@ export const removeHostFiles = Effect.fn("hostFiles.removeHostFiles")(
         files.maxLife,
         files.deadline,
         files.os,
+        files.hashList,
         files.control,
         (yield* keeperPathsOf(id)).socket,
         link.key,

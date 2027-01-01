@@ -18,6 +18,7 @@ import {
   runRecording,
   saveBlockedScreen,
 } from "../recording-helper.ts";
+import { Style } from "../style.ts";
 
 // The Act calls `record stop` makes, from the stop to the build, change
 // something, so they are never tried again (ADR 0019). Its Download
@@ -27,6 +28,10 @@ const STOP_LIMIT: HelperLimit = {
   name: "record stop",
   extra: Duration.zero,
 };
+
+// Each download is an ssh session of its own, and sshd takes ten on one
+// connection (its MaxSessions); this leaves room for other commands.
+const DOWNLOADS_AT_ONCE = 6;
 
 const StoppedRecording = Schema.Struct({
   dir: Schema.String,
@@ -146,7 +151,7 @@ export const stopRecording = Effect.fn("record.stopRecording")(
       ...STOP_LIMIT,
       extra: Duration.seconds(info.stop - info.start),
     };
-    const buildProof = Effect.gen(function* () {
+    const check = Effect.gen(function* () {
       const probed = yield* runRecording(
         options.id,
         { _tag: "Probe", dir: info.dir },
@@ -162,17 +167,25 @@ export const stopRecording = Effect.fn("record.stopRecording")(
               { _tag: "Probe", dir: info.dir, still },
               { outcome: "no Proof video was made", limit: buildLimit },
             );
-      const actionLog = yield* runRecording(
-        options.id,
-        { _tag: "Fetch", path: ACTION_LOG_PATHS[stopped.os] },
-        {
-          outcome: "no Proof video was made",
-          limit: { _tag: "Download", name: "Action log" },
-        },
+      return { probe, shortCheck: again?.stdout.toString("utf8") };
+    });
+    const buildProof = Effect.gen(function* () {
+      const [checked, actionLog] = yield* Effect.all(
+        [
+          check,
+          runRecording(
+            options.id,
+            { _tag: "Fetch", path: ACTION_LOG_PATHS[stopped.os] },
+            {
+              outcome: "no Proof video was made",
+              limit: { _tag: "Download", name: "Action log" },
+            },
+          ),
+        ],
+        { concurrency: "unbounded" },
       );
       const edit = yield* editProof({
-        probe,
-        shortCheck: again?.stdout.toString("utf8"),
+        ...checked,
         actionLog: actionLog.stdout.toString("utf8"),
         recording: info,
         os: stopped.os,
@@ -208,31 +221,43 @@ export const stopRecording = Effect.fn("record.stopRecording")(
       outcome: "no Proof video was made",
       name: "Proof video",
     });
-    const screenshots: Array<{
-      readonly step: number;
-      readonly label?: string;
-      readonly path: string;
-    }> = [];
-    for (let k = 1; k <= info.steps; k++) {
-      const path = `${base}-${k}.png`;
-      yield* fetchRecording(
-        options.id,
-        posix.join(info.dir, `shot-${k}.png`),
-        path,
-        { outcome: "no Proof video was made", name: "Proof screenshot" },
-      );
-      // Only the JSON holds the labels, so a plain path for a program reads
-      // none.
-      screenshots.push(
-        options.json === true
-          ? {
-              step: k,
-              label: yield* readStepLabel(options.id, info.dir, k),
-              path,
-            }
-          : { step: k, path },
-      );
-    }
+    // The JSON needs each label. A person's output goes on without one that
+    // cannot be read, and a plain path for a program reads none.
+    const style = yield* Style;
+    const labelOf = (step: number) => {
+      const label = readStepLabel(options.id, info.dir, step);
+      return options.json === true
+        ? label
+        : style.look
+          ? Effect.map(Effect.option(label), Option.getOrUndefined)
+          : Effect.succeed(undefined);
+    };
+    const downloads = yield* Effect.makeSemaphore(DOWNLOADS_AT_ONCE);
+    const screenshots = yield* Effect.forEach(
+      Array.from({ length: info.steps }, (_, index) => index + 1),
+      (step) => {
+        const path = `${base}-${step}.png`;
+        return Effect.all(
+          {
+            step: Effect.succeed(step),
+            label: downloads.withPermits(1)(labelOf(step)),
+            path: downloads.withPermits(1)(
+              fetchRecording(
+                options.id,
+                posix.join(info.dir, `shot-${step}.png`),
+                path,
+                {
+                  outcome: "no Proof video was made",
+                  name: "Proof screenshot",
+                },
+              ).pipe(Effect.as(path)),
+            ),
+          },
+          { concurrency: "unbounded" },
+        );
+      },
+      { concurrency: "unbounded" },
+    );
     const output = yield* CliOutput;
     if (options.json === true) {
       yield* output.out(`${JSON.stringify({ video: out, screenshots })}\n`);
@@ -243,20 +268,11 @@ export const stopRecording = Effect.fn("record.stopRecording")(
     yield* progress.hint(
       `Proof video ${out}, ${formatMb(bytes)} MB of the ${formatMb(limit)} MB Size limit`,
     );
-    // The files are saved by now; a label that cannot be read only leaves
-    // its line without one.
-    for (const shot of screenshots) {
+    for (const { step, label, path } of screenshots) {
       yield* progress.hint(
-        readStepLabel(options.id, info.dir, shot.step).pipe(
-          Effect.option,
-          Effect.map((label) =>
-            Option.match(label, {
-              onNone: () => `Proof screenshot ${shot.path}, Step ${shot.step}`,
-              onSome: (text) =>
-                `Proof screenshot ${shot.path}, Step ${shot.step} "${text}"`,
-            }),
-          ),
-        ),
+        label === undefined
+          ? `Proof screenshot ${path}, Step ${step}`
+          : `Proof screenshot ${path}, Step ${step} "${label}"`,
       );
     }
   },

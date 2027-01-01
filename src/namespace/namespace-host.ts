@@ -101,6 +101,15 @@ export interface MakeRequest {
   readonly ref: SandboxRef;
   readonly size: Size;
   readonly maxLifeAt: Date;
+  // Runs `parts` at the same time under one Progress line, `label`. The
+  // prepare limit names each part that still runs when it runs out.
+  readonly together: <E>(
+    label: string,
+    parts: ReadonlyArray<{
+      readonly label: string;
+      readonly run: Effect.Effect<void, E>;
+    }>,
+  ) => Effect.Effect<void, E>;
 }
 
 // A host fails only with what create may fail with.
