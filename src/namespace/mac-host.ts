@@ -68,6 +68,7 @@ interface MacRequest {
   readonly idle: Duration.Duration;
   readonly maxLifeAt: Date;
   readonly size: Size;
+  readonly together: MakeRequest["together"];
 }
 
 const makeMacFolders = Effect.fn("macHost.makeMacFolders")((link: Link) =>
@@ -493,7 +494,14 @@ const checkAppleEvents = Effect.fn("macHost.checkAppleEvents")(function* (
   }
 });
 
-// Everything a Mac needs before user code arrives, in order.
+type PrepareError = Effect.Effect.Error<
+  | ReturnType<typeof installTools>
+  | ReturnType<typeof dropToken>
+  | ReturnType<typeof makeSecretsDisk>
+>;
+
+// Everything a Mac needs before user code arrives. The steps that do not
+// need each other run together; the screen tests need them all.
 const prepareMac = Effect.fn("macHost.prepareMac")(function* (
   link: Link,
   req: MacRequest,
@@ -502,33 +510,36 @@ const prepareMac = Effect.fn("macHost.prepareMac")(function* (
   const progress = yield* Progress;
   const createdAt = new Date(yield* Clock.currentTimeMillis);
   yield* makeMacFolders(link);
-  yield* progress.step(
-    "installing the Tool bundle",
-    installTools(link, req.ref, fs),
-  );
-  yield* progress.step(
-    "checking the Namespace token is out of reach",
-    dropToken(link, req.ref),
-  );
-  yield* progress.step(
-    "setting up screen access",
-    grantPrivacy(link).pipe(
-      Effect.zipRight(clearChromeQuarantine(link, req.ref)),
-      Effect.zipRight(watchMemory(link)),
-    ),
-  );
-  yield* progress.step(
-    "making the Secrets RAM disk",
-    makeSecretsDisk(link, req.ref),
-  );
-  yield* progress.step(
-    "checking the login password",
-    checkLoginPassword(link, req.ref),
-  );
-  yield* progress.step(
-    "keeping the screen awake",
-    keepScreenAwake(link, req.ref),
-  );
+  yield* req.together<PrepareError>("preparing the Mac", [
+    {
+      // The install needs the workload token, so the token goes after it.
+      label: "installing the Tool bundle and checking the Namespace token",
+      run: Effect.zipRight(
+        installTools(link, req.ref, fs),
+        dropToken(link, req.ref),
+      ),
+    },
+    {
+      label: "setting up screen access",
+      run: grantPrivacy(link).pipe(
+        Effect.zipRight(clearChromeQuarantine(link, req.ref)),
+        Effect.zipRight(watchMemory(link)),
+        Effect.asVoid,
+      ),
+    },
+    {
+      label: "making the Secrets RAM disk",
+      run: makeSecretsDisk(link, req.ref),
+    },
+    {
+      label: "checking the login password",
+      run: checkLoginPassword(link, req.ref),
+    },
+    {
+      label: "keeping the screen awake",
+      run: keepScreenAwake(link, req.ref),
+    },
+  ]);
   yield* progress.step(
     "taking a test screenshot and capture",
     checkScreen(link, req.ref, fs).pipe(
@@ -658,6 +669,7 @@ export const makeMacHost = (deps: {
       idle: made.req.idle,
       maxLifeAt: made.maxLifeAt,
       size: made.size,
+      together: made.together,
     }).pipe(Effect.provideService(FileSystem.FileSystem, deps.fs));
   });
 

@@ -7,8 +7,10 @@ import {
   ConfigProvider,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
+  Queue,
   Redacted,
   Ref,
   Stream,
@@ -715,14 +717,16 @@ describe("Namespace macOS Provider", () => {
     }).pipe(withRuntime()),
   );
 
-  it.scoped("macOS create prints checking the login password", () =>
+  it.scoped("macOS create shows its setup as one line, preparing the Mac", () =>
     Effect.gen(function* () {
       // When
       yield* createdMac().pipe(Effect.provide(Progress.Default));
       // Then
       const output = yield* CapturedOutput;
       const err = Chunk.join(yield* Ref.get(output.err), "");
-      expect(err).toContain("proofbox: checking the login password\n");
+      expect(err).toContain(
+        "proofbox: starting sshd\nproofbox: preparing the Mac\nproofbox: taking a test screenshot and capture\n",
+      );
     }).pipe(withRuntime()),
   );
 
@@ -1114,7 +1118,7 @@ describe("Namespace macOS Provider", () => {
   );
 
   it.scoped(
-    "a failed Apple Events grant fails create at setting up screen access",
+    "a failed Apple Events grant fails create at preparing the Mac",
     () =>
       Effect.gen(function* () {
         // When
@@ -1131,7 +1135,7 @@ describe("Namespace macOS Provider", () => {
         const output = yield* CapturedOutput;
         const err = Chunk.join(yield* Ref.get(output.err), "");
         expect(err).toBe(
-          "proofbox: starting sshd\nproofbox: installing the Tool bundle\nproofbox: checking the Namespace token is out of reach\nproofbox: setting up screen access\n",
+          "proofbox: starting sshd\nproofbox: preparing the Mac\n",
         );
         expect(failed.calls).toContain("destroy us abc123def4567");
       }).pipe(withRuntime()),
@@ -1161,6 +1165,47 @@ describe("Namespace macOS Provider", () => {
           "960",
         );
       }).pipe(withRuntime()),
+  );
+
+  it.scoped("a prep limit that runs out names each part still running", () =>
+    Effect.gen(function* () {
+      // Given: a RAM disk and a login check that never end
+      const atLastLine = yield* Queue.unbounded<string>();
+      const stuckLines = ["hdiutil attach", "dscl . -authonly"];
+      const lastLines = ["169.254.169.42", "log stream", "pmset -a"];
+      const creating = yield* Effect.fork(
+        failedMacCreate({
+          during: (line) =>
+            [...stuckLines, ...lastLines].some((part) => line.includes(part))
+              ? Queue.offer(atLastLine, line).pipe(
+                  Effect.zipRight(
+                    stuckLines.some((part) => line.includes(part))
+                      ? Effect.never
+                      : Effect.void,
+                  ),
+                )
+              : Effect.void,
+        }).pipe(
+          Effect.withConfigProvider(
+            ConfigProvider.fromMap(
+              new Map([
+                ["PROOFBOX_RUNTIME_DIR", yield* runtimeDir],
+                ["PROOFBOX_NS_PREPARE_TIMEOUT", "1s"],
+              ]),
+            ),
+          ),
+        ),
+      );
+      yield* Queue.takeN(atLastLine, stuckLines.length + lastLines.length);
+      // When
+      yield* TestClock.adjust(Duration.seconds(1));
+      // Then
+      const failed = yield* Fiber.join(creating);
+      expect(failed.message).toBe(
+        "Namespace did not prepare the host in 1s (stuck at: making the Secrets RAM disk, checking the login password); deleted the host. Try again",
+      );
+      expect(failed.calls).toContain("destroy us abc123def4567");
+    }).pipe(withRuntime()),
   );
 
   it.scoped("the host kill count skips idle-daemon kills", () =>

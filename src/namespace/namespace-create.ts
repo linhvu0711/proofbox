@@ -35,7 +35,12 @@ import { shellJoin } from "../shell.ts";
 import { formatSize, type Size } from "../size.ts";
 import type { HostLife } from "./host-life.ts";
 import type { NamespaceApi } from "./namespace-api.ts";
-import { fail, type NamespaceHost, sandboxId } from "./namespace-host.ts";
+import {
+  fail,
+  type MakeRequest,
+  type NamespaceHost,
+  sandboxId,
+} from "./namespace-host.ts";
 import { DEFAULT_REGION, KNOWN_REGIONS } from "./regions.ts";
 import type { Link, OpenLink } from "./ssh-link.ts";
 
@@ -425,16 +430,43 @@ export const makeNamespaceCreate = (deps: {
     const { ref, files, maxLifeAt } = stored;
     const region = ref.region ?? "";
     const progress = yield* Progress;
-    // The step host prep is in, for the timeout message: Progress keeps
-    // the running label only when the output is live.
-    const stuckAt = yield* Ref.make("opening the link to the host");
+    // The step host prep is in, or the parts of it that still run, for the
+    // timeout message: Progress keeps the running label only when the output
+    // is live.
+    const stuckAt = yield* Ref.make<ReadonlyArray<string>>([
+      "opening the link to the host",
+    ]);
     const tracked = new Progress({
       ...progress,
       step: (label, effect) =>
-        Ref.set(stuckAt, label).pipe(
+        Ref.set(stuckAt, [label]).pipe(
           Effect.zipRight(progress.step(label, effect)),
         ),
     });
+    const together: MakeRequest["together"] = (label, parts) =>
+      Ref.set(
+        stuckAt,
+        parts.map((part) => part.label),
+      ).pipe(
+        Effect.zipRight(
+          progress.step(
+            label,
+            Effect.forEach(
+              parts,
+              (part) =>
+                // Only a part that is done leaves the list: the limit
+                // interrupts the others before it reads it.
+                Effect.zipLeft(
+                  part.run,
+                  Ref.update(stuckAt, (all) =>
+                    all.filter((running) => running !== part.label),
+                  ),
+                ),
+              { concurrency: "unbounded", discard: true },
+            ),
+          ),
+        ),
+      );
     // The extend loop lives in this scope, so it stops when the limit
     // runs out, before the host is deleted.
     const prepared = yield* restore(
@@ -474,6 +506,7 @@ export const makeNamespaceCreate = (deps: {
                     ref,
                     size,
                     maxLifeAt,
+                    together,
                   });
                 }).pipe(Effect.provideService(Progress, tracked)),
               ),
@@ -486,7 +519,7 @@ export const makeNamespaceCreate = (deps: {
     if (Option.isSome(prepared)) {
       return prepared.value;
     }
-    const label = yield* Ref.get(stuckAt);
+    const label = (yield* Ref.get(stuckAt)).join(", ");
     const deleted = yield* restore(
       api.destroy(region, ref.name).pipe(
         Effect.catchTag("SandboxGoneError", () => Effect.void),
