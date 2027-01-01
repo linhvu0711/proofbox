@@ -3,6 +3,7 @@ import { CliOutput } from "../cli-output.ts";
 import { KeeperClient } from "../keeper/keeper-client.ts";
 import { Providers } from "../provider.ts";
 import { formatSandboxId, resolveSandboxId } from "../sandbox-id.ts";
+import { dropListCopy } from "../upload/list-copy.ts";
 
 export const deleteSandbox = Effect.fn("delete.deleteSandbox")(function* (
   rawId: string,
@@ -14,6 +15,7 @@ export const deleteSandbox = Effect.fn("delete.deleteSandbox")(function* (
   const result = yield* provider.delete(parsed);
   const keeper = yield* KeeperClient;
   yield* keeper.stop(rawId);
+  yield* dropListCopy(parsed);
   const id = formatSandboxId({
     provider: parsed.prefix,
     region: parsed.region,
