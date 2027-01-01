@@ -60,6 +60,13 @@ const homeFiles = (home: string): string[] => {
   return out.sort();
 };
 
+// The two places the hash list of Sandbox `name` is kept: in the Sandbox,
+// and this machine's copy.
+const sandboxList = (env: CliEnv, name: string) =>
+  join(env.root, name, "state", "work-hashes.json");
+const listCopy = (env: CliEnv, name: string) =>
+  join(env.runtime, `fake-${name}.work-hashes.json`);
+
 const grewMessage =
   "A Work file grew while uploading, so the upload stopped past the 1.0 MB limit. Run it again, or raise the limit with --max-size.";
 
@@ -357,12 +364,13 @@ describe("upload", () => {
   });
 
   it("a tampered hash list cannot point the sync outside the Work folder", async () => {
-    // Given: the fixture uploaded once; the saved hash list holds a path
-    // that reaches outside the Work folder, where a file is planted
+    // Given: the fixture uploaded once; this machine's copy of the hash list
+    // holds a path that reaches outside the Work folder, where a file is
+    // planted
     const { env, id, name, folder } = await uploadOnce();
     writeFileSync(join(env.root, name, "evil.txt"), "evil\n");
     writeFileSync(
-      join(env.root, name, "state", "work-hashes.json"),
+      listCopy(env, name),
       JSON.stringify({
         version: 1,
         files: { "../evil.txt": { sha256: "0", executable: false } },
@@ -372,7 +380,9 @@ describe("upload", () => {
     const result = await runCli(env, ["upload", id, folder]);
     // Then: the upload refuses rather than remove the outside path
     expect(result.exitCode).toBe(125);
-    expect(result.stderr).toContain("escapes the Work folder");
+    expect(result.stderr).toContain(
+      `escapes the Work folder; delete ${listCopy(env, name)} on this machine to reset`,
+    );
     expect(String(readFileSync(join(env.root, name, "evil.txt")))).toBe(
       "evil\n",
     );
@@ -427,28 +437,39 @@ describe("upload", () => {
     // Then: the upload refuses rather than silently skip the file
     expect(result.exitCode).toBe(125);
     expect(result.stderr).toContain("not valid UTF-8");
-    expect(existsSync(join(env.root, name, "state", "work-hashes.json"))).toBe(
-      true,
-    );
+    expect(existsSync(sandboxList(env, name))).toBe(true);
   });
 
-  it("an upload with no change sends nothing", async () => {
-    // Given: the fixture uploaded once
-    const { env, id, folder } = await uploadOnce();
-    // When
-    const result = await runCli(env, ["upload", id, folder]);
-    // Then
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).toBe(
-      "proofbox: uploading Work folder\nproofbox: sent 0 files, removed 0 files\n",
-    );
-  });
+  it.each([
+    { state: "kept", change: () => {} },
+    { state: "deleted", change: (path: string) => rmSync(path) },
+    {
+      state: "not JSON",
+      change: (path: string) => writeFileSync(path, "{nope"),
+    },
+  ])(
+    "an upload with no change sends nothing with the copy $state",
+    async ({ change }) => {
+      // Given: the fixture uploaded once; this machine's copy of the hash
+      // list in that state
+      const { env, id, name, folder } = await uploadOnce();
+      change(listCopy(env, name));
+      // When
+      const result = await runCli(env, ["upload", id, folder]);
+      // Then
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe(
+        "proofbox: uploading Work folder\nproofbox: sent 0 files, removed 0 files\n",
+      );
+    },
+  );
 
   it("an upload with no hash list sends every file again", async () => {
-    // Given: the fixture uploaded once; the saved hash list deleted; the
+    // Given: the fixture uploaded once; both hash lists deleted; the
     // Sandbox's a.txt changed so a resend restores it
     const { env, id, name, folder } = await uploadOnce();
-    rmSync(join(env.root, name, "state", "work-hashes.json"));
+    rmSync(sandboxList(env, name));
+    rmSync(listCopy(env, name));
     writeFileSync(join(env.root, name, "home", "a.txt"), "partial\n");
     // When
     const result = await runCli(env, ["upload", id, folder]);
@@ -463,9 +484,10 @@ describe("upload", () => {
   });
 
   it("an upload whose hash list is not JSON sends every file again", async () => {
-    // Given: the fixture uploaded once; the saved hash list is not JSON
+    // Given: the fixture uploaded once; neither hash list is JSON
     const { env, id, folder, name } = await uploadOnce();
-    writeFileSync(join(env.root, name, "state", "work-hashes.json"), "{nope");
+    writeFileSync(sandboxList(env, name), "{nope");
+    writeFileSync(listCopy(env, name), "{nope");
     // When
     const result = await runCli(env, ["upload", id, folder]);
     // Then
@@ -488,9 +510,10 @@ describe("upload", () => {
       const result = await runCli(env, ["upload", id, folder]);
       // Then
       expect(result.exitCode).toBe(125);
-      expect(
-        existsSync(join(env.root, name, "state", "work-hashes.json")),
-      ).toBe(false);
+      expect({
+        sandbox: existsSync(sandboxList(env, name)),
+        copy: existsSync(listCopy(env, name)),
+      }).toEqual({ sandbox: false, copy: false });
       expect(
         result.stderr.endsWith(" Run upload again; it sends every file.\n"),
       ).toBe(true);
@@ -644,9 +667,10 @@ describe("upload", () => {
             sendWorkFolder(held, work),
           ).pipe(Effect.provide(uploadLayers(env, "socket")), withRuntime(env)),
         );
-        const left = yield* fs.exists(
-          join(env.root, name, "state", "work-hashes.json"),
-        );
+        const left = {
+          sandbox: yield* fs.exists(sandboxList(env, name)),
+          copy: yield* fs.exists(listCopy(env, name)),
+        };
         yield* fs.writeFileString(join(folder, "b.txt"), "b2\n");
         const again = yield* Effect.promise(() =>
           runCli(env, ["upload", id, folder]),
@@ -654,7 +678,7 @@ describe("upload", () => {
         // Then
         expect({ error: error.message, left, again: again.stderr }).toEqual({
           error: `Upload to ${id} failed: tar -c exited 2.`,
-          left: false,
+          left: { sandbox: false, copy: false },
           again:
             "proofbox: uploading Work folder\nproofbox: sent 2 files, removed 0 files\n",
         });
@@ -681,6 +705,52 @@ describe("upload", () => {
         // Then
         expect(error.message).toBe(grewMessage);
       }),
+  );
+
+  it.scopedLive("an upload with no change runs nothing in the Sandbox", () =>
+    Effect.gen(function* () {
+      // Given: a fake Provider that logs each command; one upload
+      const env = makeEnv();
+      const base = makeFakeProvider({
+        fs: nodeFs,
+        root: env.root,
+        watch: "none",
+      });
+      const ran = yield* Ref.make<ReadonlyArray<string>>([]);
+      const logging: Provider = {
+        ...base,
+        connect: (sandbox) =>
+          Effect.map(base.connect(sandbox), (connection) =>
+            withCall(connection, (argv, options) =>
+              Stream.unwrap(
+                Effect.as(
+                  Ref.update(ran, (all) => [
+                    ...all,
+                    callerArgv(argv).join(" "),
+                  ]),
+                  connection.transport.call(argv, options),
+                ),
+              ),
+            ),
+          ),
+      };
+      yield* Effect.gen(function* () {
+        yield* createSandbox({ os: "linux", provider: "fake" });
+        const output = yield* CapturedOutput;
+        const id = Chunk.join(yield* Ref.get(output.out), "").trim();
+        const folder = makeGitFolder({ committed: { "a.txt": "a\n" } });
+        const held = yield* holdSandbox(id);
+        yield* sendWorkFolder(held, yield* readWorkFolder(folder, 1_000_000));
+        yield* Ref.set(ran, []);
+        // When
+        yield* sendWorkFolder(held, yield* readWorkFolder(folder, 1_000_000));
+      }).pipe(
+        Effect.provide(uploadLayers(env, "direct", logging)),
+        withRuntime(env),
+      );
+      // Then
+      expect(yield* Ref.get(ran)).toEqual([]);
+    }),
   );
 
   it.scopedLive(

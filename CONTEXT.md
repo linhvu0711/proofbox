@@ -31,7 +31,7 @@ A background process on the Caller's machine that holds one open connection to o
 _Avoid_: daemon, agent, server, session
 
 **Deadline**:
-The Provider-side time at which a Sandbox is deleted. Each proofbox command pushes it ahead by the idle time (default 5 minutes on macOS, 15 on Linux, set by the Caller on create), never past the Max life.
+The Provider-side time at which a Sandbox is deleted. Each proofbox command that reaches the Sandbox pushes it ahead by the idle time (default 5 minutes on macOS, 15 on Linux, set by the Caller on create), never past the Max life. An `upload` with no change does not reach it.
 _Avoid_: TTL, idle timer, timeout
 
 **Max life**:

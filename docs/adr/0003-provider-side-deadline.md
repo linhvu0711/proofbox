@@ -1,6 +1,6 @@
 # Every Provider must delete Sandboxes on its own Deadline
 
-A Sandbox is deleted by the Provider at its Deadline, even when the Caller crashes, loses its network, or forgets. Each proofbox command pushes the Deadline ahead by the idle time (5 minutes on macOS, 15 on Linux by default, set by the Caller on create), never past the Max life of 3 hours. A Provider that cannot enforce a Deadline on its side is not accepted, because a leaked Mac costs about $3.60 to $5.40 an hour.
+A Sandbox is deleted by the Provider at its Deadline, even when the Caller crashes, loses its network, or forgets. Each proofbox command that reaches the Sandbox pushes the Deadline ahead by the idle time (5 minutes on macOS, 15 on Linux by default, set by the Caller on create), never past the Max life of 3 hours. A Provider that cannot enforce a Deadline on its side is not accepted, because a leaked Mac costs about $3.60 to $5.40 an hour.
 
 ## Consequences
 

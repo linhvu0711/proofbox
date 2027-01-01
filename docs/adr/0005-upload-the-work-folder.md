@@ -1,6 +1,6 @@
 # The Work folder is uploaded; the Sandbox never clones the repo
 
-proofbox sends the Caller's tracked and new files (minus git-ignored ones) into the Sandbox, so no GitHub token ever enters it and uncommitted work can be checked. The proof records the commit SHA and whether the tree was dirty. After the first upload the Sandbox keeps a list of file hashes, and the next upload sends only changed and new files and removes deleted ones, so a check after a fix does not start from zero.
+proofbox sends the Caller's tracked and new files (minus git-ignored ones) into the Sandbox, so no GitHub token ever enters it and uncommitted work can be checked. The proof records the commit SHA and whether the tree was dirty. After the first upload the Sandbox keeps a list of file hashes, and the Caller's machine keeps a copy. The next upload sends only changed and new files and removes deleted ones, so a check after a fix does not start from zero. An upload compares with the copy and reads the Sandbox's list only when the copy is missing or not valid. So deleting the list inside the Sandbox no longer makes the next upload send everything.
 
 ## Consequences
 
