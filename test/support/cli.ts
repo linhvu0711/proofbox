@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { FileSystem } from "@effect/platform";
 import { NodeContext } from "@effect/platform-node";
 import { Effect, Option } from "effect";
+import { inject } from "vitest";
 import { lockOwnerFile } from "../../src/file-lock.ts";
 import {
   lockOwnerText,
@@ -257,6 +258,7 @@ export interface CliResult {
 }
 
 export interface RunCliOptions {
+  readonly source?: boolean;
   readonly maxBuffer?: number;
   readonly timeout?: number;
   readonly set?: Readonly<Record<string, string>>;
@@ -309,6 +311,8 @@ export const runNodeEntry = (
   return { child, result };
 };
 
+export const cliEntry = (): string => inject("cliEntry");
+
 export const runCli = (
   env: CliEnv,
   args: ReadonlyArray<string>,
@@ -325,14 +329,18 @@ export const runCli = (
   for (const key of options.unset ?? []) {
     delete childEnv[key];
   }
-  const { child, result } = runNodeEntry("src/main.ts", args, {
-    env: childEnv,
-    // The Namespace Provider's create builds the Base image on a fresh
-    // host, which can run for minutes, and on failure may still need a
-    // few seconds to delete the host before the process exits.
-    timeout: options.timeout ?? 480_000,
-    maxBuffer: options.maxBuffer ?? 1024 * 1024,
-  });
+  const { child, result } = runNodeEntry(
+    options.source === true ? "src/main.ts" : cliEntry(),
+    args,
+    {
+      env: childEnv,
+      // The Namespace Provider's create builds the Base image on a fresh
+      // host, which can run for minutes, and on failure may still need a
+      // few seconds to delete the host before the process exits.
+      timeout: options.timeout ?? 480_000,
+      maxBuffer: options.maxBuffer ?? 1024 * 1024,
+    },
+  );
   if (options.input !== undefined) {
     child.stdin?.end(options.input);
   }

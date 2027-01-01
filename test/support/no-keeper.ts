@@ -7,7 +7,7 @@ import { Server } from "node:net";
 // Keeper, which leaves the same link and exits, so the command runs
 // without one (src/keeper/keeper-client.ts). The exit skips the Keeper's
 // own cleanup, which would remove that link.
-if (process.argv[1]?.endsWith("keeper-main.ts")) {
+if (process.argv[1]?.endsWith("keeper-main.js")) {
   Server.prototype.listen = (...args: unknown[]): never => {
     const path = args[0];
     if (typeof path === "string") symlinkSync(path, path);

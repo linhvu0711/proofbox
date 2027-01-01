@@ -136,7 +136,10 @@ describe("Provider registry", () => {
     const id = await makeSandbox(env, "fake");
     const { loads, set } = recordLoads(env);
     // When
-    const result = await runCli(env, ["exec", id, "--", "true"], { set });
+    const result = await runCli(env, ["exec", id, "--", "true"], {
+      set,
+      source: true,
+    });
     // Then
     expect(result.exitCode).toBe(0);
     expect(providerLibs(loads)).toEqual([]);
@@ -150,6 +153,7 @@ describe("Provider registry", () => {
     // When
     const result = await runCli(env, ["exec", "docker:abc123", "--", "true"], {
       set,
+      source: true,
     });
     // Then
     expect(result.exitCode).toBe(125);

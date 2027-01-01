@@ -83,7 +83,7 @@
     }
   ],
   "files": {
-    "includes": ["**", "!!dist", "!!repos"]
+    "includes": ["**", "!!dist", "!!repos", "!!.test-bundle-*"]
   },
   "assist": {
     "actions": {

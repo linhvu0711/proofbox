@@ -3,6 +3,7 @@ import { TimeSequencer } from "./scripts/test-shard.ts";
 
 export default defineConfig({
   test: {
+    globalSetup: ["test/support/cli-bundle.ts"],
     include: ["test/**/*.test.ts"],
     exclude: [
       ...configDefaults.exclude,

@@ -55,7 +55,7 @@ Effect examples and the full list of Effect mistakes, with paths into the librar
 - An expected-failure class whose message can reach the Caller is in `src/errors.ts`, even when one file raises it. Then one file holds every message a Caller can see. A class that its own file catches, and that never reaches the Caller, stays in that file.
   An example is `LinkDownError` in `src/namespace/ssh-link.ts`, which only tells the retry loop to try again.
 - Relative imports end in `.ts`. (node-typescript)
-  Node runs `src/` directly with type stripping, so a `.js` path fails at run time. The CLI tests catch it.
+  Node runs `src/` directly with type stripping, so a `.js` path fails at run time. The tests that start a file in `src/` catch it, for the files they load.
 - Type-only imports use `import type`, or `type` inside the braces. (node-typescript)
 
 ## Errors

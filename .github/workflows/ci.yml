@@ -68,8 +68,11 @@ jobs:
           shopt -s globstar
           shellcheck images/**/*.sh scripts/*.sh
       - uses: ./.github/actions/setup
+      # gate: pnpm lint
       - run: pnpm lint
+      # gate: pnpm typecheck
       - run: pnpm typecheck
+      # gate: pnpm build
       - run: pnpm build
       - run: node dist/main.js --help
       - run: test "$(node dist/main.js --version)" = "proofbox 0.0.0 ($(git rev-parse --short=7 HEAD))"
@@ -87,6 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+      # gate: pnpm test
       - name: pnpm test
         run: pnpm test --maxWorkers=2 --shard=${{ matrix.shard }}/2 --reporter=default --reporter=json --outputFile.json=test-times.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

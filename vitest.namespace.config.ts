@@ -6,5 +6,6 @@ export default defineConfig({
     testTimeout: 600_000,
     hookTimeout: 900_000,
     fileParallelism: false,
+    globalSetup: ["test/support/cli-bundle.ts"],
   },
 });
