@@ -5,7 +5,7 @@ import { connect } from "node:net";
 // the OS closes the connection when the Keeper dies, which is the test's
 // signal. unref keeps the connection from holding the Keeper alive.
 const socket = process.env.PROOFBOX_TEST_KEEPER_WATCH;
-if (socket !== undefined && process.argv[1]?.endsWith("keeper-main.ts")) {
+if (socket !== undefined && process.argv[1]?.endsWith("keeper-main.js")) {
   const client = connect(socket, () => {
     client.write(`${process.pid}\n`);
   });

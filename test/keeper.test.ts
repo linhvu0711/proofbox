@@ -441,7 +441,7 @@ describe("Keeper", () => {
         yield* Effect.promise(() => creating);
         yield* Effect.promise(() => keepers.ended(pid));
         // Then
-        expect(yield* running(`keeper-main.ts fake:${name}`)).toBe(false);
+        expect(yield* running(`keeper-main.js fake:${name}`)).toBe(false);
       }).pipe(Effect.provide(NodeContext.layer)),
   );
 

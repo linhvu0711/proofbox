@@ -20,7 +20,7 @@ import { fromBearerToken } from "@namespacelabs/sdk/auth";
 import type { InstanceShape } from "@namespacelabs/sdk/proto/namespace/cloud/compute/v1beta/compute_pb";
 import { expect } from "vitest";
 import { KNOWN_REGIONS } from "../../src/namespace/regions.ts";
-import { type CliEnv, type RunCliOptions, runCli } from "./cli.ts";
+import { type CliEnv, cliEntry, type RunCliOptions, runCli } from "./cli.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -209,7 +209,7 @@ export const expectWarmExec = async (env: CliEnv, id: string) => {
 // two stdout lines, the address and the password, and fails when it exits
 // first.
 export const startLive = (env: CliEnv, id: string) => {
-  const child = spawn(process.execPath, ["src/main.ts", "live", id], {
+  const child = spawn(process.execPath, [cliEntry(), "live", id], {
     cwd: repoRoot,
     env: { ...process.env, ...env.env },
   });
