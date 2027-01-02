@@ -358,14 +358,19 @@ const click = Command.make(
       Options.withDefault(BUTTON_DEFAULT),
       Options.withDescription(`the mouse button; default ${BUTTON_DEFAULT}`),
     ),
+    double: Options.boolean("double").pipe(
+      Options.withDescription(
+        "press twice, as a person does to open an app icon or select a word",
+      ),
+    ),
     ...actionOptions,
     glide,
     settle,
   },
-  ({ id, x, y, button, screenshot, pace, mark, glide, settle }) =>
+  ({ id, x, y, button, double, screenshot, pace, mark, glide, settle }) =>
     runPixelAction(
       id,
-      { _tag: "Click", x, y, button },
+      { _tag: "Click", x, y, button, double },
       {
         screenshot: Option.getOrUndefined(screenshot),
         pace,
@@ -374,7 +379,11 @@ const click = Command.make(
         settle: Option.getOrUndefined(settle),
       },
     ),
-).pipe(Command.withDescription("click at a spot on the Sandbox screen"));
+).pipe(
+  Command.withDescription(
+    "click or double click at a spot on the Sandbox screen",
+  ),
+);
 
 const hover = Command.make(
   "hover",

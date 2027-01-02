@@ -210,19 +210,30 @@ describe("Pixel actions", () => {
     }
   });
 
-  it("click presses the left button at the point", async () => {
-    // Given
-    const { env, id } = await createWatched();
-    // When
-    const result = await runCli(env, ["click", id, "700", "400"]);
-    // Then
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe("");
-    const presses = await readPresses(env, id);
-    expect(presses).toEqual([
-      { type: "ButtonPress", root: [700, 400], button: 1 },
-    ]);
-  });
+  const press = { type: "ButtonPress", root: [700, 400], button: 1 };
+  for (const { name, flags, expected } of [
+    {
+      name: "click presses the left button at the point",
+      flags: [],
+      expected: [press],
+    },
+    {
+      name: "click --double presses the left button twice at the point",
+      flags: ["--double"],
+      expected: [press, press],
+    },
+  ]) {
+    it(name, async () => {
+      // Given
+      const { env, id } = await createWatched();
+      // When
+      const result = await runCli(env, ["click", id, "700", "400", ...flags]);
+      // Then
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toBe("");
+      expect(await readPresses(env, id)).toEqual(expected);
+    });
+  }
 
   it("hover moves the pointer and presses nothing", async () => {
     // Given
@@ -556,6 +567,7 @@ describe("Pixel actions", () => {
       ["scroll", id, "700", "400", "down", "2"],
       ["drag", id, "100", "200", "500", "200"],
       ["hover", id, "640", "360"],
+      ["click", id, "700", "400", "--double"],
     ]) {
       const args =
         argv[0] === "screenshot" ? argv : [...argv, "--pace", "fast"];
@@ -586,6 +598,7 @@ describe("Pixel actions", () => {
       { kind: "scroll", x: 700, y: 400 },
       { kind: "drag", x: 100, y: 200, toX: 500, toY: 200 },
       { kind: "hover", x: 640, y: 360 },
+      { kind: "click", x: 700, y: 400 },
     ]);
     let previous = startSec;
     for (const line of lines) {

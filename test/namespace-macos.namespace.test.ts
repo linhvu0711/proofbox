@@ -421,6 +421,7 @@ describe("Namespace macOS Provider", () => {
       expect(result.exitCode).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(1100);
       const events = await eventsSince();
+      expect(events).toHaveLength(2);
       expect(events).toContainEqual({
         type: "mousedown",
         x: 640,
@@ -433,6 +434,21 @@ describe("Namespace macOS Provider", () => {
         y: 400,
         button: 0,
       });
+    });
+
+    it("click --double reaches the page as one double click", async () => {
+      // Given: the events page open
+      const eventsSince = await markEvents(env, id);
+      // When
+      const result = await runCli(env, ["click", id, "640", "400", "--double"]);
+      // Then
+      expect(result.exitCode).toBe(0);
+      const doubles = (await eventsSince()).filter(
+        (event) => event.type === "dblclick",
+      );
+      expect(doubles).toEqual([
+        { type: "dblclick", x: 640, y: 400, button: 0 },
+      ]);
     });
 
     it("type enters the text", async () => {

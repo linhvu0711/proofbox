@@ -109,7 +109,7 @@ A Sandbox id has its Provider as a prefix and, for Namespace, its region, for ex
 | `upload <id> <folder>` | Send the Work folder to a Sandbox again; only changed and new files go. Deleted files are removed. `--max-size` as on `create`. |
 | `exec <id> -- <command>...` | Run a command in a Sandbox and pass its exit code through. A command that is not there exits `127`. `exec` has no time limit: a command can run, and stay quiet, as long as it needs. Ctrl-C stops a stuck one. |
 | `screenshot <id> --out <file>` | Save a PNG of the Sandbox screen. It is at the size the Caller clicks in: 1440 x 900 on Linux, 1280 x 800 on a Mac. A spot at x, y in the PNG is `click <id> x y`; `hover`, `scroll`, and `drag` take the same positions. |
-| `click <id> <x> <y>` | Click at a spot on the Sandbox screen. `--button left\|middle\|right`. |
+| `click <id> <x> <y>` | Click at a spot on the Sandbox screen. `--button left\|middle\|right`. `--double` double clicks, as on an app icon in Finder. |
 | `hover <id> <x> <y>` | Move the pointer to a spot on the Sandbox screen and leave it there, so a tooltip shows and stays. It presses nothing. |
 | `type <id> <text>` | Type text on the Sandbox screen. |
 | `key <id> <keys>` | Press keys on the Sandbox screen. For example `ctrl+s` or `Return`. |
@@ -127,7 +127,7 @@ A Sandbox id has its Provider as a prefix and, for Namespace, its region, for ex
 
 `proofbox <command> --help` describes each argument and option, with its format, default, and an example.
 
-Pixel actions take `--pace human\|fast` (human by default) and `--screenshot <file>` to save the screen after the action, at the same size as `screenshot`. During a Recording, each Pixel action also takes `--mark <label>`: it sets the Step mark and does the action in one call, so `proofbox click <id> 640 360 --mark 'step 3: Click Save'` does what `mark` then `click` do, with one round trip. The label follows the rules of `mark`, and with no Recording the action is refused and does not run. `click`, `hover`, `scroll`, and `drag` take `--glide` and `--settle`; `type` takes `--letter`, `--type-max`, and `--settle`; and `key` takes `--settle`. Each overrides that part of `--pace`. With `--pace human` the defaults are `--glide 400ms`, `--letter 100ms`, `--type-max 10s`, `--settle 700ms`.
+Pixel actions take `--pace human\|fast` (human by default) and `--screenshot <file>` to save the screen after the action, at the same size as `screenshot`. During a Recording, each Pixel action also takes `--mark <label>`: it sets the Step mark and does the action in one call, so `proofbox click <id> 640 360 --mark 'step 3: Click Save'` does what `mark` then `click` do, with one round trip. The label follows the rules of `mark`, and with no Recording the action is refused and does not run. `click` (also with `--double`), `hover`, `scroll`, and `drag` take `--glide` and `--settle`; `type` takes `--letter`, `--type-max`, and `--settle`; and `key` takes `--settle`. Each overrides that part of `--pace`. With `--pace human` the defaults are `--glide 400ms`, `--letter 100ms`, `--type-max 10s`, `--settle 700ms`.
 
 `--json` on `list`, `auth status`, `record stop`, and `live` prints one line of JSON on stdout. On a failure stdout stays empty, the error goes to stderr, and proofbox exits 125.
 

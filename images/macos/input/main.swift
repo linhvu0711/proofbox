@@ -5,7 +5,8 @@
 //   size                      print the main display size: W H
 //   where                     print the pointer: X Y
 //   move X Y MS               glide to X Y over MS ms (0 jumps)
-//   click BUTTON              press and release at the pointer (1 2 3)
+//   click BUTTON TIMES        press and release at the pointer (1 2 3),
+//                             TIMES in a row: 2 is a double click
 //   type LETTER_MS TEXT       type TEXT, LETTER_MS between characters
 //   key KEYS                  xdotool keys: "ctrl+a Return", "cmd+equal"
 //   scroll BUTTON STEPS       4 up, 5 down, 6 left, 7 right
@@ -59,7 +60,7 @@ func glide(to target: CGPoint, ms: Double, dragging: Bool = false) {
   }
 }
 
-func click(_ button: String) {
+func click(_ button: String, times: Int) {
   let at = pointer()
   let (down, up, which): (CGEventType, CGEventType, CGMouseButton)
   switch button {
@@ -68,9 +69,18 @@ func click(_ button: String) {
   case "3": (down, up, which) = (.rightMouseDown, .rightMouseUp, .right)
   default: die("unknown button \(button)")
   }
-  post(CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: at, mouseButton: which))
-  pause(30)
-  post(CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: at, mouseButton: which))
+  // Apps read the click count from the event, not from the time between two.
+  func press(_ type: CGEventType, count: Int) {
+    let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: which)
+    event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+    post(event)
+  }
+  for count in 1...times {
+    if count > 1 { pause(50) }
+    press(down, count: count)
+    pause(30)
+    press(up, count: count)
+  }
 }
 
 func type(_ text: String, letterMs: Double) {
@@ -243,7 +253,7 @@ case "where":
 case "move":
   glide(to: CGPoint(x: number(arg(1)), y: number(arg(2))), ms: number(arg(3)))
 case "click":
-  click(arg(1))
+  click(arg(1), times: Int(number(arg(2))))
 case "type":
   type(arg(2), letterMs: number(arg(1)))
 case "key":

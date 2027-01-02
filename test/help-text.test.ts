@@ -17,7 +17,7 @@ COMMANDS
   create      create a Sandbox and print its Sandbox id
   exec        run a command in a Sandbox and pass its exit code through
   screenshot  save a PNG of the Sandbox screen
-  click       click at a spot on the Sandbox screen
+  click       click or double click at a spot on the Sandbox screen
   hover       move the pointer to a spot on the Sandbox screen and leave it there
   type        type text on the Sandbox screen
   key         press keys on the Sandbox screen

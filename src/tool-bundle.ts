@@ -52,7 +52,7 @@ export const TOOL_BUNDLE: ReadonlyArray<ToolFile> = [
         // and prints this hash.
         file: "input/proofbox-input",
         sha256:
-          "fae3e9b1f9a9300eca8201e1191998e60be92b08274cf4bbd45e06db9813133a",
+          "7427983313b6cc2ee37151cd5710a2d2edcdd762c6576343d9896096a842bf99",
       },
     },
   }),
