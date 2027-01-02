@@ -60,6 +60,11 @@ describe("Capability", () => {
       stderr: NO_DESKTOP,
     },
     {
+      name: "hover on a Provider with no desktop is refused",
+      argv: (id: string) => ["hover", id, "10", "10"],
+      stderr: NO_DESKTOP,
+    },
+    {
       name: "key on a Provider with no desktop is refused",
       argv: (id: string) => ["key", id, "ctrl+s"],
       stderr: NO_DESKTOP,

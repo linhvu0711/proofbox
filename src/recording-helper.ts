@@ -30,6 +30,7 @@ const ActionLine = Schema.Struct({
   kind: Schema.Literal(
     "screenshot",
     "click",
+    "hover",
     "type",
     "typed",
     "key",

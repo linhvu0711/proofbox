@@ -76,14 +76,28 @@ case "$cmd" in
     log screenshot
     shot
     ;;
-  click)
-    # click X Y BUTTON GLIDE_MS SETTLE_MS SHOT
+  click | double-click)
+    # click X Y BUTTON GLIDE_MS SETTLE_MS SHOT, and double-click the same
     inside "$1" "$2"
     glide "$1" "$2" "$4"
     log click
-    xdotool click "$3"
+    if [ "$cmd" = "double-click" ]; then
+      xdotool click --repeat 2 --delay 50 "$3"
+    else
+      xdotool click "$3"
+    fi
     settle "$5"
     if [ "$6" = "1" ]; then
+      shot
+    fi
+    ;;
+  hover)
+    # hover X Y GLIDE_MS SETTLE_MS SHOT
+    inside "$1" "$2"
+    glide "$1" "$2" "$3"
+    log hover
+    settle "$4"
+    if [ "$5" = "1" ]; then
       shot
     fi
     ;;

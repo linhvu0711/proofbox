@@ -37,7 +37,9 @@ export type PixelAction =
       readonly x: number;
       readonly y: number;
       readonly button: keyof typeof CLICK_BUTTONS;
+      readonly double?: boolean | undefined;
     }
+  | { readonly _tag: "Hover"; readonly x: number; readonly y: number }
   | {
       readonly _tag: "Drag";
       readonly x1: number;
@@ -73,7 +75,9 @@ const actionRow = (action: PixelAction): ActionRow => {
   switch (action._tag) {
     case "Click":
       return {
-        name: "click",
+        // A word of its own: a helper from before the double click refuses it,
+        // and would ignore one more argument and click once.
+        name: action.double ? "double-click" : "click",
         argv: (pace: Pace, shot: "0" | "1") => [
           String(action.x),
           String(action.y),
@@ -85,7 +89,22 @@ const actionRow = (action: PixelAction): ActionRow => {
         extra: glideAndSettle,
         points: [[action.x, action.y]],
         letters: 0,
-        done: `clicked ${action.x},${action.y}`,
+        done: `${action.double ? "double clicked" : "clicked"} ${action.x},${action.y}`,
+      };
+    case "Hover":
+      return {
+        name: "hover",
+        argv: (pace: Pace, shot: "0" | "1") => [
+          String(action.x),
+          String(action.y),
+          String(pace.glideMs),
+          String(pace.settleMs),
+          shot,
+        ],
+        extra: glideAndSettle,
+        points: [[action.x, action.y]],
+        letters: 0,
+        done: `hovered ${action.x},${action.y}`,
       };
     case "Drag":
       return {

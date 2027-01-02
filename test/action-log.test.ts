@@ -95,7 +95,7 @@ describe("Action log", () => {
   );
 
   it.effect(
-    "each click, key, scroll, and drag is kept out of the Still parts, like typing",
+    "each click, key, scroll, drag, and hover is kept out of the Still parts, like typing",
     () =>
       Effect.gen(function* () {
         // Given
@@ -103,6 +103,7 @@ describe("Action log", () => {
           '{"t":1003,"kind":"click","x":720,"y":450}\n' +
           '{"t":1005,"kind":"key","x":0,"y":0}\n' +
           '{"t":1009,"kind":"scroll","x":0,"y":0}\n' +
+          '{"t":1011,"kind":"hover","x":0,"y":0}\n' +
           '{"t":1014,"kind":"drag","x":0,"y":0,"toX":10,"toY":10}\n' +
           '{"t":1016,"kind":"type","x":0,"y":0}\n' +
           '{"t":1018,"kind":"typed","x":0,"y":0}\n' +
@@ -120,6 +121,7 @@ describe("Action log", () => {
           [3, 3],
           [5, 5],
           [9, 9],
+          [11, 11],
           [14, 14],
           [16, 18],
         ]);
