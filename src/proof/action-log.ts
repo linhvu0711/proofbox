@@ -13,15 +13,16 @@ export const captionFile = (dir: string, step: number): string =>
 
 const POINT_ACTIONS: ReadonlySet<ActionKind> = new Set([
   "click",
+  "hover",
   "key",
   "scroll",
   "drag",
 ]);
 
 // The time each action ran: typing from its `type` line (before the first
-// letter) to its `typed` line (after the last), and a click, key, scroll, or
-// drag at its line's time, which `planEdit` widens by 1 s each side like
-// any change. Typing still running at record stop runs to the end of the
+// letter) to its `typed` line (after the last), and a click, hover, key,
+// scroll, or drag at its line's time, which `planEdit` widens by 1 s each side
+// like any change. Typing still running at record stop runs to the end of the
 // Recording.
 const actionSpans = (
   lines: ReadonlyArray<{ readonly kind: ActionKind; readonly t: number }>,

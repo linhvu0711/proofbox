@@ -219,6 +219,7 @@ const makeCommands = (providers: ReadonlyArray<string>) => {
       exec,
       screenshot,
       click,
+      hover,
       type,
       key,
       scroll,
@@ -374,6 +375,33 @@ const click = Command.make(
       },
     ),
 ).pipe(Command.withDescription("click at a spot on the Sandbox screen"));
+
+const hover = Command.make(
+  "hover",
+  {
+    id: sandboxId,
+    ...pointArgs,
+    ...actionOptions,
+    glide,
+    settle,
+  },
+  ({ id, x, y, screenshot, pace, mark, glide, settle }) =>
+    runPixelAction(
+      id,
+      { _tag: "Hover", x, y },
+      {
+        screenshot: Option.getOrUndefined(screenshot),
+        pace,
+        mark: Option.getOrUndefined(mark),
+        glide: Option.getOrUndefined(glide),
+        settle: Option.getOrUndefined(settle),
+      },
+    ),
+).pipe(
+  Command.withDescription(
+    "move the pointer to a spot on the Sandbox screen and leave it there",
+  ),
+);
 
 const type = Command.make(
   "type",

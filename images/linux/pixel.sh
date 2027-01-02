@@ -87,6 +87,16 @@ case "$cmd" in
       shot
     fi
     ;;
+  hover)
+    # hover X Y GLIDE_MS SETTLE_MS SHOT
+    inside "$1" "$2"
+    glide "$1" "$2" "$3"
+    log hover
+    settle "$4"
+    if [ "$5" = "1" ]; then
+      shot
+    fi
+    ;;
   type)
     # type LETTER_MS SETTLE_MS SHOT TEXT
     log type

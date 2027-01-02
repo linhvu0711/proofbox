@@ -38,6 +38,7 @@ export type PixelAction =
       readonly y: number;
       readonly button: keyof typeof CLICK_BUTTONS;
     }
+  | { readonly _tag: "Hover"; readonly x: number; readonly y: number }
   | {
       readonly _tag: "Drag";
       readonly x1: number;
@@ -86,6 +87,21 @@ const actionRow = (action: PixelAction): ActionRow => {
         points: [[action.x, action.y]],
         letters: 0,
         done: `clicked ${action.x},${action.y}`,
+      };
+    case "Hover":
+      return {
+        name: "hover",
+        argv: (pace: Pace, shot: "0" | "1") => [
+          String(action.x),
+          String(action.y),
+          String(pace.glideMs),
+          String(pace.settleMs),
+          shot,
+        ],
+        extra: glideAndSettle,
+        points: [[action.x, action.y]],
+        letters: 0,
+        done: `hovered ${action.x},${action.y}`,
       };
     case "Drag":
       return {

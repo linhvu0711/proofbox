@@ -101,7 +101,7 @@ Whoever runs proofbox commands: a main agent, a helper agent, a script, or a per
 _Avoid_: brain, harness, driver, client
 
 **Pixel action**:
-A screen command that works the way a person does: screenshot, click, type, key, scroll, drag.
+A screen command that works the way a person does: screenshot, click, hover, type, key, scroll, drag.
 _Avoid_: computer use, GUI action, input event
 
 **Pace**:
@@ -139,7 +139,7 @@ A reason the Caller gives for a Still part during a Recording ("waiting for the 
 _Avoid_: wait step, pause
 
 **Still part**:
-A stretch of a Recording where nothing on screen changes. An action (a click, a key, typing, a scroll, a drag) is never a Still part, even when it changes too little to see, such as one letter or a small toolbar icon. One under 4 s plays as recorded; the Proof video cuts a longer one to 4 s. It keeps a short "» 1 min 50 s later" label, the length of the whole Still part, only when the app ended it or a Wait mark names it.
+A stretch of a Recording where nothing on screen changes. An action (a click, a hover, a key, typing, a scroll, a drag) is never a Still part, even when it changes too little to see, such as one letter or a small toolbar icon. One under 4 s plays as recorded; the Proof video cuts a longer one to 4 s. It keeps a short "» 1 min 50 s later" label, the length of the whole Still part, only when the app ended it or a Wait mark names it.
 _Avoid_: idle time, dead time, thinking time
 
 **Proof video**:

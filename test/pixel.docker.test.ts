@@ -224,6 +224,30 @@ describe("Pixel actions", () => {
     ]);
   });
 
+  it("hover moves the pointer and presses nothing", async () => {
+    // Given
+    const { env, id } = await createWatched();
+    // When
+    const result = await runCli(env, [
+      "hover",
+      id,
+      "640",
+      "360",
+      "--pace",
+      "fast",
+    ]);
+    // Then
+    expect(result.exitCode).toBe(0);
+    const events = await readXev(env, id);
+    expect({
+      presses: events.filter((event) => event.type === "ButtonPress"),
+      last: events.filter((event) => event.type === "MotionNotify").at(-1),
+    }).toEqual({
+      presses: [],
+      last: { type: "MotionNotify", root: [640, 360] },
+    });
+  });
+
   it("click glides at human pace by default", async () => {
     // Given
     const { env, id } = await createWatched();
@@ -531,6 +555,7 @@ describe("Pixel actions", () => {
       ["key", id, "Return"],
       ["scroll", id, "700", "400", "down", "2"],
       ["drag", id, "100", "200", "500", "200"],
+      ["hover", id, "640", "360"],
     ]) {
       const args =
         argv[0] === "screenshot" ? argv : [...argv, "--pace", "fast"];
@@ -560,6 +585,7 @@ describe("Pixel actions", () => {
       { kind: "key", x: 700, y: 400 },
       { kind: "scroll", x: 700, y: 400 },
       { kind: "drag", x: 100, y: 200, toX: 500, toY: 200 },
+      { kind: "hover", x: 640, y: 360 },
     ]);
     let previous = startSec;
     for (const line of lines) {

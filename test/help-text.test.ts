@@ -18,6 +18,7 @@ COMMANDS
   exec        run a command in a Sandbox and pass its exit code through
   screenshot  save a PNG of the Sandbox screen
   click       click at a spot on the Sandbox screen
+  hover       move the pointer to a spot on the Sandbox screen and leave it there
   type        type text on the Sandbox screen
   key         press keys on the Sandbox screen
   scroll      scroll at a spot on the Sandbox screen
